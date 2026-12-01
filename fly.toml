@@ -1,0 +1,17 @@
+app = "geckostrategy"
+primary_region = "sin"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = false
+
+[mounts]
+  source = "geckostrategy_data"
+  destination = "/data"
+
+[env]
+  PORT = "8787"
+  PUBLIC_URL = "https://geckostrategy.fly.dev"
+
+# Secrets are set with: fly secrets import < .env

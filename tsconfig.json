@@ -5,6 +5,8 @@
     "moduleResolution": "bundler",
     "moduleDetection": "force",
     "target": "ESNext",
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
     "types": ["bun"],
     "strict": true,
     "noUncheckedIndexedAccess": true,

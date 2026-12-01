@@ -429,3 +429,121 @@ export async function allLiquidityEvents(
   }
   return { kind: "ok", data: { items: oldestFirst(items), nextCursor: cursor ?? null, exhausted: false, pages: args.maxPages } };
 }
+
+// ---------- Wallet ----------
+
+export type WalletAddress = z.infer<typeof walletId>;
+
+const walletId = z
+  .string()
+  .regex(new RegExp(`^${BASE58}$`))
+  .brand<"WalletAddress">();
+
+/** One swap by a wallet. Same fields as a pool trade plus the pool it happened on. */
+export interface WalletTrade extends Trade {
+  pool: PoolAddress;
+  dex: string;
+}
+
+const walletTradeSchema: z.ZodType<WalletTrade> = z
+  .looseObject({
+    id: z.string(),
+    attributes: z.looseObject({
+      block_timestamp: isoMs,
+      kind: z.enum(["buy", "sell"]),
+      pool_address: poolId,
+      pool_dex: z.string(),
+      from_token_address: tokenId,
+      to_token_address: tokenId,
+      from_token_amount: num,
+      to_token_amount: num,
+      price_from_in_currency_token: num,
+      price_to_in_currency_token: num,
+      volume_in_usd: num,
+      tx_hash: z.string(),
+      tx_from_address: z.string(),
+      is_anomalous: z.boolean(),
+    }),
+  })
+  .transform((t) => ({
+    id: t.id,
+    ts: t.attributes.block_timestamp,
+    kind: t.attributes.kind,
+    pool: t.attributes.pool_address,
+    dex: t.attributes.pool_dex,
+    fromToken: t.attributes.from_token_address,
+    toToken: t.attributes.to_token_address,
+    fromAmount: t.attributes.from_token_amount,
+    toAmount: t.attributes.to_token_amount,
+    priceFromNative: t.attributes.price_from_in_currency_token,
+    priceToNative: t.attributes.price_to_in_currency_token,
+    volumeUsd: t.attributes.volume_in_usd,
+    txHash: t.attributes.tx_hash,
+    txFrom: t.attributes.tx_from_address,
+    anomalous: t.attributes.is_anomalous,
+  }));
+
+export function walletTradesPage(
+  client: CoinGeckoClient,
+  args: { wallet: WalletAddress; from: number; to: number; cursor: string | undefined; perPage?: number },
+): Promise<ApiResult<Paged<WalletTrade>>> {
+  const { wallet, from, to, cursor, perPage = 300 } = args;
+  return call(
+    client,
+    `${SOL}/wallets/${wallet}/trades`,
+    { from: isoMinute(from), to: isoMinute(to), per_page: perPage, cursor },
+    cursorPage(walletTradeSchema),
+  );
+}
+
+/** Every swap by a wallet in a window of at most 30 days, oldest first. */
+export async function allWalletTrades(
+  client: CoinGeckoClient,
+  args: { wallet: WalletAddress; from: number; to: number; maxPages: number },
+): Promise<ApiResult<Paged<WalletTrade>>> {
+  const items = new Map<string, WalletTrade>();
+  let cursor: string | undefined;
+  for (let pages = 1; pages <= args.maxPages; pages++) {
+    const r = await walletTradesPage(client, { wallet: args.wallet, from: args.from, to: args.to, cursor });
+    if (r.kind === "error") {
+      return pages === 1
+        ? r
+        : { kind: "ok", data: { items: oldestFirst(items), nextCursor: cursor ?? null, exhausted: false, pages: pages - 1 } };
+    }
+    for (const t of r.data.items) items.set(t.id, t);
+    cursor = r.data.nextCursor ?? undefined;
+    if (r.data.exhausted) {
+      return { kind: "ok", data: { items: oldestFirst(items), nextCursor: null, exhausted: true, pages } };
+    }
+  }
+  return { kind: "ok", data: { items: oldestFirst(items), nextCursor: cursor ?? null, exhausted: false, pages: args.maxPages } };
+}
+
+/** CoinGecko's own wallet PnL figures in USD. Shown as theirs. */
+export interface WalletPnl {
+  realizedUsd: number | null;
+  unrealizedUsd: number | null;
+}
+
+const walletPnlSchema: z.ZodType<WalletPnl> = z
+  .looseObject({
+    data: z.looseObject({
+      attributes: z.looseObject({
+        total_realized_pnl_usd: z.string().nullable(),
+        total_unrealized_pnl_usd: z.string().nullable(),
+      }),
+    }),
+  })
+  .transform((p) => ({
+    realizedUsd: p.data.attributes.total_realized_pnl_usd === null ? null : Number(p.data.attributes.total_realized_pnl_usd),
+    unrealizedUsd: p.data.attributes.total_unrealized_pnl_usd === null ? null : Number(p.data.attributes.total_unrealized_pnl_usd),
+  }));
+
+export function walletPnl(client: CoinGeckoClient, args: { wallet: WalletAddress }): Promise<ApiResult<WalletPnl>> {
+  return call(client, `/onchain/wallets/${args.wallet}/pnl`, { networks: "solana" }, walletPnlSchema);
+}
+
+/** Parses a base58 string into a wallet address, for CLI and request boundaries. */
+export function parseWallet(input: string): WalletAddress {
+  return walletId.parse(input.trim());
+}
