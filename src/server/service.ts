@@ -105,8 +105,10 @@ export function createService(args: {
     })
       .then(() => backtester.run(checked.spec, options))
       .then((result) => {
+        // The server's run id is the one callers hold. The engine's own id is only a cache key inside it.
         const stored: Result = {
           ...result,
+          run_id: run.id,
           holdout: { ...result.holdout, specs_tried: Math.max(1, runs.countLineage(run.lineage_id ?? "")) },
         };
         runs.putResult(stored);

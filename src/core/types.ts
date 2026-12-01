@@ -77,7 +77,7 @@ export interface EquityPoint {
 }
 
 export interface Holdout {
-  /** Pool creation date that splits training from holdout, YYYY-MM-DD. */
+  /** Pool creation time that splits training from holdout, ISO to the minute. */
   split_date: string;
   training: Verdict;
   holdout: Verdict | null;

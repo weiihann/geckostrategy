@@ -101,8 +101,9 @@ export function createBacktester(args: { client: CoinGeckoClient; store: Store }
 
     async run(input, options = {}) {
       const spec = SpecSchema.parse(input);
-      const from = Date.parse(`${spec.universe.created_after}T00:00:00Z`);
-      const to = Date.parse(`${spec.universe.created_before}T00:00:00Z`);
+      // Dates and datetimes both parse to UTC; a bare date is midnight.
+      const from = Date.parse(spec.universe.created_after);
+      const to = Date.parse(spec.universe.created_before);
       const creditsBefore = client.credits;
       const progress = (stage: Progress["stage"], done: number, total: number): void => options.onProgress?.({ stage, done, total });
 

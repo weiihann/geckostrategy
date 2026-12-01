@@ -23,9 +23,9 @@ export function verdictOf(positions: readonly Position[]): Verdict {
   };
 }
 
-/** The UTC date 70% of the way through the window. Pools created before it train, pools created from it on are holdout. */
+/** The UTC minute 70% of the way through the window. Pools created before it train, pools created from it on are holdout. */
 export function holdoutSplit(from: number, to: number): string {
-  return new Date(from + (to - from) * 0.7).toISOString().slice(0, 10);
+  return `${new Date(from + (to - from) * 0.7).toISOString().slice(0, 16)}Z`;
 }
 
 export function holdoutOf(args: {
@@ -35,7 +35,7 @@ export function holdoutOf(args: {
   to: number;
 }): Holdout {
   const split = holdoutSplit(args.from, args.to);
-  const splitMs = Date.parse(`${split}T00:00:00Z`);
+  const splitMs = Date.parse(split);
   const createdAt = new Map(args.pools.map((p) => [p.pool, p.createdAt]));
   const inTraining = (p: Position): boolean => (createdAt.get(p.pool) ?? 0) < splitMs;
   const training = args.positions.filter(inTraining);

@@ -28,7 +28,7 @@ describe("holdout", () => {
     const positions = pools.map((p, d) => position(p.pool, d));
 
     const holdout = holdoutOf({ positions, pools, from, to });
-    expect(holdout.split_date).toBe("2026-11-08");
+    expect(holdout.split_date).toBe("2026-11-08T00:00Z");
     expect(holdout.training).toMatchObject({ trades: 7, net_sol: 21 });
     expect(holdout.holdout).toMatchObject({ trades: 3, net_sol: 24 });
     expect(holdout).toMatchObject({ locked: false, specs_tried: 1, memo_signature: null });
@@ -42,8 +42,8 @@ describe("holdout", () => {
     expect(holdoutOf({ positions: [], pools, from, to }).training.trades).toBe(0);
   });
 
-  test("the split date of a one day window is that day", () => {
-    expect(holdoutSplit(Date.parse("2026-11-01T00:00:00Z"), Date.parse("2026-11-02T00:00:00Z"))).toBe("2026-11-01");
+  test("the split of a one day window is 70% of the way through the day", () => {
+    expect(holdoutSplit(Date.parse("2026-11-01T00:00:00Z"), Date.parse("2026-11-02T00:00:00Z"))).toBe("2026-11-01T16:48Z");
   });
 });
 

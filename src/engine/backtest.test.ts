@@ -134,9 +134,10 @@ describe("createBacktester", () => {
       current_only_inputs: [],
     });
     expect(result.data_quality.bias_warning).toContain("survivors");
-    expect(result.holdout.split_date).toBe("2026-12-01");
-    expect(result.holdout.training.trades).toBe(0);
-    expect(result.holdout.holdout?.trades).toBe(result.positions.length);
+    expect(result.holdout.split_date).toBe("2026-12-01T16:48Z");
+    // Every fake pool was created before the 70% mark, so all trades train and the holdout stays empty.
+    expect(result.holdout.training.trades).toBe(result.positions.length);
+    expect(result.holdout.holdout).toBeNull();
     expect(result.concentration.baseline.trades).toBe(1);
     expect(result.equity.length).toBeGreaterThan(0);
     expect(result.equity.at(-1)!.net_sol).toBeCloseTo(result.verdict.net_sol, 9);
