@@ -1,0 +1,86 @@
+{
+  "generatedAt": "2026-12-01T16:02:43.348Z",
+  "rows": [
+    {
+      "ageDays": 0,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 130,
+      "under100": 15,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 1,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 246,
+      "under100": 18,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 2,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 147,
+      "under100": 13,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 3,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 132,
+      "under100": 17,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 5,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 118,
+      "under100": 18,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 7,
+      "listed": 20,
+      "fullPage": true,
+      "perHour": 33,
+      "under100": 11,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 10,
+      "listed": 14,
+      "fullPage": false,
+      "perHour": 14,
+      "under100": 0,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 14,
+      "listed": 18,
+      "fullPage": false,
+      "perHour": 18,
+      "under100": 6,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 21,
+      "listed": 8,
+      "fullPage": false,
+      "perHour": 8,
+      "under100": 0,
+      "nullReserve": 0
+    },
+    {
+      "ageDays": 30,
+      "listed": 5,
+      "fullPage": false,
+      "perHour": 5,
+      "under100": 1,
+      "nullReserve": 0
+    }
+  ],
+  "credits": 10
+}

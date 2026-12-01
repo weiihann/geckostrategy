@@ -1,0 +1,57 @@
+{
+  "generatedAt": "2026-12-01T16:03:37.343Z",
+  "credits": 3,
+  "results": [
+    {
+      "window": {
+        "label": "about 12 months old",
+        "min": 8760,
+        "max": 9480
+      },
+      "pool": "2KFvejGmcwK2UVYggdTQbgQE4tMaoSw4Tyen2SHon4VF",
+      "createdAt": "2025-12-01T15:42:59.000Z",
+      "reserveUsd": 10137.7115,
+      "listedInWindow": 20,
+      "probes": 1,
+      "probedFrom": "2025-12-01T15:42:59.000Z",
+      "oldestTrade": "2025-12-01T16:41:58.000Z",
+      "lagFromCreationSeconds": 3539,
+      "rows": 300,
+      "morePages": true
+    },
+    {
+      "window": {
+        "label": "about 17 months old",
+        "min": 12120,
+        "max": 12840
+      },
+      "pool": "3aJAsLeqmJZsHSbSNkbGpg5pS5vNi7tcwDfYVyKfR3YH",
+      "createdAt": "2025-07-14T15:53:31.000Z",
+      "reserveUsd": 5.4504,
+      "listedInWindow": 20,
+      "probes": 1,
+      "probedFrom": "2025-07-14T15:53:31.000Z",
+      "oldestTrade": "2025-07-14T15:56:37.000Z",
+      "lagFromCreationSeconds": 186,
+      "rows": 300,
+      "morePages": true
+    },
+    {
+      "window": {
+        "label": "about 20 months old, PumpSwap launch",
+        "min": 14400,
+        "max": 15360
+      },
+      "pool": "J4bWy86KN123d11SqUL7VmjE7aJqVSo9G6XZRcyyJ8PD",
+      "createdAt": "2025-04-10T15:44:43.000Z",
+      "reserveUsd": 0.6253,
+      "listedInWindow": 20,
+      "probes": 1,
+      "probedFrom": "2025-04-10T15:44:43.000Z",
+      "oldestTrade": "2025-04-10T15:56:40.000Z",
+      "lagFromCreationSeconds": 717,
+      "rows": 26,
+      "morePages": false
+    }
+  ]
+}

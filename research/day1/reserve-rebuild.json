@@ -1,0 +1,682 @@
+{
+  "generatedAt": "2026-12-01T16:08:38.123Z",
+  "cutoffs": {
+    "C3aKs522AoK5Hq99AChCuAF8DT28mdUKwq5u3j7qhGzi": 1796141294799,
+    "FHUYhpfaFt9NKRKbMGtzqtkTcAR1LCyfzirSeXsaNzpj": 1796141295150,
+    "HMisivheFNWeY4tciZXQSdrZ6LdpoZzCV2Aw7Nz2Eme9": 1796141295496,
+    "DS6SzGxFfmAfivnzDD7xY3BpZ9e14pxkWs7JU6LsLdNL": 1796141295845,
+    "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb": 1796141296182,
+    "GWhfPFY7dfxXCDGA6EU1bSZDmt7e16VXSURoEZTT6Zcd": 1796141297121,
+    "EPaAck6NDRpRgGk8cP8hzurAwKbfeAHyW39kew5hDAAU": 1796141297454,
+    "7TWHuZgYdLLW8vcwpe3N5n8EkTsL5cN1s1WKFjQQPXzh": 1796141297812,
+    "H1A3XHcMc5TpnwG9xce6xpHyS8R957pXz7SEM7DM8Vm6": 1796141298151,
+    "HsHJDevUuFf9h63FfxP52Vn4wtGNPXj3xuHvqBkqAyhS": 1796141298464,
+    "HRq7hLeNx7bexmSm14dsfrgx5oaXsV6Yz6ez18BMPxRW": 1796141299236,
+    "4XEmjXGzNRyUzFTiQ5bUczwVxztZw5aTsFpzp5zkyoix": 1796141299576,
+    "CSSpE4QRc79gvtpZVUVRFdsU7g5bXNhL9714NGsrD9bL": 1796141299910,
+    "m8YoE1BVgcjniCYKWqCWtVcXB7fyBddke7qAiDVW6sS": 1796141300486,
+    "GQ1xz1k2bxnRZSjMsKGCmQrTsKChpcpBttNTwYWUdrNF": 1796141300873,
+    "ACtv2v6AXWGiYmjddSgMUMVN1JYkGjQh6iMxd9sStHmp": 1796141301226,
+    "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG": 1796141301558,
+    "45DWJXFAXBUTEmPSPcNgWZ22jEW59ghmyFCiJLxTXd89": 1796141302619,
+    "DFCiFtVViniCWZcFHksLDUKWeK7xBHwNJvZUmM2NgLkP": 1796141302971,
+    "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt": 1796141303624
+  },
+  "partA": {
+    "tested": 3,
+    "passingUnder25Bps": 0,
+    "pools": [
+      {
+        "pool": "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb",
+        "createdAt": "2026-11-30T15:30:28.000Z",
+        "cutoff": 1796141296182,
+        "quoteBalance": 20.693090275,
+        "baseBalance": 187169904.348375,
+        "spotRatio": 1.1055778623728113e-7,
+        "cgSpotQuote": 1.296668976e-7,
+        "cgSpotOverRatio": 1.1728427459799762,
+        "tradeMid": 1.2414185120906853e-7,
+        "tradeMidOverRatio": 1.122868460323844,
+        "trades": 1500,
+        "events": 0,
+        "eventPages": 1,
+        "eventsExhausted": true,
+        "fits": [
+          {
+            "protocolShare": 0,
+            "n": 1500,
+            "feeMedianBps": 1227.328976446323,
+            "feeP10Bps": -1973.2340153860894,
+            "feeP90Bps": 1584.1338837282228,
+            "feeIqrBps": 3557.367899114312,
+            "p95OutputErrorBps": 735.2262465501663,
+            "feeSizeSlope": -0.8463558169616101
+          },
+          {
+            "protocolShare": 0.0004,
+            "n": 1500,
+            "feeMedianBps": 1227.9473113520535,
+            "feeP10Bps": -1968.0985031837706,
+            "feeP90Bps": 1583.7705530403564,
+            "feeIqrBps": 3551.8690562241272,
+            "p95OutputErrorBps": 729.3834292808352,
+            "feeSizeSlope": -0.8645468343625251
+          },
+          {
+            "protocolShare": 0.0005,
+            "n": 1500,
+            "feeMedianBps": 1228.1017999744815,
+            "feeP10Bps": -1966.7533182335792,
+            "feeP90Bps": 1583.679746291799,
+            "feeIqrBps": 3550.433064525378,
+            "p95OutputErrorBps": 727.1900020746684,
+            "feeSizeSlope": -0.8654845535771718
+          },
+          {
+            "protocolShare": 0.001,
+            "n": 1500,
+            "feeMedianBps": 1228.873673164389,
+            "feeP10Bps": -1960.0191710530373,
+            "feeP90Bps": 1582.8007216584067,
+            "feeIqrBps": 3542.819892711444,
+            "p95OutputErrorBps": 724.0717452598951,
+            "feeSizeSlope": -0.8219742768957811
+          },
+          {
+            "protocolShare": 0.0015,
+            "n": 1500,
+            "feeMedianBps": 1230.3081096279138,
+            "feeP10Bps": -1953.65643272991,
+            "feeP90Bps": 1583.0081946873286,
+            "feeIqrBps": 3536.6646274172385,
+            "p95OutputErrorBps": 713.2501045620442,
+            "feeSizeSlope": -0.82519185620661
+          },
+          {
+            "protocolShare": 0.002,
+            "n": 1500,
+            "feeMedianBps": 1231.845993129565,
+            "feeP10Bps": -1953.8608328040866,
+            "feeP90Bps": 1582.7303469740548,
+            "feeIqrBps": 3536.5911797781414,
+            "p95OutputErrorBps": 702.6747258567317,
+            "feeSizeSlope": -0.8460283926865048
+          },
+          {
+            "protocolShare": 0.0021,
+            "n": 1500,
+            "feeMedianBps": 1232.066479528403,
+            "feeP10Bps": -1953.1823490677102,
+            "feeP90Bps": 1582.5130959049907,
+            "feeIqrBps": 3535.695444972701,
+            "p95OutputErrorBps": 700.8502890754114,
+            "feeSizeSlope": -0.8466667379647138
+          },
+          {
+            "protocolShare": 0.0022,
+            "n": 1500,
+            "feeMedianBps": 1232.059357119104,
+            "feeP10Bps": -1951.9399899487623,
+            "feeP90Bps": 1581.9114270428577,
+            "feeIqrBps": 3533.85141699162,
+            "p95OutputErrorBps": 699.8623820899746,
+            "feeSizeSlope": -0.8473047771933782
+          },
+          {
+            "protocolShare": 0.0023,
+            "n": 1500,
+            "feeMedianBps": 1231.978649316801,
+            "feeP10Bps": -1952.156292254355,
+            "feeP90Bps": 1581.8373448650846,
+            "feeIqrBps": 3533.99363711944,
+            "p95OutputErrorBps": 699.5963665706737,
+            "feeSizeSlope": -0.85366211292294
+          },
+          {
+            "protocolShare": 0.0024,
+            "n": 1500,
+            "feeMedianBps": 1231.897973090338,
+            "feeP10Bps": -1952.3725660847133,
+            "feeP90Bps": 1581.7632666407496,
+            "feeIqrBps": 3534.135832725463,
+            "p95OutputErrorBps": 699.3305117133917,
+            "feeSizeSlope": -0.854293604540563
+          },
+          {
+            "protocolShare": 0.0025,
+            "n": 1500,
+            "feeMedianBps": 1231.8173284211043,
+            "feeP10Bps": -1952.5151472049624,
+            "feeP90Bps": 1581.6343570376457,
+            "feeIqrBps": 3534.149504242608,
+            "p95OutputErrorBps": 710.7628846072218,
+            "feeSizeSlope": -0.8549247896366322
+          }
+        ],
+        "best": {
+          "protocolShare": 0.001,
+          "n": 1500,
+          "feeMedianBps": 1228.873673164389,
+          "feeP10Bps": -1960.0191710530373,
+          "feeP90Bps": 1582.8007216584067,
+          "feeIqrBps": 3542.819892711444,
+          "p95OutputErrorBps": 724.0717452598951,
+          "feeSizeSlope": -0.8219742768957811
+        }
+      },
+      {
+        "pool": "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG",
+        "createdAt": "2026-11-30T14:18:02.000Z",
+        "cutoff": 1796141301558,
+        "quoteBalance": 2042.861947508,
+        "baseBalance": 8558660.18529,
+        "spotRatio": 0.00023868945644309165,
+        "cgSpotQuote": 0.0002412221831,
+        "cgSpotOverRatio": 1.010610969980202,
+        "tradeMid": 0.00024134482016701538,
+        "tradeMidOverRatio": 1.011124763378716,
+        "trades": 806,
+        "events": 0,
+        "eventPages": 1,
+        "eventsExhausted": true,
+        "fits": [
+          {
+            "protocolShare": 0,
+            "n": 806,
+            "feeMedianBps": 111.54688259192136,
+            "feeP10Bps": 111.29457646377683,
+            "feeP90Bps": 111.8216079980533,
+            "feeIqrBps": 0.5270315342764675,
+            "p95OutputErrorBps": 176.2870222274615,
+            "feeSizeSlope": -48.923526936034
+          },
+          {
+            "protocolShare": 0.0004,
+            "n": 806,
+            "feeMedianBps": 111.53664545205277,
+            "feeP10Bps": 111.29387235456201,
+            "feeP90Bps": 111.80047869614074,
+            "feeIqrBps": 0.5066063415787303,
+            "p95OutputErrorBps": 176.27155958508138,
+            "feeSizeSlope": -48.91797873891093
+          },
+          {
+            "protocolShare": 0.0005,
+            "n": 806,
+            "feeMedianBps": 111.53408617441573,
+            "feeP10Bps": 111.2936963272887,
+            "feeP90Bps": 111.79519639859691,
+            "feeIqrBps": 0.5015000713082252,
+            "p95OutputErrorBps": 176.26769393245533,
+            "feeSizeSlope": -48.91659168986133
+          },
+          {
+            "protocolShare": 0.001,
+            "n": 806,
+            "feeMedianBps": 111.52128983033249,
+            "feeP10Bps": 111.29280629467164,
+            "feeP90Bps": 111.76878507869858,
+            "feeIqrBps": 0.4759787840269425,
+            "p95OutputErrorBps": 176.24836571735497,
+            "feeSizeSlope": -48.909656446071516
+          },
+          {
+            "protocolShare": 0.0015,
+            "n": 806,
+            "feeMedianBps": 111.50849355968107,
+            "feeP10Bps": 111.29189425579334,
+            "feeP90Bps": 111.74237403836051,
+            "feeIqrBps": 0.45047978256718135,
+            "p95OutputErrorBps": 176.22903758218234,
+            "feeSizeSlope": -48.90272120466808
+          },
+          {
+            "protocolShare": 0.002,
+            "n": 806,
+            "feeMedianBps": 111.4956973624126,
+            "feeP10Bps": 111.29098221725253,
+            "feeP90Bps": 111.71596327748945,
+            "feeIqrBps": 0.4249810602369175,
+            "p95OutputErrorBps": 176.20970952685943,
+            "feeSizeSlope": -48.89578596562451
+          },
+          {
+            "protocolShare": 0.0021,
+            "n": 806,
+            "feeMedianBps": 111.49313813178907,
+            "feeP10Bps": 111.29079980958633,
+            "feeP90Bps": 111.71068115888916,
+            "feeIqrBps": 0.41988134930281973,
+            "p95OutputErrorBps": 176.205843925408,
+            "feeSizeSlope": -48.8943989181114
+          },
+          {
+            "protocolShare": 0.0022,
+            "n": 806,
+            "feeMedianBps": 111.49055442344124,
+            "feeP10Bps": 111.29061740193235,
+            "feeP90Bps": 111.70539905144162,
+            "feeIqrBps": 0.4147816495092549,
+            "p95OutputErrorBps": 176.20195401117783,
+            "feeSizeSlope": -48.8930118706811
+          },
+          {
+            "protocolShare": 0.0023,
+            "n": 806,
+            "feeMedianBps": 111.48769986819018,
+            "feeP10Bps": 111.29043499429837,
+            "feeP90Bps": 111.70011695517512,
+            "feeIqrBps": 0.4096819608767621,
+            "p95OutputErrorBps": 176.19779507241196,
+            "feeSizeSlope": -48.891624823349495
+          },
+          {
+            "protocolShare": 0.0024,
+            "n": 806,
+            "feeMedianBps": 111.4848453165651,
+            "feeP10Bps": 111.2902525866627,
+            "feeP90Bps": 111.69483487008358,
+            "feeIqrBps": 0.40458228342088454,
+            "p95OutputErrorBps": 176.19363613744082,
+            "feeSizeSlope": -48.89023777610971
+          },
+          {
+            "protocolShare": 0.0025,
+            "n": 806,
+            "feeMedianBps": 111.48199076858711,
+            "feeP10Bps": 111.29007017905256,
+            "feeP90Bps": 111.68955279620141,
+            "feeIqrBps": 0.3994826171488386,
+            "p95OutputErrorBps": 176.18947720629942,
+            "feeSizeSlope": -48.88885072897354
+          }
+        ],
+        "best": {
+          "protocolShare": 0.0025,
+          "n": 806,
+          "feeMedianBps": 111.48199076858711,
+          "feeP10Bps": 111.29007017905256,
+          "feeP90Bps": 111.68955279620141,
+          "feeIqrBps": 0.3994826171488386,
+          "p95OutputErrorBps": 176.18947720629942,
+          "feeSizeSlope": -48.88885072897354
+        }
+      },
+      {
+        "pool": "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt",
+        "createdAt": "2026-11-30T14:04:26.000Z",
+        "cutoff": 1796141303624,
+        "quoteBalance": 487.952957285,
+        "baseBalance": 56682917.380618,
+        "spotRatio": 0.000008608465827693078,
+        "cgSpotQuote": 0.000008926016426,
+        "cgSpotOverRatio": 1.036888175508042,
+        "tradeMid": 0.000008297729327098811,
+        "tradeMidOverRatio": 0.9639033822269887,
+        "trades": 852,
+        "events": 0,
+        "eventPages": 1,
+        "eventsExhausted": true,
+        "fits": [
+          {
+            "protocolShare": 0,
+            "n": 852,
+            "feeMedianBps": -301.5261230631583,
+            "feeP10Bps": -322.56284793604516,
+            "feeP90Bps": 426.4222465596631,
+            "feeIqrBps": 748.9850944957083,
+            "p95OutputErrorBps": 765.0345701317651,
+            "feeSizeSlope": 1.7072362919062019
+          },
+          {
+            "protocolShare": 0.0004,
+            "n": 852,
+            "feeMedianBps": -301.35281133791824,
+            "feeP10Bps": -322.39932596221024,
+            "feeP90Bps": 426.2570750710078,
+            "feeIqrBps": 748.6564010332181,
+            "p95OutputErrorBps": 764.6902909975295,
+            "feeSizeSlope": 1.7064510133653326
+          },
+          {
+            "protocolShare": 0.0005,
+            "n": 852,
+            "feeMedianBps": -301.29409402448573,
+            "feeP10Bps": -322.3584488306634,
+            "feeP90Bps": 426.21578419059546,
+            "feeIqrBps": 748.5742330212588,
+            "p95OutputErrorBps": 764.5884880274011,
+            "feeSizeSlope": 1.706254706816467
+          },
+          {
+            "protocolShare": 0.001,
+            "n": 852,
+            "feeMedianBps": -301.02717924631037,
+            "feeP10Bps": -322.1724069646252,
+            "feeP90Bps": 426.00934173792035,
+            "feeIqrBps": 748.1817487025455,
+            "p95OutputErrorBps": 764.1073516311525,
+            "feeSizeSlope": 1.7052732525713805
+          },
+          {
+            "protocolShare": 0.0015,
+            "n": 852,
+            "feeMedianBps": -300.7714835129438,
+            "feeP10Bps": -321.9214356187603,
+            "feeP90Bps": 425.8173872510897,
+            "feeIqrBps": 747.7388228698501,
+            "p95OutputErrorBps": 763.637958756982,
+            "feeSizeSlope": 1.7042919291239313
+          },
+          {
+            "protocolShare": 0.002,
+            "n": 852,
+            "feeMedianBps": -300.5321282022855,
+            "feeP10Bps": -321.6704843557516,
+            "feeP90Bps": 425.63118494979665,
+            "feeIqrBps": 747.3016693055483,
+            "p95OutputErrorBps": 763.1856588155706,
+            "feeSizeSlope": 1.703310736426846
+          },
+          {
+            "protocolShare": 0.0021,
+            "n": 852,
+            "feeMedianBps": -300.48404583271184,
+            "feeP10Bps": -321.6202965128769,
+            "feeP90Bps": 425.59394657772657,
+            "feeIqrBps": 747.2142430906034,
+            "p95OutputErrorBps": 763.0949807471266,
+            "feeSizeSlope": 1.7031145135733006
+          },
+          {
+            "protocolShare": 0.0022,
+            "n": 852,
+            "feeMedianBps": -300.4389083046388,
+            "feeP10Bps": -321.5759510014569,
+            "feeP90Bps": 425.55670890166357,
+            "feeIqrBps": 747.1326599031204,
+            "p95OutputErrorBps": 763.0073798879699,
+            "feeSizeSlope": 1.7029182959474973
+          },
+          {
+            "protocolShare": 0.0023,
+            "n": 852,
+            "feeMedianBps": -300.3917576417925,
+            "feeP10Bps": -321.5465399968857,
+            "feeP90Bps": 425.5194719216091,
+            "feeIqrBps": 747.066011918495,
+            "p95OutputErrorBps": 762.9176768872137,
+            "feeSizeSlope": 1.7027220835490837
+          },
+          {
+            "protocolShare": 0.0024,
+            "n": 852,
+            "feeMedianBps": -300.34461027896197,
+            "feeP10Bps": -321.5171293158201,
+            "feeP90Bps": 425.48223563754163,
+            "feeIqrBps": 746.9993649533618,
+            "p95OutputErrorBps": 762.8279782155366,
+            "feeSizeSlope": 1.70252587637776
+          },
+          {
+            "protocolShare": 0.0025,
+            "n": 852,
+            "feeMedianBps": -300.30339431976415,
+            "feeP10Bps": -321.48942091617295,
+            "feeP90Bps": 425.45513662130753,
+            "feeIqrBps": 746.9445575374806,
+            "p95OutputErrorBps": 762.7444765795199,
+            "feeSizeSlope": 1.7023296744330008
+          }
+        ],
+        "best": {
+          "protocolShare": 0.0025,
+          "n": 852,
+          "feeMedianBps": -300.30339431976415,
+          "feeP10Bps": -321.48942091617295,
+          "feeP90Bps": 425.45513662130753,
+          "feeIqrBps": 746.9445575374806,
+          "p95OutputErrorBps": 762.7444765795199,
+          "feeSizeSlope": 1.7023296744330008
+        }
+      }
+    ]
+  },
+  "partB": {
+    "pools": 20,
+    "dense": 3,
+    "rejected": 16,
+    "quoteOverQ": {
+      "min": 0.5187018816019675,
+      "p25": 0.5394569588086365,
+      "median": 0.5602120360153056,
+      "max": 1.9838609969468781
+    },
+    "fittedFeeBps": {
+      "median": 25.013677435320215
+    },
+    "rows": [
+      {
+        "pool": "C3aKs522AoK5Hq99AChCuAF8DT28mdUKwq5u3j7qhGzi",
+        "quoteBalance": 182.190337355,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "FHUYhpfaFt9NKRKbMGtzqtkTcAR1LCyfzirSeXsaNzpj",
+        "quoteBalance": 5e-9,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "HMisivheFNWeY4tciZXQSdrZ6LdpoZzCV2Aw7Nz2Eme9",
+        "quoteBalance": 164.562652628,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "DS6SzGxFfmAfivnzDD7xY3BpZ9e14pxkWs7JU6LsLdNL",
+        "quoteBalance": 865.41402965,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb",
+        "quoteBalance": 20.693090275,
+        "trades": 300,
+        "sellers": 98,
+        "Q": 36.937960887428424,
+        "feeBps": 13.441017147427477,
+        "n": 299,
+        "rejected": null,
+        "quoteOverQ": 0.5602120360153056
+      },
+      {
+        "pool": "GWhfPFY7dfxXCDGA6EU1bSZDmt7e16VXSURoEZTT6Zcd",
+        "quoteBalance": 442.367679713,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "EPaAck6NDRpRgGk8cP8hzurAwKbfeAHyW39kew5hDAAU",
+        "quoteBalance": 24.585911929,
+        "trades": 10,
+        "sellers": 6,
+        "Q": null,
+        "feeBps": null,
+        "n": 9,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "7TWHuZgYdLLW8vcwpe3N5n8EkTsL5cN1s1WKFjQQPXzh",
+        "quoteBalance": 110.666711795,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "H1A3XHcMc5TpnwG9xce6xpHyS8R957pXz7SEM7DM8Vm6",
+        "quoteBalance": 1.39e-7,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "HsHJDevUuFf9h63FfxP52Vn4wtGNPXj3xuHvqBkqAyhS",
+        "quoteBalance": 3e-9,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "HRq7hLeNx7bexmSm14dsfrgx5oaXsV6Yz6ez18BMPxRW",
+        "quoteBalance": 273.250908178,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "4XEmjXGzNRyUzFTiQ5bUczwVxztZw5aTsFpzp5zkyoix",
+        "quoteBalance": 1.82e-7,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "CSSpE4QRc79gvtpZVUVRFdsU7g5bXNhL9714NGsrD9bL",
+        "quoteBalance": 142.950079157,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "m8YoE1BVgcjniCYKWqCWtVcXB7fyBddke7qAiDVW6sS",
+        "quoteBalance": 826.162215462,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "GQ1xz1k2bxnRZSjMsKGCmQrTsKChpcpBttNTwYWUdrNF",
+        "quoteBalance": 4e-9,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "ACtv2v6AXWGiYmjddSgMUMVN1JYkGjQh6iMxd9sStHmp",
+        "quoteBalance": 2e-9,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG",
+        "quoteBalance": 2042.861947508,
+        "trades": 300,
+        "sellers": 20,
+        "Q": 1029.7404660164816,
+        "feeBps": 25.013677435320215,
+        "n": 299,
+        "rejected": null,
+        "quoteOverQ": 1.9838609969468781
+      },
+      {
+        "pool": "45DWJXFAXBUTEmPSPcNgWZ22jEW59ghmyFCiJLxTXd89",
+        "quoteBalance": 4e-9,
+        "trades": 0,
+        "sellers": 0,
+        "Q": null,
+        "feeBps": null,
+        "n": 0,
+        "rejected": "degenerate",
+        "quoteOverQ": null
+      },
+      {
+        "pool": "DFCiFtVViniCWZcFHksLDUKWeK7xBHwNJvZUmM2NgLkP",
+        "quoteBalance": 44.546444603,
+        "trades": 29,
+        "sellers": 12,
+        "Q": 31.423744397422382,
+        "feeBps": 64.08529635490312,
+        "n": 28,
+        "rejected": null,
+        "quoteOverQ": 1.4176045998723832
+      },
+      {
+        "pool": "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt",
+        "quoteBalance": 487.952957285,
+        "trades": 300,
+        "sellers": 76,
+        "Q": 940.7194664071741,
+        "feeBps": 54.854063618429954,
+        "n": 299,
+        "rejected": null,
+        "quoteOverQ": 0.5187018816019675
+      }
+    ]
+  },
+  "credits": 30
+}

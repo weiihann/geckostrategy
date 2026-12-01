@@ -1,0 +1,16 @@
+{
+  "name": "geckostrategy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "day1": "bun run scripts/day1/index.ts"
+  },
+  "dependencies": {
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@types/bun": "*",
+    "typescript": "^5"
+  }
+}
