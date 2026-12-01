@@ -38,7 +38,7 @@ export interface Position {
   entered_at: number;
   exited_at: number | null;
   entry_price_sol: number;
-  /** Volume-weighted exit price, or the last close when the position is still open or the exit was refused. */
+  /** Volume-weighted exit price, the refusal price when the exit was refused, or the last close when the position is still open. */
   exit_price_sol: number | null;
   size_sol: number;
   gross_sol: number;

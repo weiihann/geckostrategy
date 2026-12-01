@@ -75,6 +75,8 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
 
   const db = new Database(options.dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL");
+  // The recorder timer and an ingest may hold the file; wait instead of failing.
+  db.exec("PRAGMA busy_timeout = 5000");
   db.exec(`
     CREATE TABLE IF NOT EXISTS pages (
       url        TEXT    PRIMARY KEY,
@@ -98,12 +100,13 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
   `);
 
   let credits = 0;
-  let readyAt = 0;
-
-  async function throttle(): Promise<void> {
-    const wait = readyAt - Date.now();
-    if (wait > 0) await Bun.sleep(wait);
-    readyAt = Date.now() + minIntervalMs;
+  // One turn per call: every caller waits for the previous caller's interval, so concurrent
+  // callers cannot burst past the plan's rate limit.
+  let turn: Promise<void> = Promise.resolve();
+  function throttle(): Promise<void> {
+    const mine = turn.then(() => Bun.sleep(minIntervalMs));
+    turn = mine;
+    return mine;
   }
 
   async function get(path: string, params: Query = {}): Promise<Page> {

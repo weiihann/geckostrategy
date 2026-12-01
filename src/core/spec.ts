@@ -55,8 +55,12 @@ export const SpecSchema = z.object({
       .array(z.enum(["pumpswap"]))
       .min(1)
       .describe("DEXes to include. Only pumpswap exists today"),
-    created_after: z.iso.date().describe("First pool creation date to include, YYYY-MM-DD in UTC"),
-    created_before: z.iso.date().describe("Pool creation date to stop at, exclusive, YYYY-MM-DD in UTC"),
+    created_after: z
+      .union([z.iso.date(), z.iso.datetime()])
+      .describe("First pool creation time to include: YYYY-MM-DD, or an ISO datetime such as 2026-12-02T14:00:00Z"),
+    created_before: z
+      .union([z.iso.date(), z.iso.datetime()])
+      .describe("Pool creation time to stop at, exclusive. Same formats. At most 3 days after created_after"),
     eligibility: z
       .string()
       .min(1)
@@ -91,7 +95,7 @@ export const SpecSchema = z.object({
     max_open: bars.describe("Positions open at the same time, at most"),
   }),
 }).superRefine((spec, ctx) => {
-  if (spec.universe.created_after >= spec.universe.created_before) {
+  if (Date.parse(spec.universe.created_after) >= Date.parse(spec.universe.created_before)) {
     ctx.addIssue({
       code: "custom",
       path: ["universe", "created_before"],
