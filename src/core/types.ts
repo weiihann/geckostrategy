@@ -1,5 +1,7 @@
 import type { Spec } from "./spec";
 
+export type { Spec };
+
 export const ENGINE_VERSION = "0.1.0";
 
 export type FillTier = "EXACT" | "APPROX";
@@ -149,6 +151,8 @@ export interface RunStore {
   putResult(result: Result): void;
   /** Number of distinct spec hashes tried under one lineage. */
   countLineage(lineageId: string): number;
+  /** Reveals the stored holdout from now on. `result` keeps it hidden and locked until this is called. */
+  unlock(id: string, memoSignature: string): void;
 }
 
 /** One swap from a wallet, from CoinGecko's wallet trades endpoint. */

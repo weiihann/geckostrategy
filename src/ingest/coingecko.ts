@@ -259,7 +259,7 @@ export function isoMinute(ms: number): string {
 }
 
 export interface OhlcvParams {
-  /** Unix seconds. Returns candles up to and including the one that contains it. */
+  /** Unix seconds, floored. Returns candles up to and including the one that contains it. */
   beforeTimestamp?: number;
   limit?: number;
   aggregate?: 1 | 4 | 5 | 12 | 15;
@@ -269,6 +269,17 @@ export interface OhlcvParams {
 
 const defaultOhlcv: OhlcvParams = { limit: 1000, currency: "token" };
 
+/** The API ignores unknown query parameters, so a camelCase name here would silently drop a bound. */
+function wireOhlcv(p: OhlcvParams): Query {
+  return {
+    limit: p.limit,
+    aggregate: p.aggregate,
+    currency: p.currency,
+    before_timestamp: p.beforeTimestamp === undefined ? undefined : Math.floor(p.beforeTimestamp),
+    include_empty_intervals: p.includeEmptyIntervals,
+  };
+}
+
 export function poolOhlcv(
   client: CoinGeckoClient,
   args: { pool: PoolAddress; timeframe: Timeframe } & OhlcvParams,
@@ -277,7 +288,7 @@ export function poolOhlcv(
   return call(
     client,
     `${SOL}/pools/${pool}/ohlcv/${timeframe}`,
-    { ...defaultOhlcv, ...params },
+    wireOhlcv({ ...defaultOhlcv, ...params }),
     ohlcvList,
   );
 }
@@ -290,7 +301,7 @@ export function tokenOhlcv(
   return call(
     client,
     `${SOL}/tokens/${token}/ohlcv/${timeframe}`,
-    { ...defaultOhlcv, ...params, include_inactive_source: includeInactiveSource },
+    { ...wireOhlcv({ ...defaultOhlcv, ...params }), include_inactive_source: includeInactiveSource },
     ohlcvList,
   );
 }
