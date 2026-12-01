@@ -158,8 +158,12 @@ export function createBacktester(args: { client: CoinGeckoClient; store: Store }
         fills_approx: sim.fills.filter((f) => f.rejected === null).length,
         rejected_fills: sim.fills.filter((f) => f.rejected !== null).length,
         current_only_inputs: [],
-        // Megafilter keeps dead pools for about five days, so a window that ended within them is complete.
-        bias_warning: universe.source === "megafilter" && to < Date.now() - 5 * 86_400_000 ? BIAS_WARNING : null,
+        // A pool is listed completely when the recorder saw its creation hour, or when it is under five days
+        // old and megafilter still lists the dead ones. A window that starts before both carries a warning.
+        bias_warning:
+          from < Math.min(store.earliestRecordedHour() ?? Number.POSITIVE_INFINITY, Date.now() - 5 * 86_400_000)
+            ? BIAS_WARNING
+            : null,
       };
       const result: Result = {
         run_id: sha256(`${specHash}|${datasetVersion()}|${ENGINE_VERSION}`).slice(0, 16),

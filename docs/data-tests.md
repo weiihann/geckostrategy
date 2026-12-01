@@ -2,7 +2,7 @@
 
 Four tests ran against the CoinGecko Pro API on the first day. They settle two design points for GeckoStrategy: which pools the default backtest group contains, and whether an exact fill tier is possible. Every raw response is cached in `data/coingecko.sqlite`, keyed by URL. Each script under `scripts/day1/` writes its result to `research/day1/`. Reruns at the same cutoff read the cache and spend no credits.
 
-Credits: the surviving call logs under `data/` sum to 147. Several reruns overwrote their logs, and the cache held 219 pages before any ingest run, so the day-1 total is about 230 of the 500,000 monthly allowance.
+Credits: the surviving call logs under `data/` sum to 147. Several reruns overwrote their logs, and the cache held 219 pages before any ingest run, so the day-1 total is about 230 of the 500,000 monthly allowance. The whole first day, including the engine's ingest runs and two real backtests, spent about 2,000.
 
 A bug found by the trail audit on the same day: `poolOhlcv` sent its time bound as `beforeTimestamp` and the API ignores unknown parameters, so bounded candle requests returned the newest candles. The wrapper now maps every query name to the API's snake_case and floors the bound to whole seconds. `src/ingest/coingecko.test.ts` fails if a camelCase name comes back. The candle results below were rerun after the fix.
 
@@ -44,14 +44,14 @@ Pool data with `include_composition=true` returns two balances. Three actively t
 | D4vs4b… | 488 | 852 | 496, 356 | 53 bps | 3.6% |
 | GqC6zJ… | 20.7 | 1,500 | 844, 656 | -81 bps | 15.1% |
 
-On the calm 2,043 SOL pool the buy and sell implied fees are +112 and -62 bps, each within 1 bp across four fifths of trades. The split gives a 25 bps fee. The other two pools move too fast within the hour for the split to pin a fee, and their ratio offsets of 3.6% and 15% are the finding: the composition ratio is not the pool's pricing ratio, and the gap varies by pool.
+On the calm 2,043 SOL pool the buy and sell implied fees are +112 and -62 bps, each within 1 bp across four fifths of trades (`research/day1/fee-check.json`). The split gives a 25 bps fee. The other two pools move too fast within the hour for the split to pin a fee, and their ratio offsets of 3.6% and 15% are the finding: the composition ratio is not the pool's pricing ratio, and the gap varies by pool.
 
 Scale is harder to pin. Two estimators disagree by about 12%:
 
-- Pairs of consecutive same-side trades measure depth without a fee or ratio assumption, since the fee cancels in the price ratio. With pairs filtered to trades between 0.05% and 20% of the pool, the depth is 0.88× the composition balance at the median on both pools with large trades, on the SOL side and the base side. The spread is wide: p10 0.18 to 0.36, p90 1.00 to 1.16. Without the size filter the same estimate falls to 0.52 to 0.59×.
+- Pairs of consecutive same-side trades measure depth without a fee or ratio assumption, since the fee cancels in the price ratio. With pairs filtered to trades between 0.05% and 20% of the pool, the depth is 0.86× and 0.91× the composition balance at the median on the SOL side, and 0.76× and 0.83× on the base side, on the two pools with large trades (`research/day1/depth-pairs.json`). The spread is wide: p10 0.17 to 0.52, p90 1.02 to 1.30. Without the size filter the same estimate falls to 0.52 to 0.59×.
 - The regression in `src/engine/depth.ts` puts the fitted Q at 0.89 to 1.09× the composition balance on the three pools with 300 or more trades in the hour.
 
-The handoff's regression is mis-specified. It regresses the price change between two trades on the mean of both flows, but only the later trade moves that price. On the same cached trades the corrected regressor gives 1.73 to 2.50× the Q of the original, median 1.78 on three pools (`research/day1/depth-regressor.json`). The fitted fee on those pools is 14, 24 and 51 bps, and 20, 24 and 56 bps on the three pools of the re-tune run. 25 bps is the median and matches the calm pool's split.
+The handoff's regression is mis-specified. It regresses the price change between two trades on the mean of both flows, but only the later trade moves that price. On the same cached trades the corrected regressor gives 1.73 to 2.50× the Q of the original, median 1.78 on three pools (`research/day1/depth-regressor.json`). The fitted fee on those pools is 14, 24 and 51 bps, and 20, 24 and 56 bps on the three pools of the re-tune run. The median of the six is 24 bps, and the calm pool's split gives 25.
 
 Three more facts. `pool_fee_percentage` is null on every PumpSwap pool. `liquidity_events` returned zero events on the three live pools and one remove event on a pool that was rugged two minutes after creation. Output errors are the same for trades that share a second with a neighbour and for isolated trades, so the order of trades inside a block does not matter at this precision.
 
@@ -65,4 +65,4 @@ Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago with
 
 ## 4. Recorder runs hourly
 
-`scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing.
+`scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing. For five hours the timer did record nothing: the listing URL carries a relative hour window, so it repeats while the hour it means moves on, and the page cache served the first listing. The recorder now bypasses the read cache for those calls, and a backfill over six hours found 694 pools the stale pages had hidden.

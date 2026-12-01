@@ -1,0 +1,137 @@
+{
+  "generatedAt": "2026-12-01T21:09:14.402Z",
+  "rows": [
+    {
+      "pool": "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb",
+      "quoteBalance": 20.693090275,
+      "trades": 1500,
+      "impliedFeeBpsUnderComposition": {
+        "buys": {
+          "p10": 1305.0969613388618,
+          "median": 1430.9087461277281,
+          "p90": 1684.0368071140294,
+          "p95": 1881.6490227638162,
+          "n": 844
+        },
+        "sells": {
+          "p10": -2234.212234967813,
+          "median": -1592.9489983711042,
+          "p90": -1437.601768027986,
+          "p95": -1394.217073199886,
+          "n": 656
+        }
+      },
+      "feeFromSplitBps": -81.02012612168801,
+      "ratioOffsetBps": 1511.9288722494161,
+      "outputErrorBpsAtCompositionReserves": {
+        "p10": 1295.549776531644,
+        "median": 1535.3896759559038,
+        "p90": 1930.5724764052964,
+        "p95": 2176.3094558519083,
+        "n": 1500
+      },
+      "outputErrorBpsWithRatioPinned": {
+        "p10": 0.22747023957092607,
+        "median": 8.782458976181463,
+        "p90": 104.73489004676053,
+        "p95": 166.37344991872752,
+        "n": 1500
+      },
+      "outputErrorBpsRatioPinnedTradesOver0_1Pct": {
+        "p10": 13.676136912255998,
+        "median": 41.723220111292704,
+        "p90": 168.269060396532,
+        "p95": 227.04903490445642,
+        "n": 715
+      }
+    },
+    {
+      "pool": "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG",
+      "quoteBalance": 2042.861947508,
+      "trades": 806,
+      "impliedFeeBpsUnderComposition": {
+        "buys": {
+          "p10": 111.33639697294862,
+          "median": 111.54633021806026,
+          "p90": 111.78521230539873,
+          "p95": 111.81310289456187,
+          "n": 748
+        },
+        "sells": {
+          "p10": -62.578256064636186,
+          "median": -62.31963436198251,
+          "p90": -62.1224093539694,
+          "p95": -62.09212782573381,
+          "n": 58
+        }
+      },
+      "feeFromSplitBps": 24.613347928038877,
+      "ratioOffsetBps": 86.93298229002139,
+      "outputErrorBpsAtCompositionReserves": {
+        "p10": 87.2629950839987,
+        "median": 87.49547283900094,
+        "p90": 87.75982610477851,
+        "p95": 87.79170476778563,
+        "n": 806
+      },
+      "outputErrorBpsWithRatioPinned": {
+        "p10": 0.09866682544545924,
+        "median": 0.156877508974973,
+        "p90": 1.8739214130436554,
+        "p95": 1.909993553605438,
+        "n": 806
+      },
+      "outputErrorBpsRatioPinnedTradesOver0_1Pct": {
+        "p10": null,
+        "median": null,
+        "p90": null,
+        "p95": null,
+        "n": 0
+      }
+    },
+    {
+      "pool": "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt",
+      "quoteBalance": 487.952957285,
+      "trades": 852,
+      "impliedFeeBpsUnderComposition": {
+        "buys": {
+          "p10": -324.88275135511446,
+          "median": -308.61466377797075,
+          "p90": -300.6340334863611,
+          "p95": -299.52331989854866,
+          "n": 496
+        },
+        "sells": {
+          "p10": 408.38876086825405,
+          "median": 415.1736680016338,
+          "p90": 430.867108222725,
+          "p95": 434.02732536355126,
+          "n": 356
+        }
+      },
+      "feeFromSplitBps": 53.27950211183153,
+      "ratioOffsetBps": -361.89416588980225,
+      "outputErrorBpsAtCompositionReserves": {
+        "p10": 317.11435284748535,
+        "median": 335.5702853336845,
+        "p90": 418.21547911675805,
+        "p95": 423.8337433752595,
+        "n": 852
+      },
+      "outputErrorBpsWithRatioPinned": {
+        "p10": 0.2660529437525927,
+        "median": 2.762421753052524,
+        "p90": 24.805115266821495,
+        "p95": 43.85037263703822,
+        "n": 852
+      },
+      "outputErrorBpsRatioPinnedTradesOver0_1Pct": {
+        "p10": 12.492463005970622,
+        "median": 25.95422343974918,
+        "p90": 73.61816159984039,
+        "p95": 112.99189786186139,
+        "n": 163
+      }
+    }
+  ]
+}

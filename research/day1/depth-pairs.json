@@ -1,0 +1,56 @@
+{
+  "generatedAt": "2026-12-01T21:08:52.622Z",
+  "rows": [
+    {
+      "pool": "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb",
+      "createdAt": "2026-11-30T15:30:28.000Z",
+      "quoteBalance": 20.693090275,
+      "solDepthFromBuyPairsOverComposition": {
+        "p10": 0.1828317739780826,
+        "median": 0.8627945749335002,
+        "p90": 1.3022953937533162,
+        "n": 87
+      },
+      "baseDepthFromSellPairsOverCompositionInSol": {
+        "p10": 0.16947061192020746,
+        "median": 0.7622416058208742,
+        "p90": 1.0458953314568242,
+        "n": 65
+      }
+    },
+    {
+      "pool": "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG",
+      "createdAt": "2026-11-30T14:18:02.000Z",
+      "quoteBalance": 2042.861947508,
+      "solDepthFromBuyPairsOverComposition": {
+        "p10": null,
+        "median": null,
+        "p90": null,
+        "n": 0
+      },
+      "baseDepthFromSellPairsOverCompositionInSol": {
+        "p10": null,
+        "median": null,
+        "p90": null,
+        "n": 0
+      }
+    },
+    {
+      "pool": "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt",
+      "createdAt": "2026-11-30T14:04:26.000Z",
+      "quoteBalance": 487.952957285,
+      "solDepthFromBuyPairsOverComposition": {
+        "p10": 0.37585469883518663,
+        "median": 0.9118371704292013,
+        "p90": 1.0192287779093034,
+        "n": 41
+      },
+      "baseDepthFromSellPairsOverCompositionInSol": {
+        "p10": 0.5180884187748137,
+        "median": 0.8343508123999394,
+        "p90": 0.9823513562434544,
+        "n": 17
+      }
+    }
+  ]
+}

@@ -147,11 +147,17 @@ describe("createBacktester", () => {
     expect(result.spec).toEqual(spec);
   });
 
-  test("a window that ended more than five days ago carries the survivorship warning", async () => {
+  test("a window that starts before megafilter's five days carries the survivorship warning", async () => {
     const { engine, store } = await ingestedEngine();
-    const old = await engine.run({ ...spec, universe: { ...spec.universe, created_after: "2026-11-01", created_before: "2026-11-02" } });
+    const warningFor = async (createdAfter: string, createdBefore: string) =>
+      (await engine.run({ ...spec, universe: { ...spec.universe, created_after: createdAfter, created_before: createdBefore } })).data_quality.bias_warning;
+    // Started a month ago.
+    expect(await warningFor("2026-11-01", "2026-11-02")).toContain("survivors");
+    // Ended three days ago but started six days ago, so its earliest pools are past megafilter's memory.
+    expect(await warningFor("2026-11-25", "2026-11-28")).toContain("survivors");
+    // Entirely inside the last five days.
+    expect(await warningFor("2026-11-29", "2026-12-01")).toBeNull();
     store.close();
-    expect(old.data_quality.bias_warning).toContain("survivors");
   });
 
   test("buys and sells in an expression come from the trades table", async () => {

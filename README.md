@@ -4,7 +4,7 @@ Replay your Solana memecoin rules against real PumpSwap pool history, with the s
 
 Memecoin backtests lie three ways. They test winners only, they assume free fills, and they are tuned to the past. GeckoStrategy is built against each one:
 
-- Every PumpSwap pool created in the window is in, dead or alive. A pool with no sells or no reserves is valued at its exit price, never at its last candle.
+- Every PumpSwap pool created in the window is in, dead or alive, for windows the recorder covers or that are less than five days old. A pool with no sells or no reserves is valued at its exit price, never at its last candle.
 - Every fill pays a 25 bps fee and the impact of its order against the fitted depth of the real trades around it. The results page shows gross against net with the gap shaded as costs.
 - The last 30% of the window is a holdout. It stays locked until the spec hash is committed in a Solana memo transaction, and the page counts how many specs this conversation has tried.
 
@@ -43,10 +43,10 @@ You need Bun 1.4 or later and a CoinGecko API key on the Analyst plan.
    bun test
    ```
 
-4. Ingest a window of pools. This spends credits: about 2 per pool for candles, plus one trades page per fill when a backtest runs. A one hour window is a good first run.
+4. Ingest a window of pools. This spends credits: about 2 per pool for candles, plus one trades page per fill when a backtest runs. A one hour window is a good first run. Use a past hour.
 
    ```
-   bun run ingest -- --from 2026-12-02T14:00:00Z --to 2026-12-02T15:00:00Z
+   bun run ingest -- --from 2026-12-01T16:00:00Z --to 2026-12-01T17:00:00Z
    ```
 
    The ingest is idempotent. A second run over the same window inserts nothing and spends nothing.
@@ -62,7 +62,7 @@ You need Bun 1.4 or later and a CoinGecko API key on the Analyst plan.
 
 6. Connect your agent to `http://localhost:8787/mcp`. The skill file for the agent is at `http://localhost:8787/skill.md` and in `skill/SKILL.md`.
 
-Optional: the pool recorder. It lists every PumpSwap pool created in the last two hours and stores it, so backtests have a complete universe from that hour on. Install the systemd user units in `deploy/`, or set `RECORDER=1` and the server runs it hourly in-process. The `Dockerfile` and `fly.toml` deploy the same server to Fly with a volume at `/data`.
+Optional: the pool recorder. It lists every PumpSwap pool created in the last two hours and stores it, so backtests have a complete universe from the hour it started on. Install the systemd user units in `deploy/`, or set `RECORDER=1` and the server runs it hourly in-process. `Dockerfile` and `fly.toml` describe the same server for Fly with a volume at `/data`. The image builds and serves the app, the skill file and the MCP endpoint. It has not been deployed to Fly yet: that needs a Fly account.
 
 ## How CoinGecko API is used
 
@@ -84,7 +84,7 @@ The full request and response reference is in `docs/coingecko-endpoints.md`.
 ## How Solana is used
 
 - **Wallet replay.** You connect Phantom in the browser. The page sends the address to the server, which pulls your swaps from CoinGecko and replays each entry under the spec's exits.
-- **Pre-registration.** The holdout stays locked until the spec hash appears in a Solana memo. In the browser, Phantom signs the memo and the server verifies the transaction on chain before it shows the holdout. For MCP clients without a wallet, set `SOLANA_PAYER_SECRET_KEY` and the server pays for the memo. `bun run scripts/memo-check.ts` proves the path with one real transaction.
+- **Pre-registration.** The holdout stays locked until the spec hash appears in a Solana memo. In the browser, Phantom signs the memo and the server verifies the transaction on chain before it shows the holdout. For MCP clients without a wallet, set `SOLANA_PAYER_SECRET_KEY` and the server pays for the memo. `bun run scripts/memo-check.ts` sends one real memo and verifies it once a payer is configured.
 
 ## The strategy spec
 
@@ -126,7 +126,7 @@ A fill opened from the table: mid, price, fee, impact and the depth it was price
 
 ![Fill detail](docs/screenshots/fills.png)
 
-Wallet replay on a real trader address: the rule lost on this wallet's entries, and the page says so. CoinGecko's own figures sit apart.
+Wallet replay on a real wallet, a scalper bot: the rule lost on all nine entries it closed, and the page says so. CoinGecko's own figures sit apart.
 
 ![Wallet replay](docs/screenshots/replay.png)
 
@@ -136,3 +136,6 @@ Wallet replay on a real trader address: the rule lost on this wallet's entries, 
 - The 0.85 depth factor is a margin on about 12% of disagreement between two estimators, measured on three pools with dense trading.
 - Megafilter drops dead pools from its listing about five days after creation. Windows before the recorder's first hour carry a bias warning.
 - Only PumpSwap pools. Only one quote token, SOL.
+- The on-chain memo path has not run against mainnet. It needs a funded payer, and public airdrops on devnet and testnet are gone.
+- Phantom connect follows the documented injected provider. It was exercised with that provider stubbed in a headless browser, not with the extension.
+- This repository's development spent about 2,000 credits on the first day.
