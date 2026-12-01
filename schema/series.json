@@ -1,0 +1,30 @@
+{
+  "series": {
+    "open": "Open price of the bar, SOL per token",
+    "high": "High price of the bar, SOL per token",
+    "low": "Low price of the bar, SOL per token",
+    "close": "Close price of the bar, SOL per token",
+    "volume": "Volume of the bar in SOL",
+    "volume_usd": "Volume of the bar in USD",
+    "age_bars": "Bars since the pool's first candle",
+    "buys": "Buy count in the bar",
+    "sells": "Sell count in the bar"
+  },
+  "snapshot_only": {
+    "gt_score": "GT score is a current CoinGecko snapshot, not a point-in-time series",
+    "market_cap_usd": "Market cap is a current snapshot",
+    "fdv_usd": "Fully diluted valuation is a current snapshot",
+    "reserve_in_usd": "Reserve in USD is a current snapshot. Use the pool's candles or trades instead",
+    "holder_count": "Holder count is a current snapshot",
+    "holders": "Holder distribution is a current snapshot",
+    "top_holders": "Top holders is a current snapshot",
+    "mint_authority": "Mint authority is a current snapshot",
+    "freeze_authority": "Freeze authority is a current snapshot",
+    "price_change_percentage": "Price change is a current snapshot. Compute it from close instead",
+    "transactions": "Transaction counts from the pool summary are current snapshots. Use buys and sells",
+    "megafilter": "Megafilter filters apply to the current state of a pool",
+    "checks": "Megafilter checks apply to the current state of a pool",
+    "liquidity": "Current liquidity is a snapshot",
+    "reserve": "Current reserve is a snapshot"
+  }
+}

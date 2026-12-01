@@ -1,3 +1,4 @@
+import { compileExpr } from "./expr";
 import { z } from "zod";
 
 /**
@@ -108,7 +109,16 @@ export const SpecSchema = z.object({
       input: spec,
     });
   }
+  for (const [path, text] of [
+    [["universe", "eligibility"], spec.universe.eligibility],
+    [["entry", "expr"], spec.entry.expr],
+  ] as const) {
+    if (text === undefined) continue;
+    const compiled = compileExpr(text);
+    if (!compiled.ok) {
+      ctx.addIssue({ code: "custom", path: [...path], message: compiled.error, input: text });
+    }
+  }
 });
-
 export type Spec = z.infer<typeof SpecSchema>;
 export type TakeProfitTier = z.infer<typeof Tier>;

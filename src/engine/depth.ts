@@ -1,28 +1,28 @@
 import type { Trade } from "../ingest/coingecko";
 
+/** What the depth fit reads from a trade. */
+export type DepthTrade = Pick<Trade, "ts" | "kind" | "fromAmount" | "toAmount">;
+
 /** Execution price in SOL per token, fee included. */
-export function execPrice(t: Trade): number {
+export function execPrice(t: Pick<Trade, "kind" | "fromAmount" | "toAmount">): number {
   return t.kind === "buy" ? t.fromAmount / t.toAmount : t.toAmount / t.fromAmount;
 }
 
 /** Signed SOL flow: positive for a buy, negative for a sell. */
-export function signedFlow(t: Trade): number {
+export function signedFlow(t: Pick<Trade, "kind" | "fromAmount" | "toAmount">): number {
   return t.kind === "buy" ? t.fromAmount : -t.toAmount;
 }
 
 /** +1 for a buy, -1 for a sell. */
-export function side(t: Trade): number {
+export function side(t: Pick<Trade, "kind">): number {
   return t.kind === "buy" ? 1 : -1;
 }
 
-export interface DepthFit {
-  /** Fitted SOL depth. Null when the fit is rejected. */
-  Q: number | null;
-  /** Fitted one-sided fee in basis points. */
-  feeBps: number | null;
-  n: number;
-  rejected: "degenerate" | "slope not positive" | null;
-}
+/** A fit that holds a depth, or one that was rejected. */
+export type DepthFit = { n: number } & (
+  | { Q: number; feeBps: number; rejected: null }
+  | { Q: null; feeBps: number | null; rejected: "degenerate" | "slope not positive" }
+);
 
 /**
  * Fits the local depth of a pool from a window of trades.
@@ -30,7 +30,7 @@ export interface DepthFit {
  * The log price moves between two consecutive trades by the impact of the second trade plus the
  * fee sign change: Δe_i = d_{i+1} / Q + f · (s_{i+1} − s_i). Least squares without an intercept.
  */
-export function fitDepth(trades: readonly Trade[]): DepthFit {
+export function fitDepth(trades: readonly DepthTrade[]): DepthFit {
   const sorted = [...trades].sort((a, b) => a.ts - b.ts);
   let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, n = 0;
   for (let i = 0; i + 1 < sorted.length; i++) {
