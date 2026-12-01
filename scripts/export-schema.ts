@@ -2,7 +2,7 @@
 // Usage: bun run export-schema
 import { mkdirSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { SERIES, SNAPSHOT_ONLY, SpecSchema } from "../src/core/spec";
+import { SERIES, SNAPSHOT_ONLY, SpecObjectSchema } from "../src/core/spec";
 
 mkdirSync("schema", { recursive: true });
 const schema = JSON.stringify(z.toJSONSchema(SpecSchema), null, 2);

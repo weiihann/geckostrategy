@@ -1,0 +1,10 @@
+[Unit]
+Description=GeckoStrategy pool recorder. Install: mkdir -p ~/.config/systemd/user && cp deploy/geckostrategy-recorder.* ~/.config/systemd/user/ && systemctl --user enable --now geckostrategy-recorder.timer. Edit WorkingDirectory first.
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/geckostrategy
+Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.bun/bin/bun run scripts/record-pools.ts 2
+TimeoutStartSec=600

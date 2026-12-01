@@ -1,7 +1,8 @@
 // Zod twins of the contract types for everything the browser reads back from /api. Each schema is pinned to
 // its type, so a change to src/core/types.ts that a schema does not follow fails the type check. Mirrors
-// src/server/schemas.ts; the web app cannot import it without bundling server code.
+// src/server/schemas.ts. The spec itself comes from src/core/spec.ts, the one source, which imports only zod.
 import { z } from "zod";
+import { SpecSchema } from "../../src/core/spec";
 import type { ReplayResult, Result, Run, Spec } from "../../src/core/types";
 
 const n = z.number();
@@ -62,28 +63,7 @@ const PositionSchema = z.object({
   marked_dead: z.boolean(),
 });
 
-const SpecContract: z.ZodType<Spec> = z.object({
-  name: s,
-  universe: z.object({
-    dex: z.array(z.enum(["pumpswap"])).min(1),
-    created_after: z.iso.date(),
-    created_before: z.iso.date(),
-    eligibility: s.optional(),
-  }),
-  entry: z.object({
-    bar: z.enum(["1m", "5m", "15m"]),
-    expr: s,
-    min_age_bars: n.int().positive(),
-    latency_bars: n.int().positive(),
-  }),
-  exits: z.object({
-    take_profit: z.array(z.object({ profit_pct: n.positive(), size_pct: n })).optional(),
-    stop_pct: n.positive(),
-    trailing_stop_pct: n.positive().optional(),
-    time_stop_bars: n.int().positive(),
-  }),
-  sizing: z.object({ size_usd: n.positive(), max_open: n.int().positive() }),
-});
+const SpecContract: z.ZodType<Spec> = SpecSchema;
 
 export const ResultSchema: z.ZodType<Result> = z.object({
   run_id: s,
