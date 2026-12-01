@@ -8,6 +8,7 @@ import type { Service } from "./service";
 
 const SOL = "So11111111111111111111111111111111111111112";
 const DAY = 86_400_000;
+const MAX_ENTRIES = 30;
 
 /** A wallet buy of a token with SOL. */
 interface Entry {
@@ -59,9 +60,11 @@ async function ruleExit(
   });
   const unchanged = { exitAt: null, ruleSol: entry.sizeSol, afterSlippageSol: entry.sizeSol, reason: null };
   if (candles.kind === "error") return unchanged;
+  // The API lists candles newest first. The rule walks forward from the entry minute.
   const bars = candles.data
     .filter((c) => c[0] * 1000 >= entry.trade.ts - 60_000)
-    .map((c) => ({ ts: c[0] * 1000, open: c[1], close: c[4] }));
+    .map((c) => ({ ts: c[0] * 1000, open: c[1], close: c[4] }))
+    .sort((a, b) => a.ts - b.ts);
   if (bars.length < 2) return unchanged;
 
   const signals = simulateExits({ bar: 0, price: entry.priceSol }, bars, spec.exits);
@@ -69,16 +72,27 @@ async function ruleExit(
   let afterSlippageSol = 0;
   let exitAt: number | null = null;
   let reason: ExitReason | null = null;
+  // A leg still open at the data edge is a mark, not an exit. The entry then counts as still holding.
+  let complete = true;
   for (const signal of signals) {
-    const fillBar = bars[Math.min(signal.bar + 1, bars.length - 1)]!;
     const tokens = entry.tokens * signal.share;
-    exitAt = fillBar.ts;
+    const fillBar = bars[signal.bar + 1];
+    // A signal on the last bar has no later bar to fill on. The leg is valued at that close, as the engine does.
+    if (fillBar === undefined) {
+      complete = false;
+      ruleSol += tokens * bars[signal.bar]!.close;
+      afterSlippageSol += tokens * bars[signal.bar]!.close;
+      continue;
+    }
+    const fillTs = fillBar.ts;
+    exitAt = fillTs;
     reason = signal.reason;
     ruleSol += tokens * fillBar.open;
-    const fill = await priceFill({ pool: entry.pool, side: "sell", tokens, ts: exitAt, client: service.client });
+    // The engine's pricer reads the 15 minutes of real trades before the fill, so a replay prices as a backtest does.
+    const fill = await priceFill({ pool: entry.pool, side: "sell", tokens, ts: fillTs, client: service.client });
     afterSlippageSol += tokens * fill.price_sol;
   }
-  return { exitAt, ruleSol, afterSlippageSol, reason };
+  return complete ? { exitAt, ruleSol, afterSlippageSol, reason } : { exitAt: null, ruleSol, afterSlippageSol, reason: null };
 }
 
 export async function replayWallet(
@@ -98,10 +112,13 @@ export async function replayWallet(
     .filter((t) => t.kind === "buy" && t.fromToken === SOL)
     .map((t) => ({ trade: t, pool: t.pool, token: t.toToken, sizeSol: t.fromAmount, tokens: t.toAmount, priceSol: t.fromAmount / t.toAmount }));
   const sells = swaps.filter((t) => t.kind === "sell" && t.toToken === SOL);
-  const proceeds = matchRoundTrips(entries, sells);
+  // The newest entries only, so a bot wallet with hundreds of swaps cannot run up credits and minutes.
+  const newest = entries.slice(-MAX_ENTRIES);
+  const sellsAfter = sells.filter((s) => s.ts >= (newest[0]?.trade.ts ?? 0));
+  const proceeds = matchRoundTrips(newest, sellsAfter);
 
   const pairs: ReplayPair[] = [];
-  for (const entry of entries) {
+  for (const entry of newest) {
     const real = proceeds.get(entry.trade.id);
     const rule = await ruleExit(service, { entry, spec: args.spec });
     pairs.push({
@@ -115,12 +132,12 @@ export async function replayWallet(
       rule_exit_sol: rule.ruleSol,
       exit_reason: rule.reason,
       after_slippage_sol: rule.afterSlippageSol,
-      saved: real !== undefined && rule.afterSlippageSol > real,
+      saved: rule.exitAt !== null && real !== undefined && rule.afterSlippageSol > real,
     });
   }
 
-  // Totals count the entries the wallet closed, so all three figures describe the same trades.
-  const closed = pairs.filter((p) => p.real_exit_sol !== null);
+  // Totals count only entries both sides closed, so all three figures describe the same realized trades.
+  const closed = pairs.filter((p) => p.real_exit_sol !== null && p.rule_exit_at !== null);
   const sum = (pick: (p: ReplayPair) => number) => closed.reduce((a, p) => a + pick(p) - p.size_sol, 0);
   return {
     wallet: args.wallet,

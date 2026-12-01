@@ -5,7 +5,7 @@ import { z } from "zod";
 import { SERIES, SNAPSHOT_ONLY, SpecObjectSchema } from "../src/core/spec";
 
 mkdirSync("schema", { recursive: true });
-const schema = JSON.stringify(z.toJSONSchema(SpecSchema), null, 2);
+const schema = JSON.stringify(z.toJSONSchema(SpecObjectSchema), null, 2);
 const series = JSON.stringify({ series: SERIES, snapshot_only: SNAPSHOT_ONLY }, null, 2);
 writeFileSync("schema/strategy.schema.json", `${schema}\n`);
 writeFileSync("schema/series.json", `${series}\n`);

@@ -133,7 +133,8 @@ describe("createBacktester", () => {
       rejected_fills: 0,
       current_only_inputs: [],
     });
-    expect(result.data_quality.bias_warning).toContain("survivors");
+    // The window ended within the last five days, where megafilter still lists dead pools.
+    expect(result.data_quality.bias_warning).toBeNull();
     expect(result.holdout.split_date).toBe("2026-12-01T16:48Z");
     // Every fake pool was created before the 70% mark, so all trades train and the holdout stays empty.
     expect(result.holdout.training.trades).toBe(result.positions.length);
@@ -144,6 +145,13 @@ describe("createBacktester", () => {
     expect(result.engine_version).toBe("0.1.0");
     expect(result.credits_used).toBe(0);
     expect(result.spec).toEqual(spec);
+  });
+
+  test("a window that ended more than five days ago carries the survivorship warning", async () => {
+    const { engine, store } = await ingestedEngine();
+    const old = await engine.run({ ...spec, universe: { ...spec.universe, created_after: "2026-11-01", created_before: "2026-11-02" } });
+    store.close();
+    expect(old.data_quality.bias_warning).toContain("survivors");
   });
 
   test("buys and sells in an expression come from the trades table", async () => {

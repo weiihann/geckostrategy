@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
-import { SpecSchema } from "../core/spec";
+import { SpecObjectSchema } from "../core/spec";
 import { parseWallet } from "../ingest/coingecko";
 import { handleMcp } from "./mcp";
 import { replayWallet } from "./replay";
@@ -20,7 +20,7 @@ export function createApp(service: Service, files: { skill: string }) {
     c.json({ ok: true, engine: service.backtester.datasetVersion(), payer: service.solana.payer !== null }),
   );
 
-  app.get("/api/schema", (c) => c.json(z.toJSONSchema(SpecSchema)));
+  app.get("/api/schema", (c) => c.json(z.toJSONSchema(SpecObjectSchema)));
 
   app.get("/skill.md", (c) => c.text(files.skill, 200, { "content-type": "text/markdown; charset=utf-8" }));
 

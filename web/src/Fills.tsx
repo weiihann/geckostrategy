@@ -32,7 +32,7 @@ function FillDetail({ fill }: { fill: Fill | null }) {
           { label: "Impact", value: `${amount(fill.impact_sol)} SOL` },
           { label: "Costs", value: `${amount(costs)} SOL${fill.size_sol === 0 ? "" : `, ${pct((costs / fill.size_sol) * 100, 2)} of the order`}` },
           { label: "Depth priced against", value: `${amount(fill.depth_sol, 2)} SOL` },
-          { label: "Fitted fee", value: fill.fitted_fee_bps === null ? "Not fitted" : `${fill.fitted_fee_bps} bps` },
+          { label: "Fitted fee", value: fill.fitted_fee_bps === null ? "Not fitted" : `${Math.round(fill.fitted_fee_bps)} bps` },
           { label: "Refused", value: fill.rejected ?? "No" },
           { label: "Pool", value: <span className="mono wrap">{fill.pool}</span> },
           { label: "Fill", value: fill.id },

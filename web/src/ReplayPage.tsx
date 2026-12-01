@@ -21,10 +21,17 @@ function Total({ label, value }: { label: string; value: number }) {
   );
 }
 
-function SavedTrade({ trade }: { trade: ReplayPair }) {
+/** An entry both the wallet and the rule have closed, so every figure in the row is known. */
+type ClosedTrade = ReplayPair & { real_exit_at: number; real_exit_sol: number; rule_exit_at: number };
+
+function isClosed(trade: ReplayPair): trade is ClosedTrade {
+  return trade.real_exit_at !== null && trade.real_exit_sol !== null && trade.rule_exit_at !== null;
+}
+
+function TradeRow({ trade }: { trade: ClosedTrade }) {
   const reason = trade.exit_reason === null ? "exit" : EXIT_REASON[trade.exit_reason];
-  const ruleExit = trade.rule_exit_at === null ? "Still holding" : `${reason.charAt(0).toUpperCase()}${reason.slice(1)} at ${utc(trade.rule_exit_at)}`;
-  const saved = trade.real_exit_sol === null ? null : trade.after_slippage_sol - trade.real_exit_sol;
+  const ruleExit = `${reason.charAt(0).toUpperCase()}${reason.slice(1)} at ${utc(trade.rule_exit_at)}`;
+  const saved = trade.after_slippage_sol - trade.real_exit_sol;
   return (
     <tr>
       <td>
@@ -35,12 +42,10 @@ function SavedTrade({ trade }: { trade: ReplayPair }) {
         <div className="cell-sub">{amount(trade.size_sol, 3)} SOL in</div>
       </td>
       <td className="l">
-        {trade.real_exit_at === null ? "Still holding" : utc(trade.real_exit_at)}
-        {trade.real_exit_sol !== null && (
-          <div className="cell-sub">
-            {amount(trade.real_exit_sol, 3)} SOL back, <Delta value={trade.real_exit_sol - trade.size_sol}>{sol(trade.real_exit_sol - trade.size_sol, 3)}</Delta>
-          </div>
-        )}
+        {utc(trade.real_exit_at)}
+        <div className="cell-sub">
+          {amount(trade.real_exit_sol, 3)} SOL back, <Delta value={trade.real_exit_sol - trade.size_sol}>{sol(trade.real_exit_sol - trade.size_sol, 3)}</Delta>
+        </div>
       </td>
       <td className="l">
         {ruleExit}
@@ -50,18 +55,23 @@ function SavedTrade({ trade }: { trade: ReplayPair }) {
         {amount(trade.after_slippage_sol, 3)} SOL
         <div className="cell-sub">after fee and impact</div>
       </td>
-      <td>{saved === null ? "—" : <Delta value={saved}>{sol(saved, 3)} SOL</Delta>}</td>
+      <td>
+        <Delta value={saved}>{sol(saved, 3)} SOL</Delta>
+      </td>
     </tr>
   );
 }
 
 export function ReplayView({ replay }: { replay: ReplayResult }) {
-  const saved = replay.trades.filter((trade) => trade.saved);
+  const closed = replay.trades.filter(isClosed);
+  // Entries the rule improved first, then the rest; each group oldest first.
+  const listed = [...closed].sort((a, b) => Number(b.saved) - Number(a.saved) || a.entered_at - b.entered_at);
+  const ahead = closed.filter((trade) => trade.saved).length;
   const cg = replay.coin_gecko_pnl;
   return (
     <>
       <section className="section">
-        <SectionHead title="Your entries under the rule" sub={`${replay.window.from} to ${replay.window.to}`} />
+        <SectionHead title="Your wallet against the rule" sub={`${replay.window.from} to ${replay.window.to}`} />
         <div className="totals">
           <Total label="You" value={replay.you_sol} />
           <span className="arrow" aria-hidden="true">
@@ -75,16 +85,16 @@ export function ReplayView({ replay }: { replay: ReplayResult }) {
         </div>
         <p className="note">
           What your own exits really closed, what the rule's exits return at mid prices on the same entries, and what is left after the
-          pool's fee and impact. The rule comes out ahead on {replay.saved_count} of {replay.trades.length} entries.
+          pool's fee and impact.
         </p>
       </section>
 
       <section className="section">
-        <SectionHead title="Trades the rule would have saved" sub={`${saved.length} entries`}>
+        <SectionHead title="Your entries under the rule" sub={`The rule comes out ahead on ${ahead} of ${closed.length} closed entries.`}>
           <Credit />
         </SectionHead>
-        {saved.length === 0 ? (
-          <p className="note">None in this window.</p>
+        {listed.length === 0 ? (
+          <p className="note">No entry in this window has been closed by both you and the rule.</p>
         ) : (
           <table className="table">
             <thead>
@@ -98,8 +108,8 @@ export function ReplayView({ replay }: { replay: ReplayResult }) {
               </tr>
             </thead>
             <tbody>
-              {saved.map((trade) => (
-                <SavedTrade key={`${trade.pool}:${trade.entered_at}`} trade={trade} />
+              {listed.map((trade) => (
+                <TradeRow key={`${trade.pool}:${trade.entered_at}`} trade={trade} />
               ))}
             </tbody>
           </table>

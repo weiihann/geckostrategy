@@ -5,19 +5,36 @@ import { SERIES, SNAPSHOT_ONLY } from "../core/spec";
 import type { Service } from "./service";
 import { summarize } from "./service";
 
-const SPEC_REFERENCE = `{
-  "name": "string, up to 60 characters",
-  "universe": { "dex": ["pumpswap"], "created_after": "YYYY-MM-DD", "created_before": "YYYY-MM-DD", "eligibility": "optional expression" },
-  "entry": { "bar": "1m | 5m | 15m", "expr": "expression", "min_age_bars": 1, "latency_bars": 1 },
-  "exits": { "take_profit": [{ "profit_pct": 50, "size_pct": 100 }], "stop_pct": 20, "trailing_stop_pct": 10, "time_stop_bars": 120 },
-  "sizing": { "size_usd": 10, "max_open": 3 }
+const SPEC_REFERENCE = `Required fields are marked [required], everything else is optional.
+{
+  "name": "[required] string, up to 60 characters",
+  "universe": {
+    "dex": "[required] an array of DEX names, today always [\"pumpswap\"]",
+    "created_after": "[required] first pool creation time to include: YYYY-MM-DD or an ISO datetime such as 2026-12-02T14:00:00Z",
+    "created_before": "[required] exclusive end of the creation window, same formats, strictly after created_after, at most 3 days later",
+    "eligibility": "optional expression, a pool can only be entered while it is true"
+  },
+  "entry": {
+    "bar": "optional, 1m (default), 5m or 15m",
+    "expr": "[required] entry signal, true to enter on a later bar",
+    "min_age_bars": "[required] bars the pool must have existed, 1 or more",
+    "latency_bars": "[required] bars between decision and fill, 1 or more"
+  },
+  "exits": {
+    "take_profit": "optional list of { profit_pct, size_pct }, sizes add up to at most 100",
+    "stop_pct": "[required] loss in percent that closes the position",
+    "trailing_stop_pct": "optional drop from the highest close that closes the position",
+    "time_stop_bars": "[required] bars after entry at which whatever is left is closed. Every rule has one, a memecoin position must not be held forever. Choose the longest hold the trader would accept"
+  },
+  "sizing": { "size_usd": "[required] USD per entry", "max_open": "[required] positions open at once, 1 or more" }
 }
 Expressions use only these point-in-time series: ${Object.keys(SERIES).join(", ")}.
 Functions: min, max, abs, log, sqrt, round, avg(series, n), maxv(series, n), minv(series, n), change(series, n).
-Example entry.expr: "close > open and volume > 0.5 and age_bars >= 3".
-Refused on purpose, because they exist only as today's snapshot and would leak the future into the backtest: ${Object.keys(SNAPSHOT_ONLY).join(", ")}.
-latency_bars must be 1 or more: the engine decides on a closed bar and fills on a later bar.
-Window: at most 3 days of pool creation per run. Pools are PumpSwap pools created in the window. Windows before 2 Dec 2026 carry a survivorship warning.`;
+Example entry.expr: "close > open and volume_usd > 1000 and age_bars >= 3".
+Refused on purpose, because they exist only as today's snapshot and would leak the future into the backtest: ${Object.keys(SNAPSHOT_ONLY).join(", ")}. When a client asks for one, say it cannot be backtested honestly and offer a point-in-time series instead.
+Windows: at most 3 days of pool creation per run. Pools are PumpSwap pools created in the window. Use a one hour window for a quick test.
+A complete valid spec:
+{"name":"First green candle with volume","universe":{"dex":["pumpswap"],"created_after":"2026-12-01T16:00:00Z","created_before":"2026-12-01T17:00:00Z"},"entry":{"bar":"1m","expr":"close > open and volume_usd > 1000 and age_bars >= 3","min_age_bars":3,"latency_bars":1},"exits":{"take_profit":[{"profit_pct":50,"size_pct":100}],"stop_pct":20,"time_stop_bars":120},"sizing":{"size_usd":20,"max_open":5}}`;
 
 /** Handles one MCP request. Stateless: a new server and transport per request. */
 export async function handleMcp(service: Service, request: Request): Promise<Response> {

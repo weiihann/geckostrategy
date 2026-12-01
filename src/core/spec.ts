@@ -48,13 +48,13 @@ export const Tier = z.object({
   size_pct: pct.describe("Share of the position to close at this tier, in percent of the position"),
 });
 
-export const SpecSchema = z.object({
+const SpecObject = z.object({
   name: z.string().min(1).max(60).describe("Short name for the strategy"),
   universe: z.object({
     dex: z
       .array(z.enum(["pumpswap"]))
       .min(1)
-      .describe("DEXes to include. Only pumpswap exists today"),
+      .describe("DEXes to include, as an array. Only pumpswap exists today"),
     created_after: z
       .union([z.iso.date(), z.iso.datetime()])
       .describe("First pool creation time to include: YYYY-MM-DD, or an ISO datetime such as 2026-12-02T14:00:00Z"),
@@ -124,5 +124,16 @@ export const SpecSchema = z.object({
     }
   }
 });
+/** Agents write a bare "pumpswap" as often as ["pumpswap"]. The parser takes both. The JSON Schema shows the array. */
+export const SpecSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || !("universe" in value)) return value;
+  const universe = value.universe;
+  if (typeof universe !== "object" || universe === null || !("dex" in universe) || typeof universe.dex !== "string") return value;
+  return { ...value, universe: { ...universe, dex: [universe.dex] } };
+}, SpecObject);
+
+/** The canonical shape, for the published JSON Schema. */
+export const SpecObjectSchema = SpecObject;
+
 export type Spec = z.infer<typeof SpecSchema>;
 export type TakeProfitTier = z.infer<typeof Tier>;

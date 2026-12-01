@@ -158,7 +158,8 @@ export function createBacktester(args: { client: CoinGeckoClient; store: Store }
         fills_approx: sim.fills.filter((f) => f.rejected === null).length,
         rejected_fills: sim.fills.filter((f) => f.rejected !== null).length,
         current_only_inputs: [],
-        bias_warning: universe.source === "megafilter" ? BIAS_WARNING : null,
+        // Megafilter keeps dead pools for about five days, so a window that ended within them is complete.
+        bias_warning: universe.source === "megafilter" && to < Date.now() - 5 * 86_400_000 ? BIAS_WARNING : null,
       };
       const result: Result = {
         run_id: sha256(`${specHash}|${datasetVersion()}|${ENGINE_VERSION}`).slice(0, 16),
