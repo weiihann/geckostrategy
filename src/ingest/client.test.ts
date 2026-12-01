@@ -31,3 +31,31 @@ describe("client rate limiting", () => {
     expect(client.credits).toBe(5);
   });
 });
+
+describe("client cache", () => {
+  test("a fresh call refetches a URL the cache already holds, since relative-time listings repeat URLs", async () => {
+    const originalFetch = globalThis.fetch;
+    let hits = 0;
+    const fake: typeof fetch = Object.assign(
+      async () => {
+        hits++;
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      },
+      { preconnect: originalFetch.preconnect.bind(originalFetch) },
+    );
+    globalThis.fetch = fake;
+    const client = openClient({ dbPath: ":memory:", apiKey: "test", minIntervalMs: 1, maxCredits: 10 });
+    try {
+      await client.get("/p");
+      const cached = await client.get("/p");
+      expect(cached.cached).toBe(true);
+      expect(hits).toBe(1);
+      const fresh = await client.get("/p", {}, { fresh: true });
+      expect(fresh.cached).toBe(false);
+      expect(hits).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+      client.close();
+    }
+  });
+});

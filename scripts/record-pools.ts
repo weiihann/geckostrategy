@@ -32,7 +32,7 @@ const client = openClient({
 let listed = 0;
 let fresh = 0;
 for (let h = hours; h >= 1; h--) {
-  const r = await allPoolsInWindow(client, { createdHourMin: h - 1, createdHourMax: h, maxPages: 15 });
+  const r = await allPoolsInWindow(client, { createdHourMin: h - 1, createdHourMax: h, maxPages: 15, fresh: true });
   if (r.kind === "error") {
     log("recorder.list_failed", { hour: h, status: r.status });
     continue;

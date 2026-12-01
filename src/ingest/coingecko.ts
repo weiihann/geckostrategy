@@ -247,8 +247,9 @@ async function call<T>(
   path: string,
   params: Query,
   schema: z.ZodType<T>,
+  options: { fresh?: boolean | undefined } = {},
 ): Promise<ApiResult<T>> {
-  const page = await client.get(path, params);
+  const page = await client.get(path, params, options);
   if (page.status !== 200) return { kind: "error", status: page.status, body: page.body };
   return { kind: "ok", data: schema.parse(page.body) };
 }
@@ -348,6 +349,8 @@ export interface MegafilterParams {
   reserveUsdMax?: number;
   /** Optional 24h volume floor in USD, for picking actively traded pools. */
   h24VolumeUsdMin?: number;
+  /** Bypass the page cache. The window is relative to now, so the same URL means a different hour on every run. */
+  fresh?: boolean;
 }
 
 /** One page of up to 20 PumpSwap pools created in a window. */
@@ -355,7 +358,7 @@ export function listPoolsByCreation(
   client: CoinGeckoClient,
   args: MegafilterParams & { page?: number },
 ): Promise<ApiResult<PoolRow[]>> {
-  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, h24VolumeUsdMin, page = 1 } = args;
+  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, h24VolumeUsdMin, fresh, page = 1 } = args;
   return call(
     client,
     "/onchain/pools/megafilter",
@@ -370,6 +373,7 @@ export function listPoolsByCreation(
       page,
     },
     poolList,
+    { fresh },
   );
 }
 

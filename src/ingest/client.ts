@@ -26,8 +26,13 @@ export interface ClientOptions {
   readonly minIntervalMs?: number;
 }
 
+export interface GetOptions {
+  /** Skip the read cache for this call. For relative-time queries whose URL repeats while its meaning moves. The page is still stored. */
+  fresh?: boolean | undefined;
+}
+
 export interface CoinGeckoClient {
-  get(path: string, params?: Query): Promise<Page>;
+  get(path: string, params?: Query, options?: GetOptions): Promise<Page>;
   /** HTTP calls made by this process, retries included. */
   readonly credits: number;
   close(): void;
@@ -109,9 +114,9 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
     return mine;
   }
 
-  async function get(path: string, params: Query = {}): Promise<Page> {
+  async function get(path: string, params: Query = {}, request: GetOptions = {}): Promise<Page> {
     const url = buildUrl(baseUrl, path, params);
-    const hit = selectPage.get(url);
+    const hit = request.fresh ? null : selectPage.get(url);
     if (hit && hit.status === 200) {
       return { url, status: 200, body: parseBody(hit.body), cached: true, fetchedAt: hit.fetched_at };
     }
