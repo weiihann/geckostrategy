@@ -4,13 +4,30 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "day1": "bun run scripts/day1/index.ts"
+    "day1": "bun run scripts/day1/index.ts",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "serve": "bun run src/server/main.ts",
+    "ingest": "bun run src/ingest/cli.ts",
+    "export-schema": "bun run scripts/export-schema.ts",
+    "test": "bun test"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@solana/web3.js": "^3.2.1",
+    "expr-eval": "^2.0.2",
+    "hono": "^4.13.23",
+    "lightweight-charts": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4"
   },
   "devDependencies": {
     "@types/bun": "*",
-    "typescript": "^5"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^5",
+    "vite": "^8.4.0"
   }
 }
