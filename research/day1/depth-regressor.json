@@ -1,0 +1,34 @@
+{
+  "generatedAt": "2026-12-01T16:55:32.706Z",
+  "rows": [
+    {
+      "pool": "GqC6zJsiivoLzpQEmebz9D1w3Fadvokpvc3NTuLfGSTb",
+      "trades": 300,
+      "Q_new": 30.573440496473832,
+      "fee_new_bps": 13.857083092141458,
+      "Q_old": 12.243998111215676,
+      "ratio_new_over_old": 2.497014473439695
+    },
+    {
+      "pool": "8L43oGGYdmEZpZK7gLeQFPqXkAZRCMAAg7xRv1n46kJG",
+      "trades": 300,
+      "Q_new": 1836.328597583701,
+      "fee_new_bps": 24.0752331464889,
+      "Q_old": 1030.81508495755,
+      "ratio_new_over_old": 1.7814335707546642
+    },
+    {
+      "pool": "D4vs4bTfSRRPaew5uLSkxbsgSTxYqkGRJiokfNMwSHKt",
+      "trades": 300,
+      "Q_new": 450.5013364102867,
+      "fee_new_bps": 51.40350877887665,
+      "Q_old": 260.3915206462083,
+      "ratio_new_over_old": 1.7300921907606162
+    }
+  ],
+  "newOverOld": {
+    "min": 1.7300921907606162,
+    "median": 1.7814335707546642,
+    "max": 2.497014473439695
+  }
+}

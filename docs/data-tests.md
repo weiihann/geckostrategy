@@ -2,62 +2,67 @@
 
 Four tests ran against the CoinGecko Pro API on the first day. They settle two design points for GeckoStrategy: which pools the default backtest group contains, and whether an exact fill tier is possible. Every raw response is cached in `data/coingecko.sqlite`, keyed by URL. Each script under `scripts/day1/` writes its result to `research/day1/`. Reruns at the same cutoff read the cache and spend no credits.
 
-Credits spent on these tests: 189 of the 500,000 monthly allowance.
+Credits: the surviving call logs under `data/` sum to 147. Several reruns overwrote their logs, and the cache held 219 pages before any ingest run, so the day-1 total is about 230 of the 500,000 monthly allowance.
 
-## 1. Dead pools keep their data, but megafilter stops listing them
+A bug found by the trail audit on the same day: `poolOhlcv` sent its time bound as `beforeTimestamp` and the API ignores unknown parameters, so bounded candle requests returned the newest candles. The wrapper now maps every query name to the API's snake_case and floors the bound to whole seconds. `src/ingest/coingecko.test.ts` fails if a camelCase name comes back. The candle results below were rerun after the fix.
+
+## 1. Dead pools keep their data, and megafilter thins out as windows age
 
 Seven PumpSwap pools with under $100 of reserves, created 60 days earlier, all returned data.
 
 | Endpoint | Result on 7 dead pools |
 |---|---|
-| Pool OHLCV, hourly | 7 of 7, candles from the creation hour |
-| Token OHLCV with `include_inactive_source=true` | 7 of 7 |
-| Token OHLCV without the flag | 404 on 2 of 2 probed |
+| Pool OHLCV, hourly, bounded to the first week | 7 of 7, first candle in the creation hour, last candle when trading stopped |
+| Token OHLCV with `include_inactive_source=true` | 7 of 7, 1 to 16 daily rows |
+| Token OHLCV without the flag | 3 of 5 probed returned rows, 2 returned 404 |
 | Trades in range, first week | 7 of 7, first trade within minutes of creation |
 
-Megafilter lists pools by creation window, but the listing thins out as the window ages. One hour of creation was sampled at each age.
+Megafilter lists pools by creation window, but the listing thins as the window ages. One hour of creation was sampled at each age. The per-hour figure is 20 rows divided by the time span of the first page, and the under-$100 share comes from those 20 rows.
 
-| Age | Pools listed in one hour | Under $100 |
+| Age | Pools listed per hour, estimated | Under $100 |
 |---|---|---|
 | 0 to 5 days | 118 to 246 | 65% to 90% |
 | 7 days | 33 | 55% |
 | 10 days | 14 | 0% |
 | 14 to 30 days | 5 to 18 | 0% to 33% |
 
-About 150 PumpSwap pools are created per hour. Megafilter keeps dead pools for about 5 to 6 days, then drops them.
+The recorder corroborates the recent rate with 278 new pools in two hours. Megafilter keeps most dead pools for about 5 days, then lists fewer and fewer of them.
 
-Decision: the default pool group is every pool recorded by the forward recorder from 2 Dec 2026 onward. Windows before that date carry a bias warning with the table above, because megafilter only lists their survivors.
+Decision: the default pool group is every pool the forward recorder has seen, from its earliest hour on 1 Dec 2026 onward. Windows that reach before that hour carry a bias warning with the table above, because megafilter lists only part of their pools.
 
-## 2. Trade history reaches PumpSwap's launch
+## 2. Trade history reaches back to PumpSwap's launch
 
 Three pools created 12, 17 and 20 months ago each returned trades from their first hour. The oldest, created on 10 Apr 2025, has its first trade 12 minutes after creation. Backtests can read trades for any pool they know about.
 
 ## 3. The composition is not the curve, so the exact tier stays off
 
-Pool data with `include_composition=true` returns the vault balances. Three actively traded pools were rebuilt backward from that composition through their trades.
+Pool data with `include_composition=true` returns two balances. Three actively traded pools were rebuilt backward from that composition through their trades, and the constant-product fee was solved per trade. When the fee is split by side, buys and sells come out symmetric around the true fee, and the distance between them is how far the composition ratio sits from the pool's pricing ratio.
 
-| Pool | Quote SOL | Trades | Pricing ratio over composition ratio | Fitted fee |
-|---|---|---|---|---|
-| GqC6zJ… | 20.7 | 1,500 | 15% to 22% | 20 bps |
-| 8L43oG… | 2,043 | 806 | 0.87% | 24 bps |
-| D4vs4b… | 488 | 852 | 3.3% | 51 bps |
+| Pool | Quote SOL | Trades | Buys, sells | Implied fee from the split | Composition ratio off the pricing ratio by |
+|---|---|---|---|---|---|
+| 8L43oG… | 2,043 | 806 | 748, 58 | 25 bps | 0.87% |
+| D4vs4b… | 488 | 852 | 496, 356 | 53 bps | 3.6% |
+| GqC6zJ… | 20.7 | 1,500 | 844, 656 | -81 bps | 15.1% |
 
-On the 2,043 SOL pool, the implied fee is +112 bps on 748 buys and −62 bps on 58 sells under the composition ratio. The split is symmetric around a 25 bps fee, so the trader's fee is 25 bps and the composition ratio sits 0.87% off the pool's pricing ratio. The offset varies by pool and reaches 22%.
+On the calm 2,043 SOL pool the buy and sell implied fees are +112 and -62 bps, each within 1 bp across four fifths of trades. The split gives a 25 bps fee. The other two pools move too fast within the hour for the split to pin a fee, and their ratio offsets of 3.6% and 15% are the finding: the composition ratio is not the pool's pricing ratio, and the gap varies by pool.
 
-Scale is also off. Pairs of consecutive same-side trades measure depth without a fee or ratio assumption, since the fee cancels in the price ratio. On the two pools with trades over 0.1% of the pool, that depth is 0.88× the composition balance at the median, on both the SOL and the base side.
+Scale is harder to pin. Two estimators disagree by about 12%:
 
-The depth regression in the handoff is mis-specified. It regresses the price change between two trades on the mean of both flows, but only the later trade moves that price. On the same data, the corrected regressor doubles the fitted Q. With it, the fitted depth is 0.89 to 1.09× the composition balance on the three dense pools, which is consistent with the composition overstating depth by about 12%.
+- Pairs of consecutive same-side trades measure depth without a fee or ratio assumption, since the fee cancels in the price ratio. With pairs filtered to trades between 0.05% and 20% of the pool, the depth is 0.88× the composition balance at the median on both pools with large trades, on the SOL side and the base side. The spread is wide: p10 0.18 to 0.36, p90 1.00 to 1.16. Without the size filter the same estimate falls to 0.52 to 0.59×.
+- The regression in `src/engine/depth.ts` puts the fitted Q at 0.89 to 1.09× the composition balance on the three pools with 300 or more trades in the hour.
 
-Three more facts: `pool_fee_percentage` is null on every PumpSwap pool. `liquidity_events` returned zero events on the three live pools and one remove event on a pool that was rugged two minutes after creation. Output errors are the same for trades that share a second with a neighbour and for isolated trades, so the order of trades inside a block does not matter at this precision.
+The handoff's regression is mis-specified. It regresses the price change between two trades on the mean of both flows, but only the later trade moves that price. On the same cached trades the corrected regressor gives 1.73 to 2.50× the Q of the original, median 1.78 on three pools (`research/day1/depth-regressor.json`). The fitted fee on those pools is 14, 24 and 51 bps, and 20, 24 and 56 bps on the three pools of the re-tune run. 25 bps is the median and matches the calm pool's split.
+
+Three more facts. `pool_fee_percentage` is null on every PumpSwap pool. `liquidity_events` returned zero events on the three live pools and one remove event on a pool that was rugged two minutes after creation. Output errors are the same for trades that share a second with a neighbour and for isolated trades, so the order of trades inside a block does not matter at this precision.
 
 Decisions:
-- The exact tier stays off. Vault balances differ from the curve in both ratio and scale.
-- Fills use the approximate tier with the corrected regressor in `src/engine/depth.ts`.
-- Fill depth is 0.85 × the fitted Q, which covers the 12% overstatement with a margin.
+- The exact tier stays off. Vault balances differ from the curve in ratio, by 0.9% to 15%, and the scale is uncertain by about 12%.
+- Fills use the approximate tier with the corrected regressor.
+- Fill depth is 0.85 × the fitted Q. This is a margin for the disagreement between the two estimators, not a measured correction. The recorder's data can re-tune it.
 - The fee is 25 bps per side.
 
-Limits: only three pools in the 1 to 3 day band had dense trading, so the 20 pool re-tune could not run. The recorder's data from 2 Dec onward can re-tune it later. A public RPC probe of the vault balances failed with a parameter error and was not retried.
+Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago with a volume filter and got one page of 18 pools, all created inside one two-hour slice about 24 hours earlier. Fifteen were quiet. Only three pools had dense trading, so the 20 pool re-tune could not run. An on-chain check of the vault balances, which would separate a stale composition from a vault that is not the curve, did not succeed: the public RPC returned null for `getAccountInfo` on every account including the Memo program. It needs a real RPC provider.
 
 ## 4. Recorder runs hourly
 
-`scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. One run over two hours listed 298 pools for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing.
+`scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing.

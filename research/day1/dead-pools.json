@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T16:01:54.038Z",
+  "generatedAt": "2026-12-01T16:54:05.081Z",
   "window": {
     "createdDaysAgo": [
       60,
@@ -15,7 +15,7 @@
   "keepOhlcv": 7,
   "keepTrades": 7,
   "decision": "dead pools keep data: default group is every pool in the window",
-  "credits": 36,
+  "credits": 12,
   "pools": [
     {
       "pool": "62kk4pyJQxzaLJok1jeXeCXANhhKk4sqXtCkaXvhp1o7",
@@ -26,8 +26,8 @@
       "ohlcv": {
         "status": 200,
         "rows": 3,
-        "first": "2026-11-25T01:00:00.000Z",
-        "last": "2026-10-06T19:00:00.000Z"
+        "first": "2026-10-06T19:00:00.000Z",
+        "last": "2026-10-02T15:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -63,9 +63,9 @@
       "reserveUsd": 35.4533,
       "ohlcv": {
         "status": 200,
-        "rows": 29,
-        "first": "2026-11-30T17:00:00.000Z",
-        "last": "2026-10-06T02:00:00.000Z"
+        "rows": 63,
+        "first": "2026-10-08T05:00:00.000Z",
+        "last": "2026-10-02T13:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -101,9 +101,9 @@
       "reserveUsd": 3.5624,
       "ohlcv": {
         "status": 200,
-        "rows": 21,
-        "first": "2026-11-24T17:00:00.000Z",
-        "last": "2026-10-08T12:00:00.000Z"
+        "rows": 10,
+        "first": "2026-10-08T12:00:00.000Z",
+        "last": "2026-10-02T11:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -139,9 +139,9 @@
       "reserveUsd": 2.3088,
       "ohlcv": {
         "status": 200,
-        "rows": 81,
-        "first": "2026-11-27T16:00:00.000Z",
-        "last": "2026-10-06T07:00:00.000Z"
+        "rows": 33,
+        "first": "2026-10-08T22:00:00.000Z",
+        "last": "2026-10-02T11:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -177,9 +177,9 @@
       "reserveUsd": 2.8683,
       "ohlcv": {
         "status": 200,
-        "rows": 4,
-        "first": "2026-11-24T19:00:00.000Z",
-        "last": "2026-10-06T19:00:00.000Z"
+        "rows": 6,
+        "first": "2026-10-06T19:00:00.000Z",
+        "last": "2026-10-02T05:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -215,9 +215,9 @@
       "reserveUsd": 0.5099,
       "ohlcv": {
         "status": 200,
-        "rows": 9,
-        "first": "2026-11-30T19:00:00.000Z",
-        "last": "2026-10-06T01:00:00.000Z"
+        "rows": 7,
+        "first": "2026-10-06T01:00:00.000Z",
+        "last": "2026-10-01T19:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
@@ -244,8 +244,8 @@
       "ohlcv": {
         "status": 200,
         "rows": 1,
-        "first": "2026-11-25T07:00:00.000Z",
-        "last": "2026-11-25T07:00:00.000Z"
+        "first": "2026-10-01T19:00:00.000Z",
+        "last": "2026-10-01T19:00:00.000Z"
       },
       "tokenOhlcv": {
         "status": 200,
