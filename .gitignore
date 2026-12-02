@@ -7,7 +7,7 @@ dist/
 *.tsbuildinfo
 
 # API cache and working data
-data/
+/data/
 *.sqlite
 *.sqlite-*
 
