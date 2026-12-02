@@ -31,15 +31,17 @@ import {
   type Vault,
 } from "../../../src/core/jupiter";
 import type { Size } from "../../../src/core/strategy";
-import type { JupiterOrder, Trigger } from "./plan";
+import type { EntryLevel, JupiterOrder, Trigger } from "./plan";
+import type { Expectation } from "./inspect";
+import { dollars } from "../text";
 
 /** Orders wait this long. Jupiter needs an expiry and suggests 30 days for long-lived orders. */
 export const EXPIRY_DAYS = 30;
 
-/** A failed step. `code` is the server's, or `wallet` when Phantom refused. */
+/** A failed step. `code` is the server's, `wallet` when Phantom refused, or `unsafe` when the drawer refused to sign. */
 export class JupiterFailure extends Error {
   constructor(
-    readonly code: ProxyError["code"] | "wallet",
+    readonly code: ProxyError["code"] | "wallet" | "unsafe",
     message: string,
     readonly status: number | null,
   ) {
@@ -145,10 +147,12 @@ export function ticketFor(o: JupiterOrder, size: Size, m: Market, now: number): 
   const expiresAt = now + EXPIRY_DAYS * 86_400_000;
   const buy = { inputMint: quote.mint, outputMint: m.mint, inputAmount: raw(size.amount, quote.decimals) };
   const sell = { inputMint: m.mint, outputMint: quote.mint, inputAmount: raw((size.amount * quote.usd) / m.tokenUsd, m.decimals), triggerMint: m.mint, expiresAt };
-  const side = (usd: number) => (usd < m.tokenUsd ? "below" : "above");
+  // The rule's op decides the side: `<=` buys at or below the level (now, when the price is already under it), `>=` at
+  // or above it. Only `touch` reads the side from where the price is now.
+  const side = (e: EntryLevel) => (e.op === "<=" ? "below" : e.op === ">=" ? "above" : e.usd < m.tokenUsd ? "below" : "above");
   switch (o.kind) {
     case "limit_buy":
-      return { family: "price", order: { ...buy, orderType: "single", triggerMint: m.mint, triggerCondition: side(o.entryUsd), triggerPriceUsd: o.entryUsd, expiresAt } };
+      return { family: "price", order: { ...buy, orderType: "single", triggerMint: m.mint, triggerCondition: side(o.entry), triggerPriceUsd: o.entry.usd, expiresAt } };
     case "otoco":
       return {
         family: "price",
@@ -156,10 +160,10 @@ export function ticketFor(o: JupiterOrder, size: Size, m: Market, now: number): 
           ...buy,
           orderType: "otoco",
           triggerMint: m.mint,
-          triggerCondition: side(o.entryUsd),
-          triggerPriceUsd: o.entryUsd,
-          tpPriceUsd: levelUsd(o.takeProfit, o.entryUsd),
-          slPriceUsd: levelUsd(o.stop, o.entryUsd),
+          triggerCondition: side(o.entry),
+          triggerPriceUsd: o.entry.usd,
+          tpPriceUsd: levelUsd(o.takeProfit, o.entry.usd),
+          slPriceUsd: levelUsd(o.stop, o.entry.usd),
           expiresAt,
         },
       };
@@ -188,6 +192,35 @@ export function ticketLevels(t: Ticket): readonly { readonly label: string; read
     case "single": return "triggerPriceUsd" in o ? [{ label: o.triggerCondition === "above" ? "Triggers above" : "Triggers below", usd: o.triggerPriceUsd }] : [];
     case "oco": return [{ label: "Take profit", usd: o.tpPriceUsd }, { label: "Stop", usd: o.slPriceUsd }];
     case "otoco": return [{ label: "Buy", usd: o.triggerPriceUsd }, { label: "Take profit", usd: o.tpPriceUsd }, { label: "Stop", usd: o.slPriceUsd }];
+  }
+}
+
+/**
+ * Exit levels Jupiter would find already crossed, in plain words. A stop at or above the price, or a take profit at or
+ * below it, fires the moment the order goes live and sells at market. For a buy that arms a pair, the price is where
+ * the buy fills: today's price when the entry already holds, else the entry level.
+ */
+export function crossedLevels(t: Ticket, m: Market): readonly string[] {
+  if (t.family === "dca") return [];
+  const o = t.order;
+  const today = { usd: m.tokenUsd, words: `today's ${dollars(m.tokenUsd)}`, when: "at once" };
+  const check = (ref: typeof today, tp: number | null, sl: number | null): string[] => {
+    const out: string[] = [];
+    if (sl !== null && sl >= ref.usd) out.push(`The stop at ${dollars(sl)} is ${sl > ref.usd ? "above" : "at"} ${ref.words}, so it would sell ${ref.when}.`);
+    if (tp !== null && tp <= ref.usd) out.push(`The take profit at ${dollars(tp)} is ${tp < ref.usd ? "below" : "at"} ${ref.words}, so it would sell ${ref.when}.`);
+    return out;
+  };
+  switch (o.orderType) {
+    case "single":
+      if (!("triggerPriceUsd" in o) || o.inputMint !== m.mint) return [];
+      return o.triggerCondition === "below" ? check(today, null, o.triggerPriceUsd) : check(today, o.triggerPriceUsd, null);
+    case "oco":
+      return check(today, o.tpPriceUsd, o.slPriceUsd);
+    case "otoco": {
+      const holdsNow = o.triggerCondition === "below" ? m.tokenUsd <= o.triggerPriceUsd : m.tokenUsd >= o.triggerPriceUsd;
+      const fill = holdsNow ? m.tokenUsd : o.triggerPriceUsd;
+      return check({ usd: fill, words: `the ${dollars(fill)} the buy fills at`, when: "as soon as the buy fills" }, o.tpPriceUsd, o.slPriceUsd);
+    }
   }
 }
 
@@ -227,11 +260,17 @@ async function wallet<T>(step: Promise<T>): Promise<T> {
   }
 }
 
-/** Has the wallet sign a base64 transaction from Jupiter and returns it signed, base64. */
-export async function signBase64(signer: Signer, transaction: string): Promise<string> {
-  // web3.js loads only when a transaction is signed, so the demo and the plan never download it.
-  const { VersionedTransaction } = await import("@solana/web3.js");
-  const signed = await wallet(signer.signTransaction(VersionedTransaction.deserialize(fromBase64(transaction))));
+/**
+ * Reads a base64 transaction from Jupiter, refuses it unless it does only what `expect` allows, then has the wallet
+ * sign it and returns it signed, base64.
+ */
+export async function signBase64(signer: Signer, transaction: string, expect: Expectation): Promise<string> {
+  // web3.js and the reader load only when a transaction is signed, so the demo and the plan never download them.
+  const [{ VersionedTransaction }, { inspect }] = await Promise.all([import("@solana/web3.js"), import("./inspect")]);
+  const tx = VersionedTransaction.deserialize(fromBase64(transaction));
+  const refusal = await inspect(tx, expect);
+  if (refusal !== null) throw new JupiterFailure("unsafe", refusal, null);
+  const signed = await wallet(signer.signTransaction(tx));
   return toBase64(signed.serialize());
 }
 
@@ -263,18 +302,18 @@ export async function place({ api, signer, address, token, onStep }: Steps, tick
       : { inputMint: o.inputMint, outputMint: o.outputMint, userAddress: address, amount: o.inputAmount, orderType: "dca" },
   );
   onStep("Approve the deposit in Phantom");
-  const depositSignedTx = await signBase64(signer, crafted.transaction);
+  const depositSignedTx = await signBase64(signer, crafted.transaction, { kind: "deposit", wallet: address, mint: o.inputMint, amount: BigInt(o.inputAmount) });
   onStep("Placing the order");
   const deposit = { depositRequestId: crafted.requestId, depositSignedTx, userPubkey: address };
   return ticket.family === "price" ? api.placePrice(token, { ...ticket.order, ...deposit }) : api.placeDca(token, { ...ticket.order, ...deposit });
 }
 
 /** Stops the order, then has the wallet sign the withdrawal that returns what the vault still holds. */
-export async function cancel({ api, signer, token, onStep }: Steps, family: OrderFamily, id: string): Promise<Placed> {
+export async function cancel({ api, signer, address, token, onStep }: Steps, family: OrderFamily, id: string): Promise<Placed> {
   onStep("Stopping the order");
   const started = await api.cancel(token, family, id);
   onStep("Approve the withdrawal in Phantom");
-  const signedTransaction = await signBase64(signer, started.transaction);
+  const signedTransaction = await signBase64(signer, started.transaction, { kind: "withdrawal", wallet: address });
   onStep("Returning the funds to your wallet");
   return api.confirmCancel(token, family, id, { signedTransaction, cancelRequestId: started.requestId });
 }

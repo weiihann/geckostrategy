@@ -20,17 +20,27 @@ function orderOf(p: JupiterPlan) {
 describe("planJupiter", () => {
   test("an entry with a take profit and a stop becomes one limit buy that arms the pair", () => {
     const p = plan({ exits: [{ type: "gain_pct", pct: 100, portion: 1 }, { type: "loss_pct", pct: 20 }, { type: "trailing_pct", pct: 10 }] });
-    expect(p.order).toEqual({ kind: "otoco", entryUsd: 1, takeProfit: { kind: "above", pct: 100 }, stop: { kind: "below", pct: 20 } });
+    expect(p.order).toEqual({ kind: "otoco", entry: { usd: 1, op: "touch" }, takeProfit: { kind: "above", pct: 100 }, stop: { kind: "below", pct: 20 } });
     expect(orderKindText(orderOf(p))).toBe("Limit buy, then take profit and stop");
     expect(p.leftOut.map((l) => l.part)).toEqual(["a 10% trailing stop"]);
   });
 
   test("an entry with only a take profit is a plain limit buy, and the take profit waits for the fill", () => {
     const p = plan({ exits: [{ type: "gain_pct", pct: 50, portion: 1 }] });
-    expect(p.order).toEqual({ kind: "limit_buy", entryUsd: 1 });
+    expect(p.order).toEqual({ kind: "limit_buy", entry: { usd: 1, op: "touch" } });
     expect(orderKindText(orderOf(p))).toBe("Limit buy");
     expect(p.leftOut[0]?.part).toBe("sell at +50%");
     expect(p.leftOut[0]?.why).toContain("once the buy fills");
+  });
+
+  test.each([
+    ["<=", "Buy $100 of WIF when the price is at or below $1.50."],
+    [">=", "Buy $100 of WIF when the price is at or above $1.50."],
+    ["touch", "Buy $100 of WIF when the price reaches $1.50."],
+  ] as const)("an entry that fires %s keeps its op and says it", (op, text) => {
+    const p = plan({ entry: { type: "price", op, usd: 1.5 } });
+    expect(p.order).toEqual({ kind: "limit_buy", entry: { usd: 1.5, op } });
+    expect(orderText(orderOf(p), p.size, "WIF")).toBe(text);
   });
 
   test("a partial exit at a multiple reads as the multiple", () => {

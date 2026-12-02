@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowUpRight, Check, Wallet, X } from "lucide-react";
 import type { Version } from "../useLab";
 import type { DataSource } from "../data/source";
 import { buys, orderKindText, orderText, planJupiter, sizeText, type JupiterOrder } from "../jupiter/plan";
-import { EXPIRY_DAYS, JupiterFailure, cancel, jupiterApi, marketOf, place, signIn, ticketFor, ticketLevels, type Market, type Steps } from "../jupiter/live";
+import { EXPIRY_DAYS, JupiterFailure, cancel, crossedLevels, jupiterApi, marketOf, place, signIn, ticketFor, ticketLevels, type Market, type Steps } from "../jupiter/live";
 import { connectPhantom, getPhantom, type PhantomProvider } from "../phantom";
 import { shortId } from "../../../src/core/format";
 import { SOL_MINT, type OrderFamily, type Session } from "../../../src/core/jupiter";
@@ -92,7 +92,9 @@ export function JupiterDrawer({ version, sourceKind, onClose }: Props) {
   const order = plan.order;
   const underMin = plan.size.currency === "USD" && plan.size.amount < 10;
   const now = market.kind === "ready" ? market.market : null;
-  const levels = order && now ? ticketLevels(ticketFor(order, plan.size, now, Date.now())) : [];
+  const preview = order && now ? ticketFor(order, plan.size, now, Date.now()) : null;
+  const levels = preview ? ticketLevels(preview) : [];
+  const crossed = preview && now ? crossedLevels(preview, now) : [];
   const placedOrder = flow.kind === "ready" ? null : flow.order;
   const busy = flow.kind === "busy";
 
@@ -155,7 +157,7 @@ export function JupiterDrawer({ version, sourceKind, onClose }: Props) {
   };
 
   const canSign = live
-    ? order !== null && market.kind === "ready" && wallet.status === "connected" && !busy && placedOrder === null
+    ? order !== null && market.kind === "ready" && crossed.length === 0 && wallet.status === "connected" && !busy && placedOrder === null
     : order !== null && (phantom === null || wallet.status === "connected") && !shown;
 
   return (
@@ -198,6 +200,15 @@ export function JupiterDrawer({ version, sourceKind, onClose }: Props) {
         )}
         {live && market.kind === "loading" && <p className="fine dim" role="status">Asking Jupiter for {sym}'s price…</p>}
         {live && market.kind === "blocked" && <div className="cant warn" role="status"><AlertTriangle size={15} /><div>{market.message}</div></div>}
+        {crossed.length > 0 && (
+          <div className="cant warn" role="alert">
+            <AlertTriangle size={15} />
+            <div>
+              {crossed.map((c) => <p key={c}>{c}</p>)}
+              <p>Change the level on the card and run it again before signing.</p>
+            </div>
+          </div>
+        )}
         {!live && shown && (
           <div className="signed">
             <div className="ok-line"><Check size={14} />Nothing was signed or sent. This is the order GeckoStrategy would hand to Jupiter's Trigger API{wallet.status === "connected" ? ` for ${shortId(wallet.address)}` : ""}.</div>

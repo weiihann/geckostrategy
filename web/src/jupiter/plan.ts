@@ -3,7 +3,7 @@
  * profit and stop pair (OTOCO), a take profit, a stop, a take profit and stop pair (OCO), a trailing stop, or a DCA.
  * One deposit backs one order, so the rest of the rule is listed as left out, in the trader's words.
  */
-import type { Entry, Exit, Size, Strategy } from "../../../src/core/strategy";
+import type { Entry, Exit, LevelOp, Size, Strategy } from "../../../src/core/strategy";
 import { compactUsd, usdAmount, usdWholeAmount } from "../../../src/core/format";
 import { dollars } from "../text";
 import { gainWord } from "../levels";
@@ -14,10 +14,16 @@ export type Trigger =
   | { readonly kind: "above"; readonly pct: number }
   | { readonly kind: "below"; readonly pct: number };
 
+/** The entry level and how it fires: `<=` buys at or below it, `>=` at or above it, `touch` when the price reaches it. */
+export interface EntryLevel {
+  readonly usd: number;
+  readonly op: LevelOp;
+}
+
 /** The buy orders spend the size; the sell orders sell that much of the token the trader already holds. */
 export type JupiterOrder =
-  | { readonly kind: "limit_buy"; readonly entryUsd: number }
-  | { readonly kind: "otoco"; readonly entryUsd: number; readonly takeProfit: Trigger; readonly stop: Trigger }
+  | { readonly kind: "limit_buy"; readonly entry: EntryLevel }
+  | { readonly kind: "otoco"; readonly entry: EntryLevel; readonly takeProfit: Trigger; readonly stop: Trigger }
   | { readonly kind: "take_profit"; readonly trigger: Trigger }
   | { readonly kind: "stop"; readonly trigger: Trigger }
   | { readonly kind: "oco"; readonly takeProfit: Trigger; readonly stop: Trigger }
@@ -104,10 +110,10 @@ function classify(x: Exit, ctx: PlanContext): Classified {
 }
 
 /** The entry as a price Jupiter can wait for, or why it can't. */
-function entryPrice(e: Exclude<Entry, { type: "schedule" }>, ctx: PlanContext): { readonly usd: number } | LeftOut {
+function entryLevel(e: Exclude<Entry, { type: "schedule" }>, ctx: PlanContext): EntryLevel | LeftOut {
   switch (e.type) {
-    case "price": return { usd: e.usd };
-    case "market_cap": return ctx.supply ? { usd: e.usd / ctx.supply } : { part: `buy at a ${compactUsd(e.usd)} market cap`, why: NO_SUPPLY };
+    case "price": return { usd: e.usd, op: e.op };
+    case "market_cap": return ctx.supply ? { usd: e.usd / ctx.supply, op: e.op } : { part: `buy at a ${compactUsd(e.usd)} market cap`, why: NO_SUPPLY };
     case "drop_from_high": return { part: `buy on a drop of ${e.pct}% from the high`, why: "Jupiter triggers on a fixed price, not on a move from a recent high." };
     case "rise_within": return { part: `buy on a rise of ${e.pct}% in ${e.within_hours} hours`, why: "Jupiter triggers on a fixed price, not on a move inside a window." };
     case "at_start": return { part: "buy at the start", why: "That is a swap now, not an order that waits." };
@@ -137,14 +143,14 @@ export function planJupiter(s: Strategy, ctx: PlanContext): JupiterPlan {
   const tp = held.find((c) => c.role === "tp");
   const stop = held.find((c) => c.role === "stop");
   const trail = held.find((c) => c.role === "trail");
-  const entry = entryPrice(s.entry, ctx);
+  const entry = entryLevel(s.entry, ctx);
   if ("usd" in entry) {
     if (tp && stop) {
       leave(AFTER_BUY, [tp, stop]);
-      return done({ kind: "otoco", entryUsd: entry.usd, takeProfit: tp.trigger, stop: stop.trigger });
+      return done({ kind: "otoco", entry, takeProfit: tp.trigger, stop: stop.trigger });
     }
     leave(AFTER_BUY, []);
-    return done({ kind: "limit_buy", entryUsd: entry.usd });
+    return done({ kind: "limit_buy", entry });
   }
 
   // No entry Jupiter can wait for: the exits become a sell order on the token the trader already holds.
@@ -206,15 +212,23 @@ function triggerText(t: Trigger, from: string): string {
 
 const AT_SIGNING = "the price when you sign";
 
+function entryText(e: EntryLevel): string {
+  switch (e.op) {
+    case "<=": return `the price is at or below ${dollars(e.usd)}`;
+    case ">=": return `the price is at or above ${dollars(e.usd)}`;
+    case "touch": return `the price reaches ${dollars(e.usd)}`;
+  }
+}
+
 /** One sentence a trader can check against the tested rule. */
 export function orderText(o: JupiterOrder, size: Size, symbol: string): string {
   const amount = sizeText(size);
   const held = `${amount} worth of the ${symbol} you hold`;
   switch (o.kind) {
     case "limit_buy":
-      return `Buy ${amount} of ${symbol} when the price reaches ${dollars(o.entryUsd)}.`;
+      return `Buy ${amount} of ${symbol} when ${entryText(o.entry)}.`;
     case "otoco":
-      return `Buy ${amount} of ${symbol} when the price reaches ${dollars(o.entryUsd)}. Then sell it when ${triggerText(o.takeProfit, "the entry")} or when ${triggerText(o.stop, "the entry")}, whichever comes first.`;
+      return `Buy ${amount} of ${symbol} when ${entryText(o.entry)}. Then sell it when ${triggerText(o.takeProfit, "the entry")} or when ${triggerText(o.stop, "the entry")}, whichever comes first.`;
     case "take_profit":
       return `Sell ${held} when ${triggerText(o.trigger, AT_SIGNING)}.`;
     case "stop":
