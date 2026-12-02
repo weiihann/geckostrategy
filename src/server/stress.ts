@@ -12,7 +12,21 @@ import { ledger, makeQuote, transfer } from "../engine";
 import type { Zoom } from "../engine/api";
 import { BudgetError, meter, type Meter } from "../ingest/client";
 import { allPoolReserves, allTokenDetails, type TokenDetail } from "../ingest/coingecko";
-import { DEAD_HOURS, isDead, launchCandles, launchDepth, recordedPools, sampleLaunches, STRESS_DAYS, STRESS_POOLS, type LaunchDepth, type RecordedPool } from "../ingest/launches";
+import {
+  DEAD_HOURS,
+  isDead,
+  launchCandles,
+  launchDepth,
+  listLaunches,
+  recordedPools,
+  recordPools,
+  sampleLaunches,
+  STRESS_DAYS,
+  STRESS_POOLS,
+  type LaunchDepth,
+  type LaunchSource,
+  type RecordedPool,
+} from "../ingest/launches";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import { DAY_MS, HOUR, HOUR_MS, must, resolvePeriod, simulate, solPrices, tradingStopped, UpstreamError } from "./market";
@@ -203,6 +217,20 @@ function entrySpeed(tests: readonly { readonly launchedAt: number; readonly test
   };
 }
 
+/**
+ * The launches written down for the window. When none were, as on a fresh clone or a fresh volume, the megafilter
+ * lists the last complete UTC day's launches, and they are written down so the next stress test reads them for free.
+ */
+async function universe(deps: ServerDeps, api: Meter, toMs: number, emit: (p: Omit<Progress, "type">) => void): Promise<RecordedPool[]> {
+  const recorded = recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
+  if (recorded.length > 0) return recorded;
+  emit({ step: "universe", text: `No launches recorded on this server, so listing ${utc(toMs - DAY_MS)} to ${utc(toMs)} PumpSwap launches from CoinGecko` });
+  const nowMs = deps.now();
+  const listed = must(await listLaunches(api, { fromMs: toMs - DAY_MS, toMs, nowMs }), "the launch listing");
+  recordPools(deps.dbPath, listed, "megafilter", nowMs);
+  return recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
+}
+
 export async function stressTest(
   deps: ServerDeps,
   request: { readonly runId: string; readonly size: Size },
@@ -217,22 +245,30 @@ export async function stressTest(
   const atLaunch = strategy.entry.type === "at_start" && strategy.period.type === "since_launch";
 
   const toMs = Math.floor(deps.now() / DAY_MS) * DAY_MS;
-  const recorded = recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
+  const api = meter(deps.api, STRESS_BUDGET);
+  const budgetText = `Not tested: the stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.`;
+  let recorded: RecordedPool[];
+  try {
+    recorded = await universe(deps, api, toMs, emit);
+  } catch (error) {
+    if (error instanceof UpstreamError || error instanceof BudgetError) return fail("upstream", error.message);
+    throw error;
+  }
   const first = recorded[0];
-  if (first === undefined) return fail("no_universe", "The recorder has no PumpSwap launches from the last seven days.");
-  // The window starts where the recorder's first pool does: a week asked for is not a week covered.
+  if (first === undefined) return fail("no_universe", "Neither this server's recorder nor CoinGecko's listing has PumpSwap launches from the last seven days.");
+  // The window starts where the first launch written down does: a week asked for is not a week covered.
   const fromMs = first.createdAt;
   const chosen = sampleLaunches(recorded, STRESS_POOLS);
   const total = chosen.length;
+  const listedBy: LaunchSource = chosen.some((p) => p.source === "megafilter") ? "megafilter" : "recorder";
+  const written = listedBy === "megafilter" ? "listed" : "recorded";
   emit({
     step: "universe",
-    text: `Picked ${total} of ${recorded.length.toLocaleString("en-US")} PumpSwap launches recorded ${utc(fromMs)} to ${utc(toMs)}`,
+    text: `Picked ${total} of ${recorded.length.toLocaleString("en-US")} PumpSwap launches ${written} ${utc(fromMs)} to ${utc(toMs)}`,
     done: 0,
     total,
   });
 
-  const api = meter(deps.api, STRESS_BUDGET);
-  const budgetText = `Not tested: the stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.`;
   try {
     const load = launchLoader(deps, api, chosen, toMs);
     const solUsd = strategy.size.currency === "SOL" ? await solPrices(api, fromMs / 1000, toMs / 1000) : () => Number.NaN;
@@ -294,9 +330,9 @@ export async function stressTest(
           to: toMs,
           pools: total,
           dead: rows.filter((r) => r.dead).length,
-          source: "recorder",
+          source: listedBy,
           deadAfterHours: DEAD_HOURS,
-          selection: `${total} pools picked at random of ${recorded.length.toLocaleString("en-US")} recorded, seeded by pool address.`,
+          selection: `${total} pools picked at random of ${recorded.length.toLocaleString("en-US")} ${written}, seeded by pool address.`,
         },
         rows,
         summary: summaryOf(rows),

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Candle, RunResult } from "../core/result";
 import type { Strategy } from "../core/strategy";
+import type { ServerDeps } from "./deps";
 import { fixtureDeps, ohlcvBody, tokenData, tradesFrom } from "./fixture";
 import { stressTest } from "./stress";
 
@@ -70,8 +71,19 @@ function sourceRun(id: string, strategy: Strategy): RunResult {
   };
 }
 
-async function stress(strategy: Strategy) {
-  const deps = fixtureDeps((url) => {
+/** CoinGecko for one drained launch. The megafilter lists it in whichever hour of age it is asked about. */
+function launchDeps(dbPath: string) {
+  return fixtureDeps((url) => {
+    if (url.pathname.endsWith("/onchain/pools/megafilter")) {
+      return {
+        data: [
+          {
+            attributes: { address: POOL, pool_created_at: new Date(CREATED).toISOString(), reserve_in_usd: "0.5" },
+            relationships: { base_token: { data: { id: `solana_${TOKEN}` } }, dex: { data: { id: "pumpswap" } } },
+          },
+        ],
+      };
+    }
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
     const before = Number(url.searchParams.get("before_timestamp"));
     if (path.startsWith("/tokens/multi/")) return { data: [tokenData({ token: TOKEN, symbol: "LAUNCH", name: "Launch", supply: "1000000000" })] };
@@ -83,12 +95,17 @@ async function stress(strategy: Strategy) {
       return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), TOKEN, QUOTE), meta: { next_cursor: null } };
     }
     return null;
-  }, NOW, recorder());
+  }, NOW, dbPath);
+}
+
+async function stressOn(deps: ServerDeps, strategy: Strategy, progress: string[] = []) {
   deps.store.put("run", "source", sourceRun("source", strategy));
-  const outcome = await stressTest(deps, { runId: "source", size: { amount: 100, currency: "USD" } }, () => {});
+  const outcome = await stressTest(deps, { runId: "source", size: { amount: 100, currency: "USD" } }, (p) => progress.push(p.text));
   if (!outcome.ok) throw new Error(outcome.error.message);
   return outcome.result;
 }
+
+const stress = (strategy: Strategy) => stressOn(launchDeps(recorder()), strategy);
 
 const exits: Strategy["exits"] = [{ type: "gain_pct", pct: 30, portion: "rest" }, { type: "loss_pct", pct: 15 }];
 const base = { token: "SRC", exits, size: { amount: 1000, currency: "USD" as const }, repeat: "once" as const };
@@ -119,5 +136,25 @@ describe("the stress test", () => {
     // The time exit lands at minute 31, after the last trade at 12:30 and before the hour's candle ends.
     const result = await stress({ ...base, entry: { type: "at_start" }, exits: [{ type: "after_hours", hours: 0.5 }], period: { type: "since_launch" } });
     expect(result.rows[0]).toMatchObject({ kind: "tested", exit: "open", pnlPct: -100 });
+  });
+});
+
+describe("a stress test on a server the recorder never ran on", () => {
+  test("lists last day's launches from CoinGecko, writes them down, and reads them for free the next time", async () => {
+    const deps = launchDeps(join(dir, "empty.sqlite"));
+    const rule: Strategy = { ...base, entry: { type: "at_start" }, period: { type: "since_launch" } };
+    const progress: string[] = [];
+    const cold = await stressOn(deps, rule, progress);
+    expect(progress[0]).toContain("listing");
+    expect(progress[0]).toContain("PumpSwap launches from CoinGecko");
+    expect(cold.universe).toMatchObject({ source: "megafilter", pools: 1 });
+    expect(cold.rows[0]).toMatchObject({ pool: POOL, kind: "tested" });
+    expect(cold.credits).toBeGreaterThan(0);
+
+    const again: string[] = [];
+    const warm = await stressOn(deps, rule, again);
+    expect(again.some((text) => text.includes("listing"))).toBe(false);
+    expect(warm.universe.source).toBe("megafilter");
+    expect(warm.credits).toBe(0);
   });
 });

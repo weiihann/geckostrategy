@@ -1,13 +1,13 @@
 /**
- * The stress universe: PumpSwap launches the hourly recorder wrote down, the sample a stress test runs on, and what
- * each sampled launch needs fetched. scripts/demo-data.ts bundles these for the browser and the server fetches them
- * live, so both price a launch the same way.
+ * The stress universe: PumpSwap launches the hourly recorder wrote down (or the megafilter listed, on a machine the
+ * recorder never ran on), the sample a stress test runs on, and what each sampled launch needs fetched.
+ * scripts/demo-data.ts bundles these for the browser and the server fetches them live, so both price a launch alike.
  */
 import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { fitPoolDepth } from "../engine";
 import type { CoinGeckoGet } from "./client";
-import { allTrades, poolAddress, poolOhlcvBetween, tokenAddress, type ApiResult, type Candle, type PoolAddress, type TokenAddress, type Trade } from "./coingecko";
+import { allPoolsInWindow, allTrades, poolAddress, poolOhlcvBetween, tokenAddress, type ApiResult, type Candle, type PoolAddress, type PoolRow, type TokenAddress, type Trade } from "./coingecko";
 
 const HOUR_MS = 3_600_000;
 
@@ -22,7 +22,10 @@ export const DEAD_HOURS = 6;
 /** The first hour holds fewer than this many trades, so the fit reads the first six hours instead. */
 const MIN_FIT_TRADES = 30;
 
-/** A pool the hourly recorder wrote down, with the reserve in USD it saw when it first listed the pool. */
+/** Who wrote a launch down: the hourly recorder, or a megafilter listing made when the recorder had nothing. */
+export type LaunchSource = "recorder" | "megafilter";
+
+/** A pool written down as a launch, with the reserve in USD seen when it was listed. */
 export interface RecordedPool {
   readonly pool: PoolAddress;
   readonly token: TokenAddress;
@@ -30,6 +33,7 @@ export interface RecordedPool {
   /** Unix ms. */
   readonly createdAt: number;
   readonly reserveUsdAtSeen: number | null;
+  readonly source: LaunchSource;
 }
 
 const recordedRow = z
@@ -39,22 +43,78 @@ const recordedRow = z
     dex: z.string().min(1),
     created_at: z.number(),
     reserve_usd_at_seen: z.number().nullable(),
+    source: z.enum(["recorder", "megafilter"]),
   })
-  .transform((r): RecordedPool => ({ pool: r.pool, token: r.base_token, dex: r.dex, createdAt: r.created_at, reserveUsdAtSeen: r.reserve_usd_at_seen }));
+  .transform((r): RecordedPool => ({
+    pool: r.pool,
+    token: r.base_token,
+    dex: r.dex,
+    createdAt: r.created_at,
+    reserveUsdAtSeen: r.reserve_usd_at_seen,
+    source: r.source,
+  }));
 
-/** Every recorded pool created in [from, to) unix ms, oldest first. Empty when the recorder never ran. */
+/** Opens the launch table, creating it, and adding the source column to a table an older recorder made. */
+function openLaunches(dbPath: string): Database {
+  const db = new Database(dbPath, { create: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS recorded_pools (
+      pool                TEXT PRIMARY KEY,
+      base_token          TEXT NOT NULL,
+      dex                 TEXT NOT NULL,
+      created_at          INTEGER NOT NULL,
+      first_seen_at       INTEGER NOT NULL,
+      reserve_usd_at_seen REAL,
+      source              TEXT NOT NULL DEFAULT 'recorder'
+    )
+  `);
+  const columns = z.array(z.object({ name: z.string() }).loose()).parse(db.prepare("PRAGMA table_info(recorded_pools)").all());
+  if (!columns.some((c) => c.name === "source")) db.exec("ALTER TABLE recorded_pools ADD COLUMN source TEXT NOT NULL DEFAULT 'recorder'");
+  return db;
+}
+
+/** Every launch written down with `created_at` in [from, to) unix ms, oldest first. Empty when none was. */
 export function recordedPools(dbPath: string, from: number, to: number): RecordedPool[] {
-  const db = new Database(dbPath, { readonly: true });
+  const db = openLaunches(dbPath);
   try {
-    const tables = db.prepare<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'recorded_pools'");
-    if ((tables.get()?.n ?? 0) === 0) return [];
     const rows = db
-      .prepare("SELECT pool, base_token, dex, created_at, reserve_usd_at_seen FROM recorded_pools WHERE created_at >= ? AND created_at < ? ORDER BY created_at, pool")
+      .prepare("SELECT pool, base_token, dex, created_at, reserve_usd_at_seen, source FROM recorded_pools WHERE created_at >= ? AND created_at < ? ORDER BY created_at, pool")
       .all(from, to);
     return z.array(recordedRow).parse(rows);
   } finally {
     db.close();
   }
+}
+
+/** Writes launches down. Idempotent on the pool address: a pool already there keeps its first sighting. Returns the new count. */
+export function recordPools(dbPath: string, pools: readonly PoolRow[], source: LaunchSource, seenAt: number): number {
+  const db = openLaunches(dbPath);
+  try {
+    const insert = db.prepare(
+      "INSERT OR IGNORE INTO recorded_pools (pool, base_token, dex, created_at, first_seen_at, reserve_usd_at_seen, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    return db.transaction(() => pools.reduce((fresh, p) => fresh + insert.run(p.pool, p.baseToken, p.dex, p.createdAt, seenAt, p.reserveUsd, source).changes, 0))();
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Every PumpSwap pool the megafilter lists as created in [fromMs, toMs), one hour of age at a time as the recorder
+ * reads it. The filter takes ages relative to now, so the same URL means another hour on every call and the cache is
+ * skipped. Day-1 tests found its listing complete for pools under five days old.
+ */
+export async function listLaunches(client: CoinGeckoGet, args: { fromMs: number; toMs: number; nowMs: number }): Promise<ApiResult<PoolRow[]>> {
+  const youngest = Math.max(1, Math.floor((args.nowMs - args.toMs) / HOUR_MS) + 1);
+  const oldest = Math.ceil((args.nowMs - args.fromMs) / HOUR_MS);
+  const byPool = new Map<PoolAddress, PoolRow>();
+  for (let h = oldest; h >= youngest; h--) {
+    const r = await allPoolsInWindow(client, { createdHourMin: h - 1, createdHourMax: h, maxPages: 15, fresh: true });
+    if (r.kind === "error") return r;
+    for (const p of r.data.items) if (p.createdAt >= args.fromMs && p.createdAt < args.toMs) byPool.set(p.pool, p);
+  }
+  return { kind: "ok", data: [...byPool.values()] };
 }
 
 /**
