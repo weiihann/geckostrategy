@@ -533,8 +533,9 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
   if (!v) return nothing(i);
   const num = v.value.num;
   const unit = v.value.unit;
-  // "sell when it's above 70" after an RSI clause is still about the RSI. A dollar amount is always a price.
-  if ((subject.kind === "none" || subject.kind === "pronoun") && s.lastSubject === "refused" && s.inherited && !num.dollars) {
+  // "sell when it's above 70" after an RSI clause is still about the RSI, so a bare number inherits the refusal. A
+  // dollar amount, a percent, a multiple or a unit is always about the price: "sell at 2x" is a 2x exit.
+  if ((subject.kind === "none" || subject.kind === "pronoun") && s.lastSubject === "refused" && s.inherited && !num.dollars && num.suffix === null && unit === null) {
     return refused(skipToBoundary(s, i0), s.inherited);
   }
   const valueFrom = i;

@@ -186,6 +186,13 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF at $0.12 with $500 and $600", draft: { entry: price(0.12), size: usd(600) }, unread: ["$500"] },
   // Refusals.
   { text: "Buy WIF when RSI is below 30", draft: { token: "WIF", entry: null }, refusals: ["when RSI is below 30"], questions: 1 },
+  // A refused condition ends at its clause. A percent or a multiple after it is about the price, a bare number about the indicator.
+  { text: "Buy TRUMP when RSI is below 30 and sell at 2x", draft: { token: "TRUMP", entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  { text: "Buy TRUMP when RSI is below 30 then sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  { text: "Buy TRUMP when RSI is below 30, sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  { text: "Buy TRUMP when RSI is below 30 or sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  { text: "Buy TRUMP when RSI is below 30, stop loss 10%", draft: { entry: null, exits: [loss(10)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  { text: "Buy TRUMP when volume is above 1M and sell when it's up 50%", draft: { entry: null, exits: [gain(50)] }, refusals: ["when volume is above 1M"], questions: 1 },
   { text: "Buy WIF when the MACD crosses", draft: { entry: null }, refusals: ["when the MACD crosses"], questions: 1 },
   { text: "Buy WIF when the 20 EMA is above the 50 SMA", draft: { entry: null }, refusals: ["when the 20 EMA is above the 50 SMA"], questions: 1 },
   { text: "Buy WIF when the moving average turns up", draft: { entry: null }, refusals: ["when the moving average turns up"], questions: 1 },
@@ -393,7 +400,8 @@ describe("suggestions and examples", () => {
       "", "Buy WIF when", "Buy WIF when it hits $0.12 and sell when", "Buy WIF", "Buy WIF at launch", "Buy BONK if it drops 20% from its 24h high",
       "Buy WIF when it hits $0.12", "Buy WIF when it hits $0.12, sell at 2x", "Buy WIF every", "Buy WIF when it hits $0.12 for the last",
       "Buy WIF at $0.12, sell after", "Buy WIF at $0.12, since", "Buy WIF at $0.12, stop", "Buy WIF at $0.12, trailing", "Sell", "Buy",
-      "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.", "Buy at 0.002 and sell at 0.004",
+      "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10", "Buy at 0.002 and sell at 0.004", "Buy WIF at $0.12 and",
+      "Buy WIF when it hits $0.12,",
     ];
     let count = 0;
     for (const text of starts) {
@@ -409,6 +417,15 @@ describe("suggestions and examples", () => {
       }
     }
     expect(count).toBeGreaterThan(20);
+  });
+
+  test("a finished sentence gets no suggestion, and a bare condition only follows when or if", () => {
+    for (const done of ["Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.", "Buy WIF when RSI is below 30, sell at $0.18.", "Buy WIF at $0.12!"]) {
+      expect(suggest(done)).toEqual([]);
+    }
+    expect(suggest("Buy WIF")[0]).toBe(" when it hits $");
+    expect(suggest("Buy WIF when")[0]).toBe(" it hits $");
+    expect(suggest("Buy WIF when RSI is below 30, sell at $0.18")[0]).toBe(", buy when it hits $");
   });
 
   test("every example parses with no refusal, no unread word and no question", () => {

@@ -20,23 +20,27 @@ const isStop = (e: Exit) => e.type === "loss_pct" || e.type === "trailing_pct" |
 
 const lastWord = (s: string) => s.trim().split(/\s+/).pop() ?? "";
 
+const lastClause = (text: string) => text.split(/[.,;:]|\b(?:and|then|or)\b/).pop() ?? "";
+
 /** Whether the last clause sells, so "sell when" offers exits and "buy when" offers entries. */
 function afterSell(text: string): boolean {
-  const lastClause = text.split(/[.,;:]|\b(?:and|then|or)\b/).pop() ?? "";
-  return /\b(?:sell|exit|take|tp|trim|dump)\b/i.test(lastClause) && !/\bbuy\b/i.test(lastClause);
+  const clause = lastClause(text);
+  return /\b(?:sell|exit|take|tp|trim|dump)\b/i.test(clause) && !/\bbuy\b/i.test(clause);
 }
 
 /**
- * Up to four ways to finish the sentence, to append verbatim. A phrase ending in `$` waits for a number.
+ * Up to four ways to finish the sentence, to append verbatim at the caret. A phrase ending in `$` waits for a number.
+ * A finished sentence gets none, since anything glued after its period reads wrong.
  * Suggested `now` is only used to parse; nothing in a suggestion depends on the date.
  */
 export function suggest(text: string): string[] {
   const trimmed = text.trimEnd();
   if (trimmed === "") return EXAMPLES.slice(0, 4);
+  if (/[.!?]$/.test(trimmed)) return [];
   const space = /\s$/.test(text) ? "" : " ";
   const words = (list: readonly string[]) => list.map((w) => space + w);
   switch (lastWord(trimmed).toLowerCase()) {
-    case "when": case "if": case "once": case "whenever": case "and":
+    case "when": case "if": case "once": case "whenever":
       return words(afterSell(trimmed) ? EXIT_CONDITIONS : ENTRY_CONDITIONS);
     case "every": return words(["day", "4 hours", "12 hours", "week"]);
     case "last": case "past": return words(["30 days", "7 days", "3 months", "6 months"]);
@@ -49,16 +53,21 @@ export function suggest(text: string): string[] {
     case "buy": return words(["WIF when it hits $", "at launch", "when it drops 20% from its high", "every day"]);
   }
   const d = parseStrategy(text, { now: new Date() }).draft;
-  const sep = /[.,;:]$/.test(trimmed) ? " " : ", ";
+  const word = lastWord(trimmed).toLowerCase();
+  const sep = /[,;:]$/.test(trimmed) || word === "and" || word === "then" || word === "or" ? space : ", ";
   const out: string[] = [];
-  // A sentence that already says "buy" only needs the condition.
-  if (d.entry === null) out.push(...(/\bbuy\b/i.test(text) ? ENTRY_CONDITIONS : ENTRY_CONDITIONS.map((c) => `buy ${c}`)));
-  if (d.exits.length === 0) out.push("sell at 2x", "sell at $", "trailing stop 15%", "stop at -10%");
-  else if (!d.exits.some(isStop)) out.push("stop at -10%", "trailing stop 15%");
-  if (d.size === null) out.push("$500 per buy");
-  if (d.repeat === null && d.entry?.type !== "schedule") out.push("every time");
-  if (d.period === null) out.push("last 30 days", "since launch");
-  return out.slice(0, 4).map((c) => sep + c);
+  // An open buy clause only needs its condition, "Buy WIF when it hits $"; anywhere else the condition needs its buy.
+  if (d.entry === null) {
+    const open = sep === ", " && /\bbuy\b/i.test(lastClause(trimmed));
+    out.push(...ENTRY_CONDITIONS.map((c) => (open ? ` when ${c}` : `${sep}buy when ${c}`)));
+  }
+  const add = (...clauses: string[]) => out.push(...clauses.map((c) => sep + c));
+  if (d.exits.length === 0) add("sell at 2x", "sell at $", "trailing stop 15%", "stop at -10%");
+  else if (!d.exits.some(isStop)) add("stop at -10%", "trailing stop 15%");
+  if (d.size === null) add("$500 per buy");
+  if (d.repeat === null && d.entry?.type !== "schedule") add("every time");
+  if (d.period === null) add("last 30 days", "since launch");
+  return out.slice(0, 4);
 }
 
 function wordBeforeIs(text: string, word: string): boolean {
