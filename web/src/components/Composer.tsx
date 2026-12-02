@@ -1,9 +1,10 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowRight, Sparkles } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import type { ParseResult, Span } from "../../../src/core/parse";
 import type { Draft } from "../../../src/core/strategy";
 import { suggest } from "../../../src/parse";
 import { int } from "../text";
+import { ConnectAgent } from "./ConnectAgent";
 
 interface Segment {
   readonly start: number;
@@ -38,8 +39,8 @@ export function segments(text: string, parsed: ParseResult): Segment[] {
   return out;
 }
 
-export function statusText(parsed: ParseResult, canRun: boolean): string {
-  if (!parsed.draft.token && parsed.draft.entry === null && parsed.draft.signal === null) return "";
+export function statusText(value: string, parsed: ParseResult, canRun: boolean): string {
+  if (value.trim() === "") return "";
   if (parsed.refusals.length > 0) return "Can't read part of this";
   for (const q of parsed.questions) return q;
   if (!canRun) return "Needs a token and a trigger";
@@ -55,15 +56,13 @@ interface Props {
   readonly placeholder: string;
   readonly onChange: (text: string) => void;
   readonly onRun: () => void;
-  /** Present when a key is set: sends the sentence to Claude whatever the parser read. */
-  readonly onWrite: (() => void) | null;
-  /** Replaces the status line, for what the parser can't know, such as a script route. */
-  readonly status?: { readonly text: string; readonly bad: boolean } | null;
+  /** True when the parser can't fully read the sentence, so an AI agent link sits below the status. */
+  readonly askAgent: boolean;
   /** The sentence runs as a script, which handles what the parser refused, so it shows untinted and with no status. */
   readonly plain: boolean;
 }
 
-export function Composer({ value, parsed, canRun, hero, placeholder, status, plain, onChange, onRun, onWrite }: Props) {
+export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, plain, onChange, onRun }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const caretAtEnd = useRef(true);
 
@@ -104,42 +103,43 @@ export function Composer({ value, parsed, canRun, hero, placeholder, status, pla
 
   return (
     <div className={hero ? "composer hero" : "composer"}>
-      <div className="hl" aria-hidden="true">{nodes}</div>
-      <textarea
-        ref={ref}
-        className="input"
-        rows={1}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoComplete="off"
-        aria-label="Your trading idea"
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={onKeyDown}
-        onKeyUp={(e) => {
-          caretAtEnd.current = e.currentTarget.selectionStart === value.length;
-        }}
-        onClick={(e) => {
-          caretAtEnd.current = e.currentTarget.selectionStart === value.length;
-        }}
-      />
-      <div className="cfoot">
-        <span className={(status ? status.bad : parsed.refusals.length > 0) ? "cstatus bad" : "cstatus"} role="status">
-          {plain ? null : status?.text ?? statusText(parsed, canRun)}
-          {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
-        </span>
-        <span className="cactions">
-          {onWrite && (
-            <button type="button" className="write" disabled={value.trim() === ""} onClick={onWrite} title="Claude writes this idea as a script, even when the parser reads it">
-              <Sparkles size={13} strokeWidth={2.4} />Write with Claude
-            </button>
-          )}
+      <div className="cbox">
+        <div className="hl" aria-hidden="true">{nodes}</div>
+        <textarea
+          ref={ref}
+          className="input"
+          rows={1}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          aria-label="Your trading idea"
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={onKeyDown}
+          onKeyUp={(e) => {
+            caretAtEnd.current = e.currentTarget.selectionStart === value.length;
+          }}
+          onClick={(e) => {
+            caretAtEnd.current = e.currentTarget.selectionStart === value.length;
+          }}
+        />
+        <div className="cfoot">
+          <span className={parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
+            {plain ? null : statusText(value, parsed, canRun)}
+            {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
+          </span>
           <button type="button" className="run" disabled={!canRun} onClick={onRun} aria-label="Run the idea">
             <ArrowRight size={13} strokeWidth={2.6} />Run
           </button>
-        </span>
+        </div>
       </div>
+      {askAgent && (
+        <div className="cagent">
+          <span>An AI agent can write this as a program.</span>
+          <ConnectAgent label="Ask your AI agent" inline />
+        </div>
+      )}
     </div>
   );
 }

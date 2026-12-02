@@ -6,8 +6,6 @@ import { completePlan, type PlanCompletion } from "../../src/script/templates";
 import type { Defaulted, Plan, Script } from "../../src/core/strategy";
 import type { RunError, RunOutcome, RunResult } from "../../src/core/result";
 import type { DataSource } from "./data/source";
-import type { AgentSettings } from "./agent/key";
-import { writeScript } from "./agent/write";
 
 /** A finished run and the sentence that made it. A run carries no sentence, so the lab keeps it alongside. */
 export interface Tested {
@@ -22,36 +20,26 @@ export interface ShownScript {
   readonly defaulted: readonly Defaulted[];
 }
 
-/** `cannot` is Claude saying the data can't test the idea. It is an answer, not a failure. */
-export type Problem =
-  | { readonly kind: "run"; readonly error: RunError }
-  | { readonly kind: "model"; readonly message: string }
-  | { readonly kind: "cannot"; readonly text: string };
-
 /** `steps` is the progress so far of the run in flight. `script` is the script it runs, once one exists. */
 export type RunState =
   | { readonly status: "idle" }
   | { readonly status: "running"; readonly title: string; readonly steps: readonly Progress[]; readonly script: ShownScript | null }
-  | { readonly status: "problem"; readonly problem: Problem; readonly script: ShownScript | null };
+  | { readonly status: "problem"; readonly error: RunError; readonly script: ShownScript | null };
 
 export type Route =
   | { readonly kind: "plan"; readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly unread: readonly string[] }
-  | { readonly kind: "write" }
-  | { readonly kind: "key" }
   | { readonly kind: "wait" };
 
-export function routeOf(text: string, parsed: ParseResult, completion: PlanCompletion, hasKey: boolean): Route {
+export function routeOf(text: string, parsed: ParseResult, completion: PlanCompletion): Route {
   if (text.trim() === "") return { kind: "wait" };
-  if (parsed.refusals.length > 0 || !completion.ok) return { kind: hasKey ? "write" : "key" };
-  if (parsed.questions.length > 0) return { kind: "wait" };
+  if (parsed.refusals.length > 0 || !completion.ok || parsed.questions.length > 0) return { kind: "wait" };
   return { kind: "plan", plan: completion.plan, defaulted: completion.defaulted, unread: parsed.unread.map((u) => text.slice(u.start, u.end)) };
 }
 
-const STEP_ORDER: readonly ProgressStep[] = ["write", "fix", "token", "candles", "zoom", "costs", "simulate"];
+const STEP_ORDER: readonly ProgressStep[] = ["token", "candles", "zoom", "costs", "simulate"];
 
-/** A fix starts the run over, so the steps of the run that failed leave the list. */
 function upsert(steps: readonly Progress[], p: Progress): Progress[] {
-  const next = p.step === "fix" ? steps.filter((s) => s.step === "write") : [...steps];
+  const next = [...steps];
   const i = next.findIndex((s) => s.step === p.step);
   if (i < 0) next.push(p);
   else next[i] = p;
@@ -75,8 +63,6 @@ export interface Lab {
   setPickerOpen(open: boolean): void;
   runSentence(text: string, pool: string | null): Promise<void>;
   runScript(shown: ShownScript, pool: string | null): Promise<void>;
-  /** Has Claude write a script for the sentence, then runs it, repairing it up to `MAX_FIXES` times. */
-  write(text: string, settings: AgentSettings & { readonly key: string }, pool: string | null): Promise<void>;
   dismiss(): void;
 }
 
@@ -92,7 +78,6 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pool, setPool] = useState<string | null>(restored?.result.token.pool.address ?? null);
   const runToken = useRef(0);
-  const inFlight = useRef<AbortController | null>(null);
 
   const script = useMemo((): ShownScript | null => {
     const shown = run.status !== "idle" && run.script !== null
@@ -103,10 +88,8 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     return shown !== null && shown.text === text ? shown : null;
   }, [run, current, text]);
 
-  /** Starts a run, ending any in flight, and returns its token. A later run's token makes this one stale. */
+  /** Starts a run and returns its token. A later run's token makes this one stale. */
   const begin = useCallback((nextText: string, title: string, shown: ShownScript | null): number => {
-    inFlight.current?.abort();
-    inFlight.current = new AbortController();
     setTextState(nextText);
     setRun({ status: "running", title, steps: [], script: shown });
     setPickerOpen(false);
@@ -138,14 +121,14 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
       setCurrent({ text: nextText, result: outcome.result });
       setRun({ status: "idle" });
     } else {
-      setRun({ status: "problem", problem: { kind: "run", error: outcome.error }, script: shown });
+      setRun({ status: "problem", error: outcome.error, script: shown });
     }
   }, []);
 
   const runSentence = useCallback(
     async (nextText: string, chosenPool: string | null) => {
       const p = parseStrategy(nextText, { now });
-      const r = routeOf(nextText, p, completePlan(p.draft, p.assumed), false);
+      const r = routeOf(nextText, p, completePlan(p.draft, p.assumed));
       if (r.kind !== "plan") return;
       const token = begin(nextText, "Testing the rule", null);
       const outcome = await runPlan(r.plan, r.defaulted, chosenPool, progressFor(token));
@@ -161,32 +144,6 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
       settle(token, shown.text, outcome, shown);
     },
     [begin, runPlan, progressFor, settle],
-  );
-
-  const write = useCallback(
-    async (nextText: string, settings: AgentSettings & { readonly key: string }, preferred: string | null) => {
-      const token = begin(nextText, "Claude is writing a script", null);
-      const onProgress = progressFor(token);
-      const written = await writeScript({
-        sentence: nextText,
-        settings,
-        fetch: (url, init) => fetch(url, init),
-        onProgress,
-        ...(inFlight.current ? { signal: inFlight.current.signal } : {}),
-        run: (s, defaulted) => {
-          const shown = { text: nextText, script: s, defaulted };
-          if (token === runToken.current) setRun((r) => (r.status === "running" ? { ...r, title: "Testing the script Claude wrote", script: shown } : r));
-          return runPlan({ kind: "script", script: s }, defaulted, preferred, onProgress);
-        },
-      });
-      if (token !== runToken.current) return;
-      switch (written.kind) {
-        case "ran": return settle(token, nextText, written.outcome, { text: nextText, script: written.script, defaulted: written.defaulted });
-        case "cannot": return setRun({ status: "problem", problem: { kind: "cannot", text: written.text }, script: null });
-        case "failed": return setRun({ status: "problem", problem: { kind: "model", message: written.message }, script: null });
-      }
-    },
-    [begin, progressFor, runPlan, settle],
   );
 
   const dismiss = useCallback(() => setRun({ status: "idle" }), []);
@@ -206,7 +163,6 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     setPickerOpen,
     runSentence,
     runScript,
-    write,
     dismiss,
   };
 }

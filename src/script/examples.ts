@@ -2,7 +2,7 @@ import type { Period, Script, Size } from "../core/strategy";
 import { parseStrategy } from "../parse/parse";
 import { completePlan } from "./templates";
 
-/** Scripts on tokens in the demo bundle, so the app shows a script run with no model key. */
+/** Scripts on tokens in the demo bundle, so the app shows a script run without an AI agent. */
 export interface ExampleScript {
   readonly prompt: string;
   readonly script: Script;

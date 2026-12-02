@@ -21,7 +21,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function ConnectAgent() {
+export function ConnectAgent({ label = "Connect your AI agent", inline = false }: { label?: string; inline?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -41,9 +41,9 @@ export function ConnectAgent() {
   }, [open]);
   const url = `${location.origin}/mcp`;
   return (
-    <div className="connect" ref={ref}>
-      <button type="button" className="connect-btn" aria-expanded={open} data-open={open} onClick={() => setOpen(!open)}>
-        <Plug size={14} aria-hidden="true" />Connect your AI agent
+    <div className={inline ? "connect inline" : "connect"} ref={ref}>
+      <button type="button" className={inline ? "connect-btn inline" : "connect-btn"} aria-expanded={open} data-open={open} onClick={() => setOpen(!open)}>
+        <Plug size={14} aria-hidden="true" />{label}
       </button>
       {open && (
         <div className="connect-pop" role="dialog" aria-label="Connect your AI agent">

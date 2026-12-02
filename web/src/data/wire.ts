@@ -115,7 +115,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
 
 const ProgressSchema: z.ZodType<Progress> = z.object({
   type: z.literal("progress"),
-  step: z.enum(["write", "fix", "token", "candles", "zoom", "costs", "simulate"]),
+  step: z.enum(["token", "candles", "zoom", "costs", "simulate"]),
   text: z.string(),
   done: num.exactOptional(),
   total: num.exactOptional(),

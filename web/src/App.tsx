@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { KeyRound } from "lucide-react";
 import type { RunError, TokenCandidate } from "../../src/core/result";
 import { DEFAULT_PERIOD } from "../../src/core/strategy";
 import type { Defaulted, Period, Script } from "../../src/core/strategy";
 import { setValue } from "../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../src/script/examples";
 import type { DataSource } from "./data/source";
-import { routeOf, useLab, type Problem, type Tested } from "./useLab";
-import { useAgentSettings, type ModelId } from "./agent/key";
+import { routeOf, useLab, type Tested } from "./useLab";
 import { labUrl } from "./labUrl";
 import { useResource, type Resource } from "./useResource";
 import { levelsOf, undrawn } from "./levels";
@@ -17,7 +15,6 @@ import { Logo } from "./Logo";
 import { Composer } from "./components/Composer";
 import { StrategyCard } from "./components/StrategyCard";
 import { ScriptCard } from "./components/ScriptCard";
-import { KeyDialog } from "./components/KeyDialog";
 import { PreviewStage } from "./components/PreviewStage";
 import { ProgressSteps } from "./components/ProgressSteps";
 import { ResultView } from "./components/ResultView";
@@ -41,7 +38,7 @@ const ERROR_COPY: Record<RunError["code"], (e: RunError) => string> = {
 const DEMO_NOTE = "The demo runs the real engine in this browser on CoinGecko candles bundled at build time, for a fixed set of tokens.";
 
 /** On the home page the large mark below says the name, so the header carries only the controls. */
-function Header({ kind, brand, hasKey, onKey }: { kind: "demo" | "live"; brand: boolean; hasKey: boolean; onKey: () => void }) {
+function Header({ kind, brand }: { kind: "demo" | "live"; brand: boolean }) {
   return (
     <header className="top">
       {brand && (
@@ -52,29 +49,20 @@ function Header({ kind, brand, hasKey, onKey }: { kind: "demo" | "live"; brand: 
       )}
       <span className="top-r">
         {kind === "demo" && <span className="badge demo" title={DEMO_NOTE}>Demo data</span>}
-        <button type="button" className={hasKey ? "keybtn set" : "keybtn"} onClick={onKey}>
-          <KeyRound size={14} aria-hidden="true" />{hasKey ? "Claude key set" : "Add Claude key"}
-        </button>
       </span>
     </header>
   );
 }
 
-function ProblemStage({ problem, onBack, onKey }: { problem: Problem; onBack: () => void; onKey: () => void }) {
-  const [title, body]: [string, string] =
-    problem.kind === "cannot" ? ["The data can't test this", problem.text]
-    : problem.kind === "model" ? ["Claude couldn't write this", problem.message]
-    : [problem.error.code === "script_error" ? "The script failed" : "Couldn't run this", ERROR_COPY[problem.error.code](problem.error)];
+function ProblemStage({ error, onBack }: { error: RunError; onBack: () => void }) {
+  const title = error.code === "script_error" ? "The script failed" : "Couldn't run this";
   return (
-    <section className={problem.kind === "cannot" ? "stage calm" : "stage error"} role={problem.kind === "cannot" ? "status" : "alert"}>
+    <section className="stage error" role="alert">
       <div className="stage-body">
         <div className="stage-message">
           <b>{title}</b>
-          <span>{body}</span>
-          <span className="stage-actions">
-            <button type="button" className="btn" onClick={onBack}>Back to the idea</button>
-            {problem.kind === "model" && <button type="button" className="btn" onClick={onKey}>Key settings</button>}
-          </span>
+          <span>{ERROR_COPY[error.code](error)}</span>
+          <button type="button" className="btn" onClick={onBack}>Back to the idea</button>
         </div>
       </div>
     </section>
@@ -99,14 +87,11 @@ interface Props {
 
 export function App({ source, restored }: Props) {
   const lab = useLab(source, restored);
-  const agent = useAgentSettings();
-  const [dialog, setDialog] = useState<"settings" | "needed" | null>(null);
   const [drawer, setDrawer] = useState(false);
   const { parsed, completion } = lab;
   const shown = lab.script;
   const token = shown ? shown.script.token : parsed.draft.token;
-  const key = agent.settings.key;
-  const route = useMemo(() => routeOf(lab.text, parsed, completion, key !== null), [lab.text, parsed, completion, key]);
+  const route = useMemo(() => routeOf(lab.text, parsed, completion), [lab.text, parsed, completion]);
 
   // A cold lookup costs CoinGecko credits on the live server, so the symbol is searched once typing pauses, not per keystroke.
   const searchFor = useDebounced(token, SEARCH_DEBOUNCE_MS);
@@ -134,31 +119,19 @@ export function App({ source, restored }: Props) {
 
   // A run looks the token up itself, so Enter while the lookup is still going runs once it settles.
   const canPlan = route.kind === "plan" && (pool !== null || candidates.status === "loading");
-  const canRun = shown !== null || canPlan || route.kind === "write" || route.kind === "key";
-  const status =
-    route.kind === "write" ? { text: "Claude writes this as a script", bad: false }
-    : route.kind === "key" ? { text: "Add a Claude key to run this", bad: false }
-    : null;
+  const canRun = shown !== null || canPlan;
+  const askAgent = shown === null && lab.text.trim() !== "" && route.kind === "wait";
 
   const phase: Phase = lab.run.status === "problem" ? "problem" : lab.run.status === "running" ? "running" : lab.current ? "result" : lab.text.trim() === "" ? "empty" : "typing";
 
-  const write = useCallback(() => {
-    if (key === null) { setDialog("needed"); return; }
-    void lab.write(lab.text, { key, model: agent.settings.model }, pool);
-  }, [key, agent.settings.model, lab, pool]);
-
   const runNow = useCallback(() => {
     if (shown) { void lab.runScript(shown, pool); return; }
-    if (route.kind === "write" || route.kind === "key") { write(); return; }
     if (route.kind === "plan") void lab.runSentence(lab.text, pool);
-  }, [shown, route, write, lab, pool]);
+  }, [shown, route, lab, pool]);
 
   const skipped = !shown && route.kind === "plan" ? route.unread : [];
   const cardHint: ReactNode = skipped.length > 0 ? (
-    <p className="skipped">
-      Skipped {skipped.map((w) => `"${w}"`).join(", ")}.
-      {key !== null && <> <button type="button" className="linkbtn" onClick={write}>Use every word with Claude</button></>}
-    </p>
+    <p className="skipped">Skipped {skipped.map((w) => `"${w}"`).join(", ")}.</p>
   ) : null;
 
   const onEditValue = useCallback((path: string, value: string) => {
@@ -181,13 +154,6 @@ export function App({ source, restored }: Props) {
     lab.setText(text);
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea.input")?.focus());
   }, [lab]);
-
-  const onSaveKey = useCallback((nextKey: string, model: ModelId) => {
-    agent.save(nextKey, model);
-    const resume = dialog === "needed";
-    setDialog(null);
-    if (resume) void lab.write(lab.text, { key: nextKey, model }, pool);
-  }, [agent, dialog, lab, pool]);
 
   const resultRef = useRef<HTMLDivElement>(null);
   const prevPhase = useRef<Phase>(phase);
@@ -212,15 +178,7 @@ export function App({ source, restored }: Props) {
 
   return (
     <div className="app" data-phase={phase}>
-      <Header kind={source.kind} brand={!empty} hasKey={key !== null} onKey={() => setDialog("settings")} />
-      <KeyDialog
-        open={dialog !== null}
-        reason={dialog ?? "settings"}
-        settings={agent.settings}
-        onSave={onSaveKey}
-        onRemove={() => { agent.remove(); setDialog(null); }}
-        onClose={() => setDialog(null)}
-      />
+      <Header kind={source.kind} brand={!empty} />
       <main className="page">
         {/* One wrapper in every phase, so the composer keeps its focus as the first keystroke leaves the home page. */}
         <div className={empty ? "hero-block" : undefined}>
@@ -229,13 +187,12 @@ export function App({ source, restored }: Props) {
             value={lab.text}
             parsed={parsed}
             canRun={canRun}
-            status={status}
+            askAgent={askAgent}
             plain={shown !== null}
             hero={empty}
             placeholder={source.examples[0] ?? "Buy WIF when it hits $0.20, sell at $0.26, stop at $0.17"}
             onChange={lab.setText}
             onRun={runNow}
-            onWrite={key === null ? null : write}
           />
           {empty && (
             <>
@@ -301,7 +258,7 @@ export function App({ source, restored }: Props) {
                 <ProgressSteps title={lab.run.title} steps={lab.run.steps} />
               )}
               {phase === "problem" && lab.run.status === "problem" && (
-                <ProblemStage problem={lab.run.problem} onBack={lab.dismiss} onKey={() => setDialog("settings")} />
+                <ProblemStage error={lab.run.error} onBack={lab.dismiss} />
               )}
               {phase === "result" && lab.current && (
                 <ResultView

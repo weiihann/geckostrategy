@@ -20,7 +20,6 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
  *
  * Each stream event is the default `message` event, with one JSON object as its data.
  * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
- * A model key never reaches the server: the browser asks the model, then posts the script it wrote.
  */
 
 export interface Health {
@@ -41,8 +40,8 @@ export interface ScriptSaved {
   readonly id: string;
 }
 
-/** `write` and `fix` happen in the browser while a model writes or repairs a script; the server sends the rest. */
-export type ProgressStep = "write" | "fix" | "token" | "candles" | "zoom" | "costs" | "simulate";
+/** Steps the server sends while a run works. */
+export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate";
 
 /** A step the UI shows while a run works, such as "Loaded 2,160 hourly candles". */
 export interface Progress {

@@ -179,7 +179,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
       <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="jtitle">
         <div className="dhead">
           <h2 id="jtitle">Trade on Jupiter</h2>
-          <button type="button" className="kd-x" onClick={onClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
+          <button type="button" className="dclose" onClick={onClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
         </div>
         {mock && <p className="jnote" role="status">Mock order. Nothing is sent to Jupiter or your wallet.</p>}
         <section className="jorder">

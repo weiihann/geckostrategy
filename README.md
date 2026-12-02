@@ -1,6 +1,6 @@
 # GeckoStrategy
 
-Type a trading idea for a Solana token in plain English, or ask your own AI agent to. GeckoStrategy runs it on the token's real price history from the CoinGecko API, charges the fee and price impact the pool would have charged, and shows every trade. Price rules and the common indicator ideas, such as "buy when the RSI hits 30 and sell when it hits 70", run instantly with no key. A grid under the result shows the same idea at nearby values, so a lucky number stands out. Anything else, Claude writes as a small JavaScript program, with your own Anthropic key or from your own Claude through the MCP connector, and the same engine tests it.
+Type a trading idea for a Solana token in plain English, or ask your own AI agent to. GeckoStrategy runs it on the token's real price history from the CoinGecko API, charges the fee and price impact the pool would have charged, and shows every trade. Price rules and the common indicator ideas, such as "buy when the RSI hits 30 and sell when it hits 70", run instantly with no key. A grid under the result shows the same idea at nearby values, so a lucky number stands out. Anything else, your AI agent writes as a small JavaScript program through the MCP connector, and the same engine tests it.
 
 Built for the CoinGecko × Superteam "Long Tail" hackathon, Track 3 (Trading).
 
@@ -22,13 +22,13 @@ The full app, with any Solana token and any period, needs a CoinGecko Pro API ke
 ## What it does
 
 1. **Type.** "Buy WIF when it hits $0.20, sell at $0.26, stop at $0.17", or "buy WIF when the RSI hits 30 and sell when it hits 70". The sentence is read as you type, with no model. Each clause is tinted by what it does, and a card below lists how every phrase was read. RSI levels, moving-average and EMA crosses, the price against an average, Bollinger bands, MACD crosses, volume spikes and candle streaks become a small program built from your numbers, and "View code" shows it. A value the sentence did not give, such as the RSI length or the size, is marked as a default and can be changed in place.
-2. **Or let Claude write it.** When the reader can't run part of an idea, such as "after a doji at the 24-hour low" or "when it closes above yesterday's high", Claude writes it as a program against a small toolkit of closed bars (minute, hourly or daily), indicators and orders. The card shows what the program does in plain sentences, the choices it made where the idea was vague, and the code. An idea the data can't test, such as one about whales, tweets or another token, gets an honest answer and a suggestion instead of a guess. Your key stays in your browser and goes only to api.anthropic.com.
+2. **Or ask your AI agent.** When the reader can't run part of an idea, such as "after a doji at the 24-hour low" or "when it closes above yesterday's high", connect your AI agent through MCP. The agent writes it as a program against a small toolkit of closed bars (minute, hourly or daily), indicators and orders, runs it here, and links to the full replay. The card shows what the program does in plain sentences, the choices it made where the idea was vague, and the code. An idea the data can't test, such as one about whales, tweets or another token, gets an honest answer and a suggestion instead of a guess.
 3. **Pick the pool.** Symbols are not unique on Solana. The card names the pool the run will use, with its liquidity, and its picker lists the others with their DEX. Tokens CoinGecko lists as coins rank above look-alikes.
 4. **Run.** The idea runs on the pool's history. Progress streams in as the data loads. The replay plays the period, and "What happened" lists every buy and sell with its price, fee, impact and the rule that fired it.
 5. **Compare.** The headline compares the result with buying the token and holding it over the same period, after the same costs.
 6. **Check the nearby values.** A 5 by 5 grid runs the same sentence with its two main settings moved, such as the RSI buy and sell levels, and outlines yours. When your result is far better than its neighbours, the grid says it may be luck. Click a cell to run it in full.
-7. **Change.** Click a number on the card, or edit the sentence, and run again. Changing a Claude program's size, period or pool reruns it without asking Claude again.
-8. **Trade it on Jupiter.** A price rule can rest as real orders. "Trade on Jupiter" turns its entry level into a Jupiter limit buy, with its take profit and stop attached as one order, and a repeating buy into a Jupiter recurring order. Phantom signs, and the Jupiter API key stays on the server. Indicator ideas and Claude programs decide on closed bars, so they can't rest as orders and get no button. Without a Jupiter key the drawer uses a mock and nothing is sent.
+7. **Change.** Click a number on the card, or edit the sentence, and run again. Changing an agent program's size, period or pool reruns it without asking the agent again.
+8. **Trade it on Jupiter.** A price rule can rest as real orders. "Trade on Jupiter" turns its entry level into a Jupiter limit buy, with its take profit and stop attached as one order, and a repeating buy into a Jupiter recurring order. Phantom signs, and the Jupiter API key stays on the server. Indicator ideas and agent programs decide on closed bars, so they can't rest as orders and get no button. Without a Jupiter key the drawer uses a mock and nothing is sent.
 
 The address bar keeps the run and its sentence, so a reload reopens the same result. An identical run returns the stored result and spends no credits.
 
@@ -45,7 +45,7 @@ The tools are `describe_toolkit` (the rules, the toolkit and an example), `searc
 
 ## How well Claude writes the programs
 
-16 test ideas went through the same system prompt and toolkit, written with claude-opus-5-5. The app's default is Claude Sonnet 5.5, which has not been tried with a real key yet. All 13 programs ran on the demo history the first time, with no fixes needed. They covered RSI, moving-average and MACD crosses, Bollinger bands, volume spikes, candle patterns, DCA on red days, staged take profits and an ATR stop. The 3 ideas the data can't support, about whales, tweets and SOL's price, were declined, and each answer suggested a test the data can support. When a program does fail, the error and its bar time go back to Claude, which fixes it, up to twice.
+Over MCP, 16 test ideas went through the same toolkit and rules, written with Claude Opus 5.5. All 13 programs ran on the demo history the first time, with no fixes needed. They covered RSI, moving-average and MACD crosses, Bollinger bands, volume spikes, candle patterns, DCA on red days, staged take profits and an ATR stop. The 3 ideas the data can't support, about whales, tweets and SOL's price, were declined, and each answer suggested a test the data can support. When a program does fail, `run_program` returns the bar time and the error so the agent can fix it and run it again.
 
 ## Screenshots
 
@@ -98,7 +98,7 @@ The request and response reference, with the quirks found on the way, is in [doc
 - **Programs.** A program's `onBar` runs at every hour's open and sees closed bars only, so it cannot peek at the future even by mistake. It runs in a QuickJS sandbox with no network, clock or randomness, 2 seconds per call and 10 seconds per run. Its orders fill through the same timing, fee, impact and end rules as a rule's. On the demo history, the 14 example rules give the same fills written as rules or as programs. They match on synthetic minute data too.
 - **Limits on use.** Each client may run 2 tests at once and spend 2,500 uncached CoinGecko credits an hour. A month's credits are capped across the server.
 
-What the built-in reader refuses, with the reason it gives, goes to Claude when a key is set: indicators, volume and candle patterns. No path can test holder or wallet conditions, news, another token, shorting or leverage, because the data has none of them.
+What the built-in reader refuses, with the reason it gives, can be written by an AI agent over MCP: custom indicators, volume rules and candle patterns. No path can test holder or wallet conditions, news, another token, shorting or leverage, because the data has none of them.
 
 ## Setup
 
@@ -149,7 +149,7 @@ The demo build's data is made by `bun run scripts/demo-data.ts`, which spent abo
 | `src/whatif/` | The nearby values a grid tries for each kind of plan |
 | `src/ingest/` | The cached CoinGecko client and typed endpoints |
 | `src/server/` | The HTTP API, the run and its store, and the per-client limits |
-| `web/` | The React app, the Claude client and its prompt (`web/src/agent/`), the demo data and the live data source |
+| `web/` | The React app, the demo data and the live data source |
 | `scripts/` | The demo data builder and the first day's data tests |
 
 ## Built during the hackathon
@@ -161,5 +161,4 @@ Everything here was written from 1 Dec 2026. The first build, an agent-driven ba
 - Price impact is an estimate. The 0.85 depth factor is a margin for a 12% disagreement between two estimators, measured on three busy pools.
 - One token per idea, long only. A token CoinGecko has no Solana pool for cannot run.
 - Grid cells time fills to the hour and price impact on the pool's liquidity, so a cell can differ a little from its full run. The grid says so.
-- The Claude path has run against a stubbed Anthropic API and through the same prompt with a model from this repo's tooling, but not yet with a real key from a browser.
 - A program on minute bars covers at most 14 days.

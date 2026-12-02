@@ -25,13 +25,13 @@ The stress test on fresh PumpSwap launches lives in tag `full-v1`, to be added b
 | Repeat | once, or every time the entry fires again. Default once |
 | Period | last N days, a date range, or since launch. Default the last 90 days |
 
-The parser refuses indicators such as RSI or moving averages, volume and holder conditions, conditions on another token, more than one token, shorting and leverage. It names the clause it refused and why.
+The built-in reader handles price rules and common indicator templates (RSI, moving-average and EMA crosses, price against an average, Bollinger bands, MACD crosses, volume spikes and candle streaks). It refuses indicators no template computes, candle patterns, holder or whale conditions, conditions on another token, more than one token, shorting and leverage. It names the clause it refused and why, and offers a button to connect an AI agent over MCP.
 
-## Plain English without a model key
+## Plain English and AI agents over MCP
 
-The parser is deterministic TypeScript and runs in the browser. It reads the language above as the trader types, with no model call, no key and no cost. It never guesses.
+The parser is deterministic TypeScript and runs in the browser. It reads price rules and common indicator ideas as the trader types, with no model call, no key and no cost. It never guesses.
 
-On 2 Dec a language model read 16 of 16 test phrasings into this schema correctly. The builder wrote and judged those phrasings, so the rate on strangers' phrasing will be lower. A fallback that sends unreadable text to the trader's own model key comes once it has been tested with a real key.
+Anything the parser can't express runs through the MCP connector at `/mcp`. The trader's own AI agent reads the toolkit, writes a small JavaScript program, runs it on CoinGecko history, and links to the replay in the web app. The browser never asks for an API key.
 
 ## How the numbers are made
 
