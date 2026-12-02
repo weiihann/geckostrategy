@@ -26,10 +26,23 @@ export type RunState =
   | { readonly status: "running"; readonly title: string; readonly steps: readonly Progress[]; readonly script: ShownScript | null }
   | { readonly status: "problem"; readonly error: RunError; readonly script: ShownScript | null };
 
+export type Phase = "home" | "running" | "result" | "problem";
+
+/** Derives page phase from lab state. Typing with no result stays home; typing over a result keeps the result. */
+export function phaseOf(state: {
+  readonly text: string;
+  readonly run: Pick<RunState, "status">;
+  readonly current: Pick<Tested, "text"> | null;
+}): Phase {
+  if (state.run.status === "problem") return "problem";
+  if (state.run.status === "running") return "running";
+  if (state.current !== null) return "result";
+  return "home";
+}
+
 export type Route =
   | { readonly kind: "plan"; readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly unread: readonly string[] }
   | { readonly kind: "wait" };
-
 export function routeOf(text: string, parsed: ParseResult, completion: PlanCompletion): Route {
   if (text.trim() === "") return { kind: "wait" };
   if (parsed.refusals.length > 0 || !completion.ok || parsed.questions.length > 0) return { kind: "wait" };
@@ -63,11 +76,13 @@ export interface Lab {
   setPickerOpen(open: boolean): void;
   runSentence(text: string, pool: string | null): Promise<void>;
   runScript(shown: ShownScript, pool: string | null): Promise<void>;
+  open(tested: Tested): void;
+  reset(): void;
   dismiss(): void;
 }
 
 /** `restored` is a run reopened from the lab URL: its sentence goes back in the composer and it becomes the current run. */
-export function useLab(source: DataSource, restored: Tested | null): Lab {
+export function useLab(source: DataSource, restored: Tested | null, onComplete?: (tested: Tested) => void): Lab {
   const now = useMemo(() => new Date(), []);
   const [text, setTextState] = useState(restored?.text ?? "");
   const parsed = useMemo(() => parseStrategy(text, { now }), [text, now]);
@@ -78,7 +93,8 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pool, setPool] = useState<string | null>(restored?.result.token.pool.address ?? null);
   const runToken = useRef(0);
-
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
   const script = useMemo((): ShownScript | null => {
     const shown = run.status !== "idle" && run.script !== null
       ? run.script
@@ -118,8 +134,11 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
   const settle = useCallback((token: number, nextText: string, outcome: RunOutcome, shown: ShownScript | null) => {
     if (token !== runToken.current) return;
     if (outcome.ok) {
-      setCurrent({ text: nextText, result: outcome.result });
+      const tested: Tested = { text: nextText, result: outcome.result };
+      setCurrent(tested);
+      setPool(outcome.result.token.pool.address);
       setRun({ status: "idle" });
+      onCompleteRef.current?.(tested);
     } else {
       setRun({ status: "problem", error: outcome.error, script: shown });
     }
@@ -146,6 +165,24 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     [begin, runPlan, progressFor, settle],
   );
 
+  const open = useCallback((tested: Tested) => {
+    runToken.current += 1;
+    setTextState(tested.text);
+    setCurrent(tested);
+    setPool(tested.result.token.pool.address);
+    setRun({ status: "idle" });
+    setPickerOpen(false);
+  }, []);
+
+  const reset = useCallback(() => {
+    runToken.current += 1;
+    setTextState("");
+    setCurrent(null);
+    setPool(null);
+    setRun({ status: "idle" });
+    setPickerOpen(false);
+  }, []);
+
   const dismiss = useCallback(() => setRun({ status: "idle" }), []);
 
   return {
@@ -163,6 +200,8 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     setPickerOpen,
     runSentence,
     runScript,
+    open,
+    reset,
     dismiss,
   };
 }

@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { DataSource } from "./data/source";
 import { createLiveSource, openEventSource } from "./data/live";
 import { App } from "./App";
-import { readLabUrl } from "./labUrl";
+import { restoreLabUrl } from "./labUrl";
 import type { Tested } from "./useLab";
 import "./styles.css";
 
@@ -37,13 +37,14 @@ async function pickSource(): Promise<DataSource> {
   return createLiveSource({ fetch: (url, init) => fetch(url, init), openStream: openEventSource });
 }
 
-async function restore(source: DataSource): Promise<Tested | null> {
-  const link = readLabUrl(location.search);
-  if (!link) return null;
-  const result = await source.getRun(link.runId).catch(() => null);
-  if (result) return { text: link.sentence, result };
-  history.replaceState(null, "", "/");
-  return null;
+async function restore(source: DataSource): Promise<{ readonly restored: Tested | null; readonly missingRunId: string | null }> {
+  const outcome = await restoreLabUrl(source, location.search);
+  if (outcome.kind === "found") return { restored: { text: outcome.sentence, result: outcome.result }, missingRunId: null };
+  if (outcome.kind === "missing") {
+    history.replaceState(null, "", "/");
+    return { restored: null, missingRunId: outcome.runId };
+  }
+  return { restored: null, missingRunId: null };
 }
 
 const container = document.getElementById("root");
@@ -53,7 +54,7 @@ if (container) {
   // module; unmounting first keeps one root on the container instead of stacking a second.
   import.meta.hot?.dispose(() => root.unmount());
   void pickSource().then(async (source) => {
-    const restored = await restore(source);
-    root.render(<StrictMode><ErrorBoundary><App source={source} restored={restored} /></ErrorBoundary></StrictMode>);
+    const { restored, missingRunId } = await restore(source);
+    root.render(<StrictMode><ErrorBoundary><App source={source} restored={restored} missingRunId={missingRunId} /></ErrorBoundary></StrictMode>);
   });
 }

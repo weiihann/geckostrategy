@@ -73,9 +73,9 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
     el.style.height = `${el.scrollHeight}px`;
   }, [value, hero]);
 
-  const ghost = caretAtEnd.current && !hero && value.trim() !== "" ? (suggest(value)[0] ?? "") : "";
+  const ghost = caretAtEnd.current && value.trim() !== "" && parsed.refusals.length === 0 ? (suggest(value)[0] ?? "") : "";
   const segs = plain ? [] : segments(value, parsed);
-
+  const refusalReason = !plain && parsed.refusals.length > 0 ? parsed.refusals.map((r) => r.reason).join(" ") : null;
   const nodes: ReactNode[] = [];
   let pos = 0;
   for (const s of segs) {
@@ -135,8 +135,8 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
         </div>
       </div>
       {askAgent && (
-        <div className="cagent">
-          <span>An AI agent can write this as a program.</span>
+        <div className={refusalReason ? "cagent bad" : "cagent"} role={refusalReason ? "alert" : undefined}>
+          <span>{refusalReason ?? "An AI agent can write this as a program."}</span>
           <ConnectAgent label="Ask your AI agent" inline />
         </div>
       )}

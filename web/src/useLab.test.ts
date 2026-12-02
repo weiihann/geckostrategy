@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseStrategy } from "../../src/parse";
 import { completePlan } from "../../src/script/templates";
-import { routeOf } from "./useLab";
+import { phaseOf, routeOf } from "./useLab";
 
 const now = new Date("2026-12-02T00:00:00Z");
 
@@ -42,5 +42,29 @@ describe("routeOf", () => {
 
   test("an indicator no template computes waits instead of running", () => {
     expect(route("Buy WIF when it touches VWAP, sell at 2x").kind).toBe("wait");
+  });
+});
+
+describe("phaseOf", () => {
+  test("empty box and typing with no current result both stay home", () => {
+    expect(phaseOf({ text: "", run: { status: "idle" }, current: null })).toBe("home");
+    expect(phaseOf({ text: "Buy WIF when it hits $0.20", run: { status: "idle" }, current: null })).toBe("home");
+  });
+
+  test("running takes precedence over home or a previous result", () => {
+    expect(phaseOf({ text: "Buy WIF when it hits $0.20", run: { status: "running" }, current: null })).toBe("running");
+    expect(phaseOf({ text: "Buy BONK when it hits $0.00002", run: { status: "running" }, current: { text: "Buy WIF when it hits $0.20" } })).toBe("running");
+  });
+
+  test("editing text while a result is shown keeps the result phase until run", () => {
+    const current = { text: "Buy WIF when it hits $0.20, sell at $0.26" };
+    expect(phaseOf({ text: current.text, run: { status: "idle" }, current })).toBe("result");
+    expect(phaseOf({ text: "Buy BONK when it hits $0.00002", run: { status: "idle" }, current })).toBe("result");
+    expect(phaseOf({ text: "", run: { status: "idle" }, current })).toBe("result");
+  });
+
+  test("a failed run shows problem whether or not a prior result exists", () => {
+    expect(phaseOf({ text: "Buy WIF when it hits $0.20", run: { status: "problem" }, current: null })).toBe("problem");
+    expect(phaseOf({ text: "Buy BONK when it hits $0.00002", run: { status: "problem" }, current: { text: "Buy WIF when it hits $0.20" } })).toBe("problem");
   });
 });
