@@ -36,6 +36,11 @@ export interface ParseResult {
    * only "from its high". The card marks these as defaults too. Always present on a fresh parse.
    */
   readonly assumed?: readonly string[];
+  /**
+   * Where a value the trader never typed goes when the card sets it, such as the portion before "at 2x". A span
+   * always covers typed words, so these points live here. Always present on a fresh parse.
+   */
+  readonly inserts?: readonly { readonly at: number; readonly path: string }[];
 }
 
 /** One line of the strategy card. A value part is editable, and `path` points into the draft. */

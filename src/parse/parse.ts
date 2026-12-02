@@ -1373,11 +1373,12 @@ function finish(s: State): ParseResult {
   }
   return {
     draft: { token, entry: s.entry, exits: s.exits, size: s.size, repeat: s.repeat, period: s.period },
-    spans: [...s.spans].sort((a, b) => a.start - b.start),
+    spans: s.spans.filter((sp) => sp.start < sp.end).sort((a, b) => a.start - b.start),
     refusals: s.refusals,
     unread,
     questions,
     assumed: s.assumed,
+    inserts: s.spans.flatMap((sp) => (sp.start === sp.end && sp.path !== null ? [{ at: sp.start, path: sp.path }] : [])),
   };
 }
 

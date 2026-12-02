@@ -69,7 +69,8 @@ function exitParts(e: Exit, n: number): CardPart[] {
   const p = `/exits/${n}`;
   const portion = value(portionText(e.type === "price" || e.type === "market_cap" || e.type === "gain_pct" ? e.portion : 1), `${p}/portion`, false);
   switch (e.type) {
-    case "price": return levelParts("Sell ", portion, "price", e.op, e.usd, false, p);
+    // A sell on the way down is a stop, as the engine treats it: "stop at $0.10".
+    case "price": return levelParts(e.op === "<=" ? "Stop: sell " : "Sell ", portion, "price", e.op, e.usd, false, p);
     case "market_cap": return levelParts("Sell ", portion, "market cap", e.op, e.usd, true, p);
     case "gain_pct": return [text("Sell "), portion, text(" at "), value(gainText(e.pct), `${p}/pct`, false)];
     case "loss_pct": return [text("Stop: sell everything at a "), value(`${e.pct}%`, `${p}/pct`, false), text(" loss")];

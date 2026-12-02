@@ -259,7 +259,7 @@ describe("the strategy card", () => {
     ]);
     const values = lines.flatMap((l) => l.parts.filter((p) => p.kind === "value"));
     for (const v of values) {
-      const typed = parsed.spans.some((sp) => sp.path === v.path);
+      const typed = parsed.spans.some((sp) => sp.path === v.path) || (parsed.inserts ?? []).some((x) => x.path === v.path);
       expect(typed || v.defaulted).toBe(true);
     }
   });
@@ -307,6 +307,11 @@ describe("the strategy card", () => {
       ["Buy WIF when it drops 20% from its 24h high", "Buy $1,000 when the price drops 20% from its 24-hour high"],
       ["Buy WIF when it rises 5% within 48 hours", "Buy $1,000 when the price rises 5% in 2 days"],
       [`${WIF}, sell at 10`, "Sell everything when the price touches $10.00"],
+      [`${WIF}, stop at $0.10`, "Stop: sell everything when the price drops to $0.10"],
+      [`${WIF}, sell below $0.10`, "Stop: sell everything when the price drops to $0.10"],
+      [`${WIF}, sell half when it falls below $0.10`, "Stop: sell half when the price drops to $0.10"],
+      [`${WIF}, stop loss 12%`, "Stop: sell everything at a 12% loss"],
+      [`${WIF}, sell above $0.18`, "Sell everything when the price rises above $0.18"],
     ] as const) {
       expect(card(text)).toContain(want);
     }
@@ -482,14 +487,17 @@ describe("no silent drops", () => {
   // Words the parser may read without producing a value: the filler, the connectors, and the verbs that open a clause.
   const READ_WITHOUT_A_VALUE = new Set([...FILLER, ...CONNECTORS, ...BUY_VERBS, ...SELL_VERBS, ...STOP_VERBS, ...TRAIL_VERBS, "hold"]);
   const covers = (ranges: readonly { readonly start: number; readonly end: number }[], t: Tok) => ranges.some((r) => r.start <= t.start && t.end <= r.end);
+  // The words no span, refusal, unread range or filler covers, and every empty span: a span always covers typed words.
   const uncovered = (text: string): string[] => {
     const r = parse(text);
+    const empty = r.spans.filter((sp) => sp.start >= sp.end).map((sp) => `empty span ${sp.path ?? ""} at ${sp.start}`);
     return tokenize(text)
       .filter((t) => !isPunct(t.lower) && t.lower !== "$" && !covers(r.unread, t) && !covers(r.spans, t) && !covers(r.refusals, t) && !READ_WITHOUT_A_VALUE.has(t.lower))
-      .map((t) => t.text);
+      .map((t) => t.text)
+      .concat(empty);
   };
 
-  test("every word of every table sentence is read into a value, refused, unread or filler", () => {
+  test("every word of every table sentence is read into a value, refused, unread or filler, and no span is empty", () => {
     const drops = TABLE.filter((row) => row.text !== "").map((row) => [row.text, uncovered(row.text)] as const).filter(([, words]) => words.length > 0);
     expect(drops).toEqual([]);
   });

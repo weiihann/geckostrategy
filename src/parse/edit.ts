@@ -154,11 +154,16 @@ function durationOr(v: string): string {
   return h === null ? v : durationText(h);
 }
 
-/** Rewrites the sentence so the value at `path` becomes `value`. Spans of the same value all change together. */
+/**
+ * Rewrites the sentence so the value at `path` becomes `value`. Spans of the same value all change together. A value
+ * the trader never typed goes in at its insertion point, or as a new clause when it has none.
+ */
 export function setValue(text: string, parsed: ParseResult, path: string, value: string): string {
   const v = value.trim();
   if (v === "") return text;
-  const spans = parsed.spans.filter((sp) => sp.path === path).sort((a, b) => b.start - a.start);
+  const typed = parsed.spans.filter((sp) => sp.path === path);
+  const spans = (typed.length > 0 ? typed : (parsed.inserts ?? []).filter((x) => x.path === path).map((x) => ({ start: x.at, end: x.at })))
+    .sort((a, b) => b.start - a.start);
   if (spans.length === 0) return appended(text, path, v, parsed.draft);
   let out = text;
   for (const sp of spans) {
