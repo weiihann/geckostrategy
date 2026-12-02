@@ -18,6 +18,7 @@ import {
   launchCandles,
   launchDepth,
   listLaunches,
+  liquidityRemovedAt,
   recordedPools,
   recordPools,
   sampleLaunches,
@@ -47,7 +48,7 @@ const LaunchDepthSchema: z.ZodType<LaunchDepth> = z.union([
 ]);
 
 /** Bumped when how a launch is fitted changes, so launches kept by an older build fit again. */
-const LAUNCH_VERSION = 2;
+const LAUNCH_VERSION = 3;
 
 /** What one launch needs, fetched once its window closed. */
 const LaunchSchema = z.object({
@@ -57,6 +58,11 @@ const LaunchSchema = z.object({
   endLiquidityUsd: num.nullable(),
   /** Unix ms the reserve was read. */
   endLiquidityAt: num,
+  /**
+   * Unix ms of the pool's first liquidity removal, for a pool whose reserve was under $2 when read. Null when no
+   * removal is listed or the pool kept its liquidity.
+   */
+  removedAt: num.nullable(),
   totalSupply: num.nullable(),
 });
 type Launch = z.infer<typeof LaunchSchema>;
@@ -101,12 +107,16 @@ function launchLoader(deps: ServerDeps, api: Meter, pools: readonly RecordedPool
     const candles = must(await launchCandles(api, { pool: p.pool, createdAt: p.createdAt, to: toMs / 1000 }), "the launch's candles");
     const depth = must(await launchDepth(api, { pool: p.pool, createdAt: p.createdAt, untilMs: toMs }), "the launch's trades");
     const token = tokens.get(p.token);
+    const endLiquidityUsd = reserves.get(p.pool) ?? null;
+    // Only a drained pool's removal changes a price: one that kept its liquidity fills on it whenever it was pulled.
+    const drained = endLiquidityUsd !== null && endLiquidityUsd / 2 < 1;
     const launch: Launch = {
       symbol: token === undefined ? p.token.slice(0, 4).toUpperCase() : bare(token.symbol),
       candles,
       depth,
-      endLiquidityUsd: reserves.get(p.pool) ?? null,
+      endLiquidityUsd,
       endLiquidityAt: at,
+      removedAt: drained ? must(await liquidityRemovedAt(api, { pool: p.pool }), "the launch's liquidity events") : null,
       totalSupply: token?.totalSupply ?? null,
     };
     deps.store.put("launch", key(p.pool), launch);
@@ -154,12 +164,22 @@ interface DelayedStart {
   readonly known: ReadonlyMap<number, Zoom>;
 }
 
-/** Null when the pool never traded again from an hour after launch. */
+/**
+ * Null only when the launch has no candles. When nothing traded from an hour after launch, the buyer meets the pool as
+ * its last trade left it: one flat minute at the last traded close, with no volume. Whether that buy fills is the
+ * engine's call, from when the liquidity left.
+ */
 async function delayedStart(api: Meter, p: RecordedPool, launch: Launch): Promise<DelayedStart | null> {
   const minute = Math.floor((p.createdAt + HOUR_MS) / 60_000) * 60;
   const hour = Math.floor(minute / HOUR) * HOUR;
   const later = launch.candles.filter((c) => c[0] > hour);
-  const fromLater = (): DelayedStart | null => (later[0] === undefined ? null : { from: later[0][0], hourly: later, known: new Map() });
+  const fromLater = (): DelayedStart | null => {
+    if (later[0] !== undefined) return { from: later[0][0], hourly: later, known: new Map() };
+    const close = launch.candles.findLast((c) => c[5] > 0)?.[4];
+    if (close === undefined) return null;
+    const flat: Candle = [hour, close, close, close, close, 0];
+    return { from: hour, hourly: [flat], known: new Map([[hour, { minute: [[minute, close, close, close, close, 0]], second: [] }]]) };
+  };
   if (!launch.candles.some((c) => c[0] === hour && c[5] > 0)) return fromLater();
   const minutes = (await zoomCandles(api, p.pool, { hour, timing: "minute" })).filter((c) => c[0] >= minute && c[0] < hour + HOUR);
   const first = minutes[0];
@@ -184,10 +204,12 @@ async function testLaunch(
   const span = resolvePeriod(strategy.period, p.createdAt, toMs);
   if (span === null || !hourly.some((c) => c[0] >= span.from && c[0] < span.to)) return skipped("No candles in the period.");
   if (launch.depth.depthUsd === null) return skipped(launch.depth.refused);
-  // A rug that pulls liquidity leaves the last close at the old price. From the moment trading stopped, an order meets
-  // the reserve left: the last launch trade when those trades reach the end of trading, else the last traded candle's end.
-  const stopped = tradingStopped(hourly, [{ to: launch.depth.to, lastTradeAt: launch.depth.lastTradeAt }]);
-  const end = launch.endLiquidityUsd === null || stopped === null ? {} : { end: { liquidityUsd: launch.endLiquidityUsd, fromMs: stopped } };
+  // A rug that pulls liquidity leaves the last close at the old price. From the moment the liquidity left, an order
+  // meets the reserve left. A pool can go quiet and be pulled hours later, so trading stopping is not that moment; it
+  // stands in only when CoinGecko lists no removal: the last launch trade when those trades reach the end of trading,
+  // else the last traded candle's end.
+  const drainedFrom = launch.removedAt ?? tradingStopped(hourly, [{ to: launch.depth.to, lastTradeAt: launch.depth.lastTradeAt }]);
+  const end = launch.endLiquidityUsd === null || drainedFrom === null ? {} : { end: { liquidityUsd: launch.endLiquidityUsd, fromMs: drainedFrom } };
   const supply = launch.totalSupply === null ? null : { tokens: launch.totalSupply, kind: "total" as const };
   const sim = await simulate(api, p.pool, strategy, { from: start?.from ?? span.from, to: span.to, hourly: start?.hourly ?? hourly, supply }, start?.known);
   const quote = makeQuote({ feeBps: null, fitted: { depthUsd: launch.depth.depthUsd, trades: launch.depth.trades }, ...end });
@@ -368,14 +390,7 @@ export async function stressTest(
           try {
             const start = await delayedStart(api, p, launch);
             if (start === null) {
-              // Nothing traded from an hour on. With under $1 left by the engine's measure the pool had stopped; with
-              // more, it only offered nothing to buy.
-              const drained = launch.endLiquidityUsd !== null && launch.endLiquidityUsd / 2 < 1;
-              lateRows.push(
-                drained
-                  ? { ...row, kind: "stopped", text: "The pool had stopped trading before an hour after launch, and CoinGecko reads under $1 left in it." }
-                  : { ...row, kind: "skipped", text: "The pool did not trade from an hour after launch, so there was nothing to buy." },
-              );
+              lateRows.push({ ...row, kind: "skipped", text: "No candles in the period." });
             } else {
               const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, start);
               lateRows.push({ ...row, ...test.verdict });

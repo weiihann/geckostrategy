@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { fitPoolDepth } from "../engine";
 import type { CoinGeckoGet } from "./client";
-import { allPoolsInWindow, allTrades, poolAddress, poolOhlcvBetween, tokenAddress, type ApiResult, type Candle, type PoolAddress, type PoolRow, type TokenAddress, type Trade } from "./coingecko";
+import { allLiquidityEvents, allPoolsInWindow, allTrades, poolAddress, poolOhlcvBetween, tokenAddress, type ApiResult, type Candle, type PoolAddress, type PoolRow, type TokenAddress, type Trade } from "./coingecko";
 
 const HOUR_MS = 3_600_000;
 
@@ -186,6 +186,17 @@ export async function launchCandles(client: CoinGeckoGet, args: { pool: PoolAddr
   if (r.kind === "error") return r;
   if (!r.data.complete) return { kind: "error", status: 0, body: `Hourly candles stopped early at ${r.data.candles.length} candles` };
   return { kind: "ok", data: r.data.candles };
+}
+
+/**
+ * When liquidity first left the pool, unix ms, from CoinGecko's liquidity events; null when none is listed. Taking
+ * liquidity out is not a trade, so a pool can go quiet and be pulled hours later: this, not the last trade, is when a
+ * buyer stops being able to fill. Two pages of 50 events cover a launch's life.
+ */
+export async function liquidityRemovedAt(client: CoinGeckoGet, args: { pool: PoolAddress }): Promise<ApiResult<number | null>> {
+  const r = await allLiquidityEvents(client, { pool: args.pool, maxPages: 2 });
+  if (r.kind === "error") return r;
+  return { kind: "ok", data: r.data.items.find((e) => e.kind === "remove")?.ts ?? null };
 }
 
 /** No candle in the last `DEAD_HOURS` before `asOf` (unix seconds). CoinGecko leaves out hours with no trade. */

@@ -71,14 +71,17 @@ function sourceRun(id: string, strategy: Strategy): RunResult {
   };
 }
 
-/** A launch's own data, for fixtures that change it: its hours, its minutes, and its trades after creation. */
+/** A launch's own data, for fixtures that change it: its hours, its minutes, its trades, and when its liquidity left. */
 interface LaunchScene {
   readonly hourly: readonly Candle[];
   readonly minutes: readonly Candle[];
   readonly trades: (fromMs: number) => unknown[];
+  /** Unix ms of the liquidity removal CoinGecko lists, or null for none. */
+  readonly removedAt: number | null;
 }
 
-const DRAINED: LaunchScene = { hourly: HOURLY, minutes: MINUTES, trades: (from) => tradesFrom(from, TOKEN, QUOTE) };
+/** Trades until 12:30 into its life, then pulled half a minute later. */
+const DRAINED: LaunchScene = { hourly: HOURLY, minutes: MINUTES, trades: (from) => tradesFrom(from, TOKEN, QUOTE), removedAt: CREATED + 13 * 60_000 };
 
 /** CoinGecko for one launch, drained by default. The megafilter lists it in whichever hour of age it is asked about. */
 function launchDeps(dbPath: string, launch: LaunchScene = DRAINED) {
@@ -103,6 +106,10 @@ function launchDeps(dbPath: string, launch: LaunchScene = DRAINED) {
     if (path === `/pools/${POOL}/trades/range`) {
       return { data: launch.trades(Date.parse(`${url.searchParams.get("from")}:00Z`)), meta: { next_cursor: null } };
     }
+    if (path === `/pools/${POOL}/liquidity_events`) {
+      const removed = launch.removedAt === null ? [] : [{ id: "r1", attributes: { block_timestamp: new Date(launch.removedAt).toISOString(), kind: "remove", base_token_amount: "1", quote_token_amount: "1", tx_hash: "h" } }];
+      return { data: removed, meta: { next_cursor: null } };
+    }
     return null;
   }, NOW, dbPath);
 }
@@ -115,6 +122,7 @@ const KEPT_TRADING: LaunchScene = {
     ...Array.from({ length: 60 }, (_, m): Candle => (m === 10 ? [LAUNCH_HOUR + HOUR_S + m * 60, 1.4, 1.45, 1.35, 1.4, 5] : [LAUNCH_HOUR + HOUR_S + m * 60, 1.4, 1.4, 1.4, 1.4, 5])),
   ],
   trades: (from) => tradesFrom(from, TOKEN, QUOTE, 5 * 60_000),
+  removedAt: CREATED + 2 * 3_600_000,
 };
 async function stressOn(deps: ServerDeps, strategy: Strategy, progress: string[] = []) {
   deps.store.put("run", "source", sourceRun("source", strategy));
@@ -186,11 +194,18 @@ describe("the stress test's honesty", () => {
       hourly: [[LAUNCH_HOUR, 1, 1.01, 0.99, 1, 50]],
       minutes: [[LAUNCH_HOUR, 1, 1.01, 0.99, 1, 5]],
       trades: (from) => tradesFrom(from - 29_000, TOKEN, QUOTE, 500),
+      removedAt: CREATED + 15_000,
     };
     const result = await stressOn(launchDeps(recorder(), rugged), atLaunch);
     expect(result.rows[0]?.kind).toBe("stopped");
     expect(result.summary).toMatchObject({ tested: 0, skipped: 0, stopped: 1 });
     expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 0, stopped: 1 });
+  });
+
+  test("a pool that went quiet but kept its liquidity fills the hour-after buy, then loses it all when the liquidity is pulled", async () => {
+    // The last trade is 12:30 into its life; the liquidity leaves at minute 90, after the buy at minute 60.
+    const result = await stressOn(launchDeps(recorder(), { ...DRAINED, removedAt: CREATED + 90 * 60_000 }), atLaunch);
+    expect(result.lateEntry?.summary).toMatchObject({ tested: 1, stopped: 0, medianPct: -100 });
   });
 
   test("the comparison buys at the first minute close an hour or more after launch, not at the next hour's close", async () => {
