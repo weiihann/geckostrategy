@@ -1,16 +1,20 @@
 import { Database } from "bun:sqlite";
+import type { Script } from "../core/strategy";
 
-/** `run`: a finished run, so a reload of `/?run=<id>&say=<sentence>` reopens it. `script`: a script a run can name. */
-export type SavedKind = "run" | "script";
-
-/** Finished runs and posted scripts, each under an id that hashes what it holds. */
+/**
+ * Finished runs, each under an id that hashes the work, so a reload of `/?run=<id>&say=<sentence>` reopens it. A run's
+ * plan holds the script it ran, so a script reaches disk only inside a run that ran.
+ */
 export interface SavedStore {
-  /** The JSON text as stored, or null. Callers parse it with zod. */
-  get(kind: SavedKind, id: string): string | null;
-  /** Idempotent: the same id always holds the same value, so a second write replaces it with an equal one. */
-  put(kind: SavedKind, id: string, value: unknown): void;
+  /** The run's JSON text as stored, or null. Callers parse it with zod. */
+  get(id: string): string | null;
+  /** Idempotent: the same id always holds the same run, so a second write replaces it with an equal one. */
+  put(id: string, run: unknown): void;
   close(): void;
 }
+
+/** Rows of the `saved` table this server reads. Older servers also wrote posted scripts under the kind `script`. */
+const RUN = "run";
 
 export function openSavedStore(path: string): SavedStore {
   const db = new Database(path, { create: true });
@@ -25,13 +29,54 @@ export function openSavedStore(path: string): SavedStore {
       PRIMARY KEY (kind, key)
     )
   `);
-  const select = db.prepare<{ body: string }, [SavedKind, string]>("SELECT body FROM saved WHERE kind = ? AND key = ?");
+  const select = db.prepare<{ body: string }, [string, string]>("SELECT body FROM saved WHERE kind = ? AND key = ?");
   const upsert = db.prepare("INSERT OR REPLACE INTO saved (kind, key, saved_at, body) VALUES (?, ?, ?, ?)");
   return {
-    get: (kind, id) => select.get(kind, id)?.body ?? null,
-    put: (kind, id, value) => {
-      upsert.run(kind, id, Date.now(), JSON.stringify(value));
+    get: (id) => select.get(RUN, id)?.body ?? null,
+    put: (id, run) => {
+      upsert.run(RUN, id, Date.now(), JSON.stringify(run));
     },
     close: () => db.close(),
+  };
+}
+
+export interface HeldOptions {
+  /** Scripts held at once; past it the oldest goes first. */
+  readonly cap: number;
+  /** How long a posted script stays runnable. */
+  readonly ttlMs: number;
+}
+
+/** A script is posted right before its run, so half an hour is ample; a thousand of at most 32 KB each bound the memory. */
+export const HELD_SCRIPTS: HeldOptions = { cap: 1_000, ttlMs: 30 * 60_000 };
+
+/** Posted scripts, kept in this process's memory only: a restart forgets them, and the browser posts again. */
+export interface HeldScripts {
+  /** Holds the script under its id for `ttlMs` from now. Holding it again restarts its time. */
+  hold(id: string, script: Script): void;
+  /** The script, or null when it was never posted, expired, or was dropped for newer ones. */
+  get(id: string): Script | null;
+}
+
+export function heldScripts(options: HeldOptions, now: () => number): HeldScripts {
+  // Insertion order is expiry order, because holding a script again moves it to the end.
+  const held = new Map<string, { readonly script: Script; readonly until: number }>();
+  return {
+    hold(id, script) {
+      const at = now();
+      held.delete(id);
+      held.set(id, { script, until: at + options.ttlMs });
+      for (const [key, entry] of held) {
+        if (entry.until > at && held.size <= options.cap) break;
+        held.delete(key);
+      }
+    },
+    get(id) {
+      const entry = held.get(id);
+      if (entry === undefined) return null;
+      if (entry.until > now()) return entry.script;
+      held.delete(id);
+      return null;
+    },
   };
 }

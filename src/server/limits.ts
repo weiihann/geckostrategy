@@ -1,6 +1,7 @@
 /**
- * What one client may ask of the server: a few runs at once and a share of CoinGecko credits an hour. Keyed by client
- * IP and kept in memory: a restart forgets them, and the month's cap in the client's SQLite is what survives it.
+ * What one client may ask of the server: a few runs at once, a share of CoinGecko credits an hour, and a few script
+ * posts a minute. Keyed by client IP and kept in memory: a restart forgets them, and the month's cap in the client's
+ * SQLite is what survives it.
  */
 import { meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 
@@ -9,9 +10,11 @@ export interface LimitOptions {
   readonly concurrent: number;
   /** CoinGecko credits one client's requests may spend in a clock hour. Cached pages cost nothing. */
   readonly creditsPerHour: number;
+  /** Scripts one client may post in a clock minute. The browser posts one before each script run. */
+  readonly scriptPostsPerMinute: number;
 }
 
-export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500 };
+export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30 };
 
 export type Slot = { readonly ok: true; release(): void } | { readonly ok: false; readonly message: string };
 
@@ -24,16 +27,20 @@ export interface ClientLimits {
   spent(ip: string): string | null;
   /** The hour's check, then a slot: what a run needs before it starts. */
   admit(ip: string): Slot;
+  /** Counts one script post toward the client's minute: why it may not post, or null when it may. */
+  post(ip: string): string | null;
 }
 
+const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
-/** Past this many clients, entries from earlier hours are dropped, so the map never grows without bound. */
+/** Past this many clients, entries from earlier windows are dropped, so the map never grows without bound. */
 const PRUNE_AT = 10_000;
 
 const n = (x: number) => x.toLocaleString("en-US");
-const nextHour = (nowMs: number) => new Date((Math.floor(nowMs / HOUR_MS) + 1) * HOUR_MS).toISOString().slice(11, 16);
+/** The UTC clock time the window holding `nowMs` closes. */
+const nextWindow = (nowMs: number, windowMs: number) => new Date((Math.floor(nowMs / windowMs) + 1) * windowMs).toISOString().slice(11, 16);
 
-/** Drops entries of hours that have closed, once the map is large. */
+/** Drops entries of windows that have closed, once the map is large. */
 function prune<T extends { readonly window: number }>(map: Map<string, T>, window: number): void {
   if (map.size < PRUNE_AT) return;
   for (const [key, entry] of map) if (entry.window !== window) map.delete(key);
@@ -42,8 +49,9 @@ function prune<T extends { readonly window: number }>(map: Map<string, T>, windo
 export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () => number): ClientLimits {
   const running = new Map<string, number>();
   const hours = new Map<string, { window: number; meter: Meter }>();
+  const minutes = new Map<string, { window: number; posts: number }>();
   const hourMessage = () =>
-    `This address has used its ${n(options.creditsPerHour)} CoinGecko credits for this hour. Stored runs still load; new ones can start again at ${nextHour(now())} UTC.`;
+    `This address has used its ${n(options.creditsPerHour)} CoinGecko credits for this hour. Stored runs still load; new ones can start again at ${nextWindow(now(), HOUR_MS)} UTC.`;
 
   function hourly(ip: string): Meter {
     const window = Math.floor(now() / HOUR_MS);
@@ -82,6 +90,17 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     admit(ip) {
       if (hourly(ip).spent >= options.creditsPerHour) return { ok: false, message: hourMessage() };
       return this.start(ip);
+    },
+    post(ip) {
+      const window = Math.floor(now() / MINUTE_MS);
+      const kept = minutes.get(ip);
+      const posts = kept !== undefined && kept.window === window ? kept.posts : 0;
+      if (posts >= options.scriptPostsPerMinute) {
+        return `This address has posted ${n(options.scriptPostsPerMinute)} scripts this minute. It can post again at ${nextWindow(now(), MINUTE_MS)} UTC.`;
+      }
+      if (kept === undefined) prune(minutes, window);
+      minutes.set(ip, { window, posts: posts + 1 });
+      return null;
     },
   };
 }

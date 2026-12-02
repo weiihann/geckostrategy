@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Candle } from "../core/result";
 import type { Script, Strategy } from "../core/strategy";
 import { encodeParam } from "../core/strategy";
 import { createApp } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
 import { DEFAULT_LIMITS, type LimitOptions } from "./limits";
+import { openSavedStore, type HeldOptions, type SavedStore } from "./store";
 
 const POOL = "P".repeat(43);
 const TOKEN = "T".repeat(43);
@@ -20,12 +24,13 @@ const strategy: Strategy = {
 };
 const runPath = `/api/run?s=${encodeParam(strategy)}&pool=${POOL}`;
 
-/** An app whose CoinGecko answers wait for `open()`, counting every call that reaches the network. */
-function harness(options: { limits?: Partial<LimitOptions>; heartbeatMs?: number } = {}) {
+/** An app whose CoinGecko answers wait for `open()`, counting every call that reaches the network, on a clock tests move. */
+function harness(options: { limits?: Partial<LimitOptions>; held?: HeldOptions; heartbeatMs?: number } = {}) {
   const gate = Promise.withResolvers<void>();
   const reached = Promise.withResolvers<void>();
   const calls: string[] = [];
-  const deps = fixtureDeps(async (url) => {
+  let clock = NOW;
+  const fixture = fixtureDeps(async (url) => {
     calls.push(url.pathname);
     reached.resolve();
     await gate.promise;
@@ -33,13 +38,16 @@ function harness(options: { limits?: Partial<LimitOptions>; heartbeatMs?: number
     if (url.pathname.endsWith("/search/pools")) return { data: [] };
     return null;
   }, NOW);
-  const app = createApp(deps, { trustFlyClientIp: false, limits: { ...DEFAULT_LIMITS, ...options.limits }, heartbeatMs: options.heartbeatMs ?? 15_000 });
+  const app = createApp(
+    { ...fixture, now: () => clock },
+    { trustFlyClientIp: false, limits: { ...DEFAULT_LIMITS, ...options.limits }, heartbeatMs: options.heartbeatMs ?? 15_000, ...(options.held === undefined ? {} : { held: options.held }) },
+  );
   const request = (path: string, init: RequestInit = {}, ip = "10.0.0.1") => app.request(path, init, { ip });
-  return { request, open: () => gate.resolve(), firstCall: reached.promise, calls };
+  return { request, open: () => gate.resolve(), firstCall: reached.promise, calls, advance: (ms: number) => (clock += ms) };
 }
 
 /** The outcome a run stream ended with. */
-function outcomeOf(stream: string): { ok: boolean; error?: { code: string; message: string } } {
+function outcomeOf(stream: string): { ok: boolean; result?: { id: string }; error?: { code: string; message: string } } {
   const last = stream.split("\n").filter((line) => line.startsWith("data: ")).at(-1);
   if (last === undefined) throw new Error(`No event in ${stream}`);
   return JSON.parse(last.slice("data: ".length)).outcome;
@@ -108,11 +116,11 @@ const script: Script = {
   period: { type: "last_days", days: 1 },
 };
 
-const post = (request: (path: string, init: RequestInit) => Response | Promise<Response>, body: string) =>
-  request("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body });
+const post = (request: (path: string, init: RequestInit, ip?: string) => Response | Promise<Response>, body: string, ip?: string) =>
+  request("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body }, ip);
 
 describe("POST /api/scripts", () => {
-  test("stores a script under an id that hashes it, so the same script in any key order gets the same id", async () => {
+  test("holds a script under an id that hashes it, so the same script in any key order gets the same id", async () => {
     const { request } = harness();
     const first = await post(request, JSON.stringify(script));
     expect(first.status).toBe(200);
@@ -132,6 +140,17 @@ describe("POST /api/scripts", () => {
     expect((await post(request, "{ not json")).status).toBe(400);
     expect((await post(request, JSON.stringify({ ...script, source: "x".repeat(33 * 1024) }))).status).toBe(413);
   });
+
+  test("the 31st post in a minute from one address is refused, while another address still posts", async () => {
+    const { request, advance } = harness();
+    for (let i = 0; i < 30; i++) expect((await post(request, JSON.stringify(script))).status).toBe(200);
+    const refused = await post(request, JSON.stringify(script));
+    expect(refused.status).toBe(429);
+    expect((await refused.json()).error).toContain("posted 30 scripts this minute");
+    expect((await post(request, JSON.stringify(script), "10.0.0.2")).status).toBe(200);
+    advance(60_000);
+    expect((await post(request, JSON.stringify(script))).status).toBe(200);
+  });
 });
 
 describe("GET /api/run?script=", () => {
@@ -139,7 +158,7 @@ describe("GET /api/run?script=", () => {
   const hourly: Candle[] = Array.from({ length: 24 }, (_, i): Candle => [hour0 + i * 3_600, 1, 1.01, 0.99, 1, 100]);
 
   /** A pool with a day of flat candles and no trades, enough for a script to reach its third bar. */
-  function scene() {
+  function scene(store?: SavedStore) {
     const deps = fixtureDeps((url) => {
       const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
       if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
@@ -148,7 +167,7 @@ describe("GET /api/run?script=", () => {
       if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
       return null;
     }, NOW);
-    const app = createApp(deps, { trustFlyClientIp: false });
+    const app = createApp(store === undefined ? deps : { ...deps, store }, { trustFlyClientIp: false });
     return (path: string, init: RequestInit = {}) => app.request(path, init, { ip: "10.0.0.9" });
   }
 
@@ -167,6 +186,47 @@ describe("GET /api/run?script=", () => {
     const outcome = outcomeOf(await (await request(`/api/run?script=nope&pool=${POOL}`)).text());
     expect(outcome.error?.code).toBe("invalid_strategy");
     expect(calls).toEqual([]);
+  });
+
+  test("a script dropped past the cap or past its time ends with invalid_strategy, and posting it again runs it", async () => {
+    const { request, open, calls, advance } = harness({ held: { cap: 2, ttlMs: 60_000 } });
+    open();
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push((await (await post(request, JSON.stringify({ ...script, summary: [`Script ${n}.`] }))).json()).id);
+    const [oldest, , newest] = ids;
+    const dropped = outcomeOf(await (await request(`/api/run?script=${oldest}&pool=${POOL}`)).text());
+    expect(dropped.error?.code).toBe("invalid_strategy");
+    expect(dropped.error?.message).toContain("Post it to /api/scripts again");
+    expect(calls).toEqual([]);
+    expect(outcomeOf(await (await request(`/api/run?script=${newest}&pool=${POOL}`)).text()).error?.code).not.toBe("invalid_strategy");
+
+    advance(60_000);
+    expect(outcomeOf(await (await request(`/api/run?script=${newest}&pool=${POOL}`)).text()).error?.code).toBe("invalid_strategy");
+    await post(request, JSON.stringify({ ...script, summary: ["Script 1."] }));
+    expect(outcomeOf(await (await request(`/api/run?script=${oldest}&pool=${POOL}`)).text()).error?.code).not.toBe("invalid_strategy");
+  });
+
+  test("a script run reloads from /api/runs/:id after a restart, which forgets the posted script", async () => {
+    const path = join(tmpdir(), `geckostrategy-${crypto.randomUUID()}.sqlite`);
+    const quiet: Script = { ...script, source: "export default function onBar(t) {}", summary: ["Never trades."] };
+    try {
+      const before = openSavedStore(path);
+      const request = scene(before);
+      const { id } = await (await post(request, JSON.stringify(quiet))).json();
+      const ran = outcomeOf(await (await request(`/api/run?script=${id}&pool=${POOL}`)).text());
+      if (ran.result === undefined) throw new Error(ran.error?.message);
+      before.close();
+
+      const after = openSavedStore(path);
+      const restarted = scene(after);
+      const reloaded = await restarted(`/api/runs/${ran.result.id}`);
+      expect(reloaded.status).toBe(200);
+      expect((await reloaded.json()).plan).toEqual({ kind: "script", script: quiet });
+      expect(outcomeOf(await (await restarted(`/api/run?script=${id}&pool=${POOL}`)).text()).error?.code).toBe("invalid_strategy");
+      after.close();
+    } finally {
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+    }
   });
 
   test("script runs share the address's run slots with rules", async () => {
