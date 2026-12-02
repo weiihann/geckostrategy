@@ -46,8 +46,10 @@ svg { display: block; }
 /* chrome */
 .app { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 .top { height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
-.brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; letter-spacing: -.01em; }
-.brand svg { color: var(--accent); }
+.brand { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; letter-spacing: -.01em; }
+.brand svg, .hero-mark svg { color: var(--accent); }
+.wordmark { font-weight: 500; }
+.wordmark b { font-weight: 800; }
 .badge { font-size: 12px; font-weight: 600; color: var(--ink-3); background: var(--well); border-radius: 999px; padding: 3px 10px; line-height: 1.3; }
 .badge.demo { background: var(--entry-soft); color: var(--accent-ink); }
 .top-r { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
@@ -96,7 +98,7 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 
 /* home */
 .hero-block { width: 100%; max-width: 760px; }
-.hero-mark { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 28px; font-size: 28px; font-weight: 800; letter-spacing: -.02em; }
+.hero-mark { display: flex; align-items: center; justify-content: center; gap: 11px; margin-bottom: 28px; font-size: 30px; letter-spacing: -.02em; }
 .composer.hero { --fs: 20px; --py: 18px; }
 .composer.hero .hl, .composer.hero .input { padding-right: 120px; min-height: calc(var(--fs) * 1.45 + var(--py) * 2 + 44px); padding-bottom: calc(var(--py) + 44px); }
 .composer.hero .cfoot { left: 18px; right: 12px; bottom: 12px; height: 40px; }

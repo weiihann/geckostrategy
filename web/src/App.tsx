@@ -12,7 +12,7 @@ import { labUrl } from "./labUrl";
 import { useResource, type Resource } from "./useResource";
 import { levelsOf, undrawn } from "./levels";
 import { periodShort } from "./describe";
-import { Gecko } from "./Gecko";
+import { Logo } from "./Logo";
 import { Composer } from "./components/Composer";
 import { StrategyCard } from "./components/StrategyCard";
 import { ScriptCard } from "./components/ScriptCard";
@@ -44,8 +44,8 @@ function Header({ kind, brand, hasKey, onKey }: { kind: "demo" | "live"; brand: 
     <header className="top">
       {brand && (
         <a className="brand" href="/" onClick={(e) => { e.preventDefault(); location.href = "/"; }}>
-          <Gecko size={22} />
-          GeckoStrategy
+          <Logo size={22} />
+          <span className="wordmark"><b>Gecko</b>Strategy</span>
         </a>
       )}
       <span className="top-r">
@@ -217,7 +217,7 @@ export function App({ source, restored }: Props) {
       <main className="page">
         {/* One wrapper in every phase, so the composer keeps its focus as the first keystroke leaves the home page. */}
         <div className={empty ? "hero-block" : undefined}>
-          {empty && <div className="hero-mark"><Gecko size={40} />GeckoStrategy</div>}
+          {empty && <div className="hero-mark"><Logo size={40} /><span className="wordmark"><b>Gecko</b>Strategy</span></div>}
           <Composer
             value={lab.text}
             parsed={parsed}
