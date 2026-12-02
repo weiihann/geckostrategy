@@ -77,7 +77,7 @@ export function ReplayView({ replay }: { replay: ReplayResult }) {
           <span className="arrow" aria-hidden="true">
             →
           </span>
-          <Total label="Your rule on your entries" value={replay.rule_sol} />
+          <Total label="The rule's exits on those entries" value={replay.rule_sol} />
           <span className="arrow" aria-hidden="true">
             →
           </span>
@@ -90,7 +90,7 @@ export function ReplayView({ replay }: { replay: ReplayResult }) {
       </section>
 
       <section className="section">
-        <SectionHead title="Your entries under the rule" sub={`The rule comes out ahead on ${ahead} of ${closed.length} closed entries.`}>
+        <SectionHead title="Your exits against the rule's" sub={`The rule comes out ahead on ${ahead} of ${closed.length} closed entries.`}>
           <Credit />
         </SectionHead>
         {listed.length === 0 ? (
@@ -218,7 +218,7 @@ export function ReplayPage({ runId }: { runId: string }) {
           <li>{useFixtures ? "Connect Phantom, or load the demo wallet." : "Connect Phantom."}</li>
           <li>We pull 30 days of your swaps from CoinGecko.</li>
           <li>Your real exits go against the rule's exits on the same entries, with the pool's fee and impact.</li>
-          <li>Three totals come back: You, Your rule on your entries, and After pool slippage.</li>
+          <li>Three totals come back: what your exits really closed, what the rule's exits return on the same entries, and what is left after the pool's fee and impact.</li>
         </ol>
       )}
 
