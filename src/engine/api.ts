@@ -1,0 +1,102 @@
+import type { Candle, FillReason, ImpactMethod, Metrics, Note, Skip, Trade } from "../core/result";
+import type { Strategy } from "../core/strategy";
+
+/**
+ * The seam between the pure engine and the server that feeds it.
+ *
+ * 1. The server loads hourly candles and calls `timeline` until it answers `done`, adding the finer candles each
+ *    `zoom` answer asks for.
+ * 2. The server fetches what it needs to price each intent (pool trades near it, liquidity) and builds a `QuoteFn`.
+ * 3. `ledger` applies sizes and quotes in time order and returns trades, equity and metrics.
+ *
+ * Timing never depends on costs: triggers compare market prices, and costs only change amounts.
+ */
+
+export interface Zoom {
+  readonly timing: "minute" | "second";
+  /** USD, oldest first, all inside one hour. */
+  readonly candles: readonly Candle[];
+}
+
+export interface Market {
+  /** Unix seconds, inclusive. */
+  readonly from: number;
+  /** Unix seconds, exclusive. */
+  readonly to: number;
+  /** USD, oldest first. */
+  readonly hourly: readonly Candle[];
+  /** Finer candles keyed by the hour's opening unix second. */
+  readonly zoom: ReadonlyMap<number, Zoom>;
+  /** Tokens counted by market cap rules. Null when CoinGecko has no supply, and market cap rules then refuse. */
+  readonly supply: { readonly tokens: number; readonly kind: "circulating" | "total" } | null;
+}
+
+export interface ZoomRequest {
+  /** Opening unix second of the hour. */
+  readonly hour: number;
+  readonly timing: "minute" | "second";
+}
+
+/** A swap the strategy decided on, before costs. */
+export interface Intent {
+  /** 1-based number of the position this swap belongs to. */
+  readonly position: number;
+  readonly side: "buy" | "sell";
+  /** Unix milliseconds. */
+  readonly ts: number;
+  readonly reason: FillReason;
+  readonly text: string;
+  /** USD per token: the level, or the open when the price gapped through it. */
+  readonly marketPrice: number;
+  /** Sells only: a fraction of everything bought into the position, or all that is left. Null for buys. */
+  readonly portion: number | "rest" | null;
+  readonly timing: "hour" | "minute" | "second";
+  readonly gap: boolean;
+  readonly ambiguous: boolean;
+}
+
+export type Timeline =
+  | { readonly kind: "zoom"; readonly requests: readonly ZoomRequest[] }
+  | { readonly kind: "done"; readonly intents: readonly Intent[]; readonly notes: readonly Note[] };
+
+/** Pure and deterministic. Call again with the requested zooms added to the market until it answers `done`. */
+export type TimelineFn = (strategy: Strategy, market: Market) => Timeline;
+
+export type Quote =
+  | {
+      readonly kind: "filled";
+      /** USD per token after impact, before the fee. */
+      readonly avgPrice: number;
+      readonly feeUsd: number;
+      readonly impactUsd: number;
+      readonly impact: ImpactMethod;
+    }
+  | { readonly kind: "refused"; readonly text: string };
+
+/** Prices one swap: USD to spend for a buy, tokens to sell for a sell. Built by the server from data it fetched. */
+export type QuoteFn = (intent: Intent, amount: { readonly usd: number } | { readonly tokens: number }) => Quote;
+
+export interface Ledger {
+  readonly trades: readonly Trade[];
+  readonly skips: readonly Skip[];
+  /** `[unix ms, USD]`: cash plus the marked position, starting at 0. */
+  readonly equity: readonly (readonly [number, number])[];
+  readonly metrics: Metrics;
+}
+
+/** Pure. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused buy becomes a skip and its position never opens. */
+export type LedgerFn = (
+  strategy: Strategy,
+  intents: readonly Intent[],
+  market: Market,
+  quote: QuoteFn,
+  solUsd: (ts: number) => number,
+) => Ledger;
+
+/** A rule the stress test can rerun on other tokens, with sentences on how it was converted. */
+export type Transfer =
+  | { readonly ok: true; readonly strategy: Strategy; readonly conversion: readonly string[] }
+  | { readonly ok: false; readonly reason: string };
+
+/** Pure. Fixed price levels become percents from `entryPrice`, the source run's first entry, and the entry becomes at launch. */
+export type TransferFn = (strategy: Strategy, entryPrice: number | null) => Transfer;
