@@ -4,6 +4,8 @@ Type a trading idea for a Solana token in plain English, or ask your own AI agen
 
 Built for the CoinGecko × Superteam "Long Tail" hackathon, Track 3 (Trading).
 
+**Live at https://geckostrategy.fly.dev.** Its MCP endpoint for AI agents is `https://geckostrategy.fly.dev/mcp`.
+
 ![A rule on WIF after its run](docs/screenshots/result.png)
 
 ## Try it without a key
@@ -37,7 +39,7 @@ The stress test on fresh PumpSwap launches lives in tag `full-v1`, to be added b
 GeckoStrategy is an MCP server, so a trader can ask their own AI agent to test an idea. The agent writes the program, runs it here on real CoinGecko history, reports the result and links to the full replay in the web app. With Claude this uses the trader's own Claude plan, with no API key. The home page's "Connect your AI agent" shows the URL.
 
 - **Claude Code**, with the server running locally: `claude mcp add --transport http geckostrategy http://localhost:8787/mcp`
-- **claude.ai, Claude Desktop and the mobile app**: add a custom connector with the server's URL, `https://<host>/mcp`, and choose no sign-in. Claude reaches connectors from Anthropic's servers, so this needs the server on a public HTTPS address. Free plans allow one custom connector.
+- **claude.ai, Claude Desktop and the mobile app**: add a custom connector with `https://geckostrategy.fly.dev/mcp` and choose no sign-in. Free plans allow one custom connector.
 
 The tools are `describe_toolkit` (the rules, the toolkit and an example), `search_tokens`, `run_program` and `get_run`. A program that fails comes back with the bar time and the error, so the agent fixes it and runs it again. Anthropic does not let third-party apps sign in with a Claude subscription, so a connector is how the Claude app talks to GeckoStrategy without a key.
 
@@ -141,7 +143,7 @@ You need Bun 1.4 or later.
 
 The demo build's data is made by `bun run scripts/demo-data.ts`, which spent about 650 credits.
 
-`Dockerfile` and `fly.toml` describe the server with a volume at `/data`.
+`Dockerfile` and `fly.toml` describe the server with a volume at `/data`. Deploy with `fly deploy`, after importing only the API keys as secrets: `grep -E '^(COINGECKO|JUPITER)_API_KEY=' .env | fly secrets import`.
 
 ## Project layout
 
