@@ -90,6 +90,6 @@ The first version of the late pass bought at the close of the UTC hour that held
 
 **A pool that stops trading has usually been drained.** In that first late pass, 45 of the 120 launches had stopped trading and ended with under $1 of reserve before the buy. Those buys used to fill on launch depth and be marked at −100%. They are now refused, because the order would meet an empty pool. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
 
-**Untested launches lean toward rugs.** 18 of the recorder sample's launches had too few trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
+**Untested launches lean toward rugs.** 18 of the recorder sample's launches had too few or too erratic trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
 
 Each launch is cached once its window closes at the end of a UTC day, so a repeated stress test spends nothing. The window is short so far, because the recorder started on 1 Dec.

@@ -191,7 +191,7 @@ describe("the stress test's honesty", () => {
     const result = await stressOn(launchDeps(recorder(), thin), atLaunch);
     expect(result.rows[0]?.kind).toBe("skipped");
     expect(result.notes?.find((n) => n.code === "unpriced_launches")?.text).toBe(
-      "1 launch had too few trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.",
+      "1 launch had too few or too erratic trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.",
     );
   });
 

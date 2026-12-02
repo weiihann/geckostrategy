@@ -404,7 +404,7 @@ export async function stressTest(
                 {
                   level: "warn" as const,
                   code: "unpriced_launches",
-                  text: `${unpriced} launch${unpriced === 1 ? "" : "es"} had too few trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.`,
+                  text: `${unpriced} launch${unpriced === 1 ? "" : "es"} had too few or too erratic trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.`,
                 },
               ]),
           {

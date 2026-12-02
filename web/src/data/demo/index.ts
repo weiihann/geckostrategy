@@ -316,6 +316,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
 
       const asOf = manifest.asOf / 1000;
       const rows: StressRow[] = [];
+      const buyDelaysMs: number[] = [];
       for (const [i, pool] of universe.pools.entries()) {
         const base = { pool: pool.pool, symbol: pool.symbol, launchedAt: pool.createdAt, dead: pool.dead };
         const hourly = unpackCandles(pool);
@@ -332,6 +333,8 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, fitted: pool.depth, ...end }), solUsd);
           const last = sim.books.trades.at(-1);
           if (last) {
+            const firstBuy = sim.books.trades[0]?.buys[0]?.ts;
+            if (firstBuy !== undefined) buyDelaysMs.push(firstBuy - pool.createdAt);
             const exit = last.open ? "open" : (last.sells.at(-1)?.reason ?? "open");
             rows.push({ ...base, kind: "tested", pnlPct: sim.books.metrics.pnlPct, trades: sim.books.metrics.trades, exit });
           } else {
@@ -345,6 +348,16 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       }
 
       const pnl = rows.flatMap((r) => (r.kind === "tested" ? [r.pnlPct] : [])).sort((a, b) => a - b);
+      // The live server words these the same way, so the panel reads one set of notes whichever source made them.
+      const atLaunch = strategy.entry.type === "at_start" && strategy.period.type === "since_launch";
+      const medianDelayMs = quantile([...buyDelaysMs].sort((a, b) => a - b), 0.5);
+      // Hourly candles stamp a take profit that gaps past its level at the buy's own time, so the demo states the entry's
+      // delay only and leaves take-profit timing to the live app's minute candles.
+      const speed =
+        atLaunch && medianDelayMs !== null
+          ? [`At launch buys at the close of the pool's first hourly candle, a median ${plural(Math.round(medianDelayMs / 60_000), "minute")} after creation, because the demo carries hourly candles only. The live app buys on minute candles.`]
+          : [];
+      const unpriced = universe.pools.filter((p) => !p.depth.ok).length;
       return {
         ok: true,
         result: {
@@ -372,6 +385,16 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           },
           credits: 0,
           notes: [
+            ...(speed.length === 0 ? [] : [{ level: "info" as const, code: "entry_speed", text: speed.join(" ") }]),
+            ...(unpriced === 0
+              ? []
+              : [
+                  {
+                    level: "warn" as const,
+                    code: "unpriced_launches",
+                    text: `${unpriced} launch${unpriced === 1 ? "" : "es"} had too few or too erratic trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.`,
+                  },
+                ]),
             {
               level: "info",
               code: "end_liquidity",

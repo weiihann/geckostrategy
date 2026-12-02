@@ -115,6 +115,11 @@ describe("stored runs", () => {
     expect(summary.tested + summary.skipped).toBe(universe.pools);
     expect(strategy.size).toEqual({ amount: 1000, currency: "USD" });
     expect(progress.at(-1)?.text).toBe(`Tested ${universe.pools} of ${universe.pools}`);
+    // The WIF levels become a buy at launch, and the demo's launch buy is an hour coarse, so the result must say so.
+    const codes = (outcome.result.notes ?? []).map((n) => n.code);
+    expect(codes).toContain("entry_speed");
+    expect(outcome.result.notes?.find((n) => n.code === "entry_speed")?.text).toContain("hourly candles only");
+    expect(codes).toContain("unpriced_launches");
   });
 
   test("a smaller size fills more of the same launches than a larger one", async () => {
