@@ -215,6 +215,17 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when the news is good", draft: { entry: null }, refusals: ["when the news is good"], questions: 1 },
   { text: "Buy WIF when sentiment turns positive", draft: { entry: null }, refusals: ["when sentiment turns positive"], questions: 1 },
   { text: "Buy WIF if it drops 20% from its all-time high", draft: { entry: null }, refusals: ["if it drops 20% from its all-time high"], questions: 1 },
+  // A number that counts hours or bars is never a price, and an average or a candle pattern is refused for what it is.
+  { text: "Buy WIF when the 20 hour average crosses the 50 hour average", draft: { token: "WIF", entry: null }, refusals: ["when the 20 hour average crosses the 50 hour average"], questions: 1 },
+  { text: "Buy JUP when it closes green two hours in a row", draft: { token: "JUP", entry: null }, refusals: ["when it closes green two hours in a row"], questions: 1 },
+  { text: "Buy WIF when it hits 20 hours", draft: { entry: null }, unread: ["hits 20 hours"], questions: 1 },
+  { text: `${WIF}, stop after 3 days`, draft: { entry: price(0.12), exits: [] }, unread: ["3 days"] },
+  { text: "Buy WIF for 2 days", draft: { entry: null, size: null }, unread: ["2 days"], questions: 1 },
+  { text: `${WIF}, stop loss 10% below my average`, draft: { exits: [loss(10)] } },
+  // A level in SOL is refused, never read as dollars. A size in SOL stays a size.
+  { text: "Buy WIF at 1 sol", draft: { token: "WIF", entry: null }, refusals: ["at 1 sol"], questions: 1 },
+  { text: "Buy 2 SOL of WIF when it hits 0.5 SOL", draft: { token: "WIF", entry: null, size: sol(2) }, refusals: ["when it hits 0.5 SOL"], questions: 1 },
+  { text: `${WIF}, sell at 2 SOL`, draft: { entry: price(0.12), exits: [] }, refusals: ["sell at 2 SOL"], questions: 1 },
 
   // Filler and unread words.
   { text: "I want to buy WIF when it hits $0.12 and then sell at $0.18", draft: { entry: price(0.12), exits: [sell(0.18)] } },
@@ -222,6 +233,64 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when it hits $0.12 but I'm nervous", draft: { entry: price(0.12) }, unread: ["nervous"] },
   { text: "", draft: { token: null, entry: null, exits: [], size: null, repeat: null, period: null }, questions: 0 },
   { text: "Buy WIF when the moon is full", draft: { entry: null }, unread: ["moon is full"], questions: 1 },
+];
+
+/** Indicator, volume and candle-pattern phrasings across tokens and verbs. None may become a price the trader did not write. */
+const SWEEP: readonly string[] = [
+  "Buy WIF when the 20 hour average crosses the 50 hour average",
+  "Buy WIF when the 20 hour moving average crosses above the 50 hour moving average",
+  "Buy BONK when it crosses its 50 day average",
+  "Buy JUP when the price is above its 50 hour average",
+  "Sell WIF when it falls below the 200 day average",
+  "Buy POPCAT when the 9 EMA crosses the 21 EMA",
+  "Buy WIF when price crosses above the 50 SMA",
+  "Buy BONK when it dips under the 20 MA",
+  "Buy WIF when the 50ma crosses the 200ma",
+  "Buy WIF when ema20 crosses sma50",
+  "Buy WIF when it touches VWAP",
+  "Buy WIF when it hits the lower Bollinger band",
+  "Buy JUP when the stochastic is below 20",
+  "Buy WIF when the 14 period RSI is under 30",
+  "Buy WIF on a golden cross",
+  "Buy WIF at $0.12, sell on a death cross",
+  "Buy WIF when it reclaims the 20 day average",
+  "Buy WIF when it's above the 200 day",
+  "Buy WIF when it crosses the 14 period",
+  "Ape into WIF when it breaks the 50-day average",
+  "Buy WIF at $0.12, stop if it closes under the 20 hour average",
+  "Buy WIF at the 50 hour average",
+  "Buy SOL when it's above its 20 period average and sell when it's below it",
+  "Long WIF when the 9 EMA crosses the 21 EMA",
+  "Grab WIF when it's below the 100 hour average",
+  "DCA into WIF when it's under its 20 day average",
+  "Buy WIF at $0.12, sell half when it crosses the 50 hour average",
+  "Buy WIF when WIF crosses above its 50 day average",
+  "Buy WIF when the average crosses 20",
+  "Buy WIF when volume doubles",
+  "Buy BONK when the 24h volume is above 10M",
+  "Buy WIF when vol spikes 3x",
+  "Buy JUP when liquidity crosses 5M",
+  "Buy WIF at $0.12, sell when volume drops 50%",
+  "Buy JUP when it closes green two hours in a row",
+  "Buy WIF after three green candles",
+  "Buy WIF when it prints a red candle",
+  "Buy BONK when it closes red 3 days in a row",
+  "Buy WIF on a bullish engulfing",
+  "Buy WIF when a doji forms",
+  "Buy WIF at $0.12, sell when it closes red",
+  "Buy WIF when it turns green",
+  "Buy WIF when it's red on the day",
+  "Buy WIF after 3 red candles in a row",
+  "Buy WIF when the 4 hour candle closes green",
+  "Buy WIF when it closes green 2 hours in a row, sell at $0.20",
+  "Buy POPCAT after 5 consecutive red hours",
+  "Stack BONK when it closes green 3 times in a row",
+  "Buy WIF 3 days in a row",
+  "Buy WIF at 1 sol",
+  "Buy BONK when it drops below 0.002 SOL",
+  "Buy WIF at $0.12, sell at 2 SOL",
+  "Buy WIF when its market cap hits 500k SOL",
+  "Ape 2 SOL into POPCAT when it hits 0.5 SOL",
 ];
 
 const DRAFT_KEYS = ["token", "entry", "exits", "size", "repeat", "period"] as const;
@@ -247,6 +316,29 @@ describe("the sentence table", () => {
     expect(TABLE.length).toBeGreaterThanOrEqual(60);
     for (const example of EXAMPLES) expect(TABLE.some((row) => row.text === example)).toBe(true);
   });
+});
+
+describe("indicator, volume and candle phrasings never become a price", () => {
+  // A level the trader wrote as money: a dollar sign, cents, or a currency word.
+  const WRITTEN_PRICE = /\$|\bcents?\b|\bdollars?\b|\busdc?\b|\bbucks?\b/i;
+
+  test("covers at least 40 phrasings", () => {
+    expect(SWEEP.length).toBeGreaterThanOrEqual(40);
+  });
+
+  for (const text of SWEEP) {
+    test(text, () => {
+      const r = parse(text);
+      const rules = [["/entry", r.draft.entry] as const, ...r.draft.exits.map((x, n) => [`/exits/${n}`, x] as const)];
+      for (const [path, rule] of rules) {
+        if (rule?.type !== "price" && rule?.type !== "market_cap") continue;
+        const level = r.spans.find((sp) => sp.path === `${path}/usd`);
+        expect(level ? text.slice(level.start, level.end) : `${path} has no typed level`).toMatch(WRITTEN_PRICE);
+      }
+      const unfinished = !complete(r.draft).ok && r.unread.length > 0;
+      expect(r.refusals.length > 0 || unfinished).toBe(true);
+    });
+  }
 });
 
 describe("the strategy card", () => {
@@ -471,6 +563,16 @@ describe("questions", () => {
     expect(parse("Buy WIF every 15 minutes").questions).toEqual([want]);
     expect(parse("Buy WIF every 15 minutes since launch").questions).toEqual([]);
   });
+
+  test("an indicator, a candle pattern and a price in SOL are refused for what they are, and each says a script can do it", () => {
+    const [indicator] = parse("Buy WIF when the 20 hour average crosses the 50 hour average").refusals;
+    const [candle] = parse("Buy JUP when it closes green two hours in a row").refusals;
+    const [inSol] = parse("Buy WIF at 1 sol").refusals;
+    expect(indicator?.reason).toContain("uses an indicator");
+    expect(candle?.reason).toContain("depends on a candle pattern");
+    expect(inSol?.reason).toContain("Prices in SOL aren't supported yet. Name a USD price, or a script can do it.");
+    for (const refusal of [indicator, candle]) expect(refusal?.reason).toContain("A script can");
+  });
 });
 
 describe("no silent drops", () => {
@@ -487,8 +589,9 @@ describe("no silent drops", () => {
       .concat(empty);
   };
 
-  test("every word of every table sentence is read into a value, refused, unread or filler, and no span is empty", () => {
-    const drops = TABLE.filter((row) => row.text !== "").map((row) => [row.text, uncovered(row.text)] as const).filter(([, words]) => words.length > 0);
+  test("every word of every table and sweep sentence is read into a value, refused, unread or filler, and no span is empty", () => {
+    const texts = [...TABLE.map((row) => row.text).filter((text) => text !== ""), ...SWEEP];
+    const drops = texts.map((text) => [text, uncovered(text)] as const).filter(([, words]) => words.length > 0);
     expect(drops).toEqual([]);
   });
 

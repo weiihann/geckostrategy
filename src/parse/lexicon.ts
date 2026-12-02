@@ -40,8 +40,11 @@ export const LEVERAGE_WORDS = new Set(["leverage", "leveraged", "margin", "perp"
 export const INDICATORS = new Set([
   "rsi", "macd", "ema", "sma", "wma", "dma", "ma", "moving", "bollinger", "bb", "stochastic", "stoch", "ichimoku", "atr",
   "obv", "kdj", "cci", "mfi", "vwap", "keltner", "supertrend", "parabolic", "sar", "adx", "dmi", "pivot", "fib",
-  "fibonacci", "elliott", "wyckoff", "candle", "candlestick", "support", "resistance", "trendline", "golden", "death",
+  "fibonacci", "elliott", "wyckoff", "support", "resistance", "trendline", "golden", "death",
 ]);
+
+/** Words that name a candle on their own. A color or a streak counts only inside a condition: "closes green", "in a row". */
+export const CANDLE_WORDS = new Set(["candle", "candles", "candlestick", "candlesticks", "doji", "dojis", "engulfing"]);
 
 export const VOLUME_WORDS = new Set(["volume", "vol", "volumes", "liquidity"]);
 

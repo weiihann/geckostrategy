@@ -13,8 +13,8 @@ import {
   type Tok, type ValueRead, type Ymd,
 } from "./tokens";
 import {
-  ABOVE_PHRASES, AT_START_PHRASES, BELOW_PHRASES, BUY_VERBS, CAP_SUBJECTS, CONNECTORS, COPULAS, DOWN_PHRASES, FILLER,
-  HOLDER_WORDS, INDICATORS, LAUNCH_PHRASES, LEVERAGE_WORDS, NEWS_WORDS, PORTION_WORDS, PREPOSITION_COMPARATORS,
+  ABOVE_PHRASES, AT_START_PHRASES, BELOW_PHRASES, BUY_VERBS, CANDLE_WORDS, CAP_SUBJECTS, CONNECTORS, COPULAS, DOWN_PHRASES,
+  FILLER, HOLDER_WORDS, INDICATORS, LAUNCH_PHRASES, LEVERAGE_WORDS, NEWS_WORDS, PORTION_WORDS, PREPOSITION_COMPARATORS,
   PRICE_SUBJECTS, PRONOUNS, REPEAT_EVERY, REPEAT_ONCE, SELL_VERBS, SHORT_VERBS, STOP_VERBS, SUBORDINATORS,
   TOUCH_PHRASES, TRAIL_VERBS, UP_PHRASES, VOLUME_WORDS, WINDOW_PREFIXES,
 } from "./lexicon";
@@ -25,7 +25,7 @@ type Role = "entry" | "exit";
 /** How a plain percent reads: a gain in "sell at 30%", a loss in "stop loss 10%", nothing in a buy. */
 type Bias = "up" | "down" | null;
 type Group = "touch" | "below" | "above" | "down" | "up";
-type RefusalKind = "indicator" | "volume" | "holders" | "news" | "short" | "leverage" | "other" | "multi" | "ath" | "interval";
+type RefusalKind = "indicator" | "candle" | "volume" | "holders" | "news" | "short" | "leverage" | "other" | "multi" | "ath" | "interval" | "sol";
 type PieceKey = "op" | "level" | "pct" | "lookback" | "within" | "hours" | "portion" | "days" | "from" | "to";
 
 /** A token range that set one value of the draft. An empty range is a value the parser assumed at that spot. */
@@ -120,17 +120,33 @@ const TIME_WORDS = new Set(["seconds", "second", "sec", "secs", "minutes", "minu
 const PREPS = new Set(["after", "in", "for", "within", "by", "over", "inside"]);
 const SIZE_LEADS = new Set(["size", "position", "using", "use", "with"]);
 const NO_SUBJECT = new Set(["the", "its", "a", "my"]);
+/** "20ma", "ema20", "rsi14": an indicator with its length in one word. */
+const INDICATOR_TOKEN_RE = /^(?:\d+(?:ma|sma|ema|dma|wma)s?|(?:ma|sma|ema|dma|wma|rsi)\d+)$/;
+const AVERAGES = new Set(["average", "averages", "avg"]);
+/** "my average" and "average entry" are the trader's own cost, which a gain or a loss is measured from. */
+const COST_BEFORE = new Set(["my", "our", "cost"]);
+const COST_AFTER = new Set(["entry", "entries", "cost", "buy", "buys", "fill", "fills", "basis"]);
+/** "bullish engulfing": a mood names a candle only right before one. */
+const CANDLE_MOODS = new Set(["bullish", "bearish"]);
+const CANDLE_COLORS = new Set(["green", "red"]);
+/** Verbs that give a candle its color: "closes green", "turns red". */
+const COLOR_VERBS = new Set([
+  "close", "closes", "closed", "closing", "turn", "turns", "turned", "turning", "flip", "flips", "flipped", "flipping",
+  "go", "goes", "went", "going", "stay", "stays", "stayed", "end", "ends", "ended", "print", "prints", "printed", "it's",
+]);
+/** Words after a number that make it a count of bars, as in "the 14 period". */
+const BAR_WORDS = new Set(["period", "periods", "bar", "bars"]);
 
 /** Words a token cannot be called here, because the language reads them as something else. */
 const RESERVED = new Set<string>([
   ...FILLER, ...SUBORDINATORS, ...CONNECTORS, ...COPULAS, ...BUY_VERBS, ...SELL_VERBS, ...STOP_VERBS, ...TRAIL_VERBS,
   ...SHORT_VERBS, ...LEVERAGE_WORDS, ...INDICATORS, ...VOLUME_WORDS, ...HOLDER_WORDS, ...NEWS_WORDS, ...PORTION_WORDS,
   ...PRICE_SUBJECTS, ...CAP_SUBJECTS, ...PRONOUNS, ...REPEAT_EVERY, ...REPEAT_ONCE, ...WINDOW_PREFIXES,
-  ...PREPOSITION_COMPARATORS, ...HIGHS,
+  ...PREPOSITION_COMPARATORS, ...HIGHS, ...CANDLE_WORDS, ...CANDLE_MOODS,
   "every", "last", "past", "since", "from", "between", "in", "hold", "entry", "exit", "period", "repeat", "launch",
   "launched", "low", "lows", "ath", "all-time", "time", "tomorrow", "today", "next", "daily", "weekly", "hourly",
   "monthly", "get", "go", "cash", "profit", "profits", "loss", "losses", "order", "level", "investment", "average",
-  "averages", "ytd", "double", "doubles", "triple", "triples",
+  "averages", "avg", "ytd", "double", "doubles", "triple", "triples",
 ]);
 for (const table of [ABOVE_PHRASES, BELOW_PHRASES, TOUCH_PHRASES]) {
   for (const phrase of table) for (const w of phrase) if (w.length > 3) RESERVED.add(w);
@@ -141,7 +157,8 @@ const lw = (s: State, i: number): string => s.toks[i]?.lower ?? "";
 function reasonFor(kind: RefusalKind, text: string, name = "", token: string | null = null): string {
   const spot = `"${text}"`;
   switch (kind) {
-    case "indicator": return `${spot} uses an indicator. The engine reads only price, market cap and time, so name a price or a percent instead.`;
+    case "indicator": return `${spot} uses an indicator. The engine reads only price, market cap and time. A script can compute the indicator, or name a price or a percent instead.`;
+    case "candle": return `${spot} depends on a candle pattern. The engine reads only price, market cap and time. A script can read the candles instead.`;
     case "volume": return `${spot} depends on volume. The engine reads only price, market cap and time.`;
     case "holders": return `${spot} depends on holders or whales. The engine reads only price, market cap and time.`;
     case "news": return `${spot} depends on news or sentiment. The engine reads only price, market cap and time.`;
@@ -151,6 +168,7 @@ function reasonFor(kind: RefusalKind, text: string, name = "", token: string | n
     case "multi": return `${spot}: one strategy trades one token, and this names ${name}.`;
     case "ath": return `${spot}: the engine looks back at most two years for a high. Say the 24h high or the 7-day high.`;
     case "interval": return `${spot} is too often. The engine buys at most once a minute.`;
+    case "sol": return `${spot} is in SOL. Prices in SOL aren't supported yet. Name a USD price, or a script can do it.`;
   }
   const _exhaustive: never = kind;
   return _exhaustive;
@@ -295,8 +313,50 @@ function tokenName(t: Tok | undefined): string | null {
   return w.startsWith("$") ? t.text.slice(1) : t.text;
 }
 
+/** An indicator at `k`: "EMA", "the 50 MAs", "20ma", or an average that is not the trader's own entry. */
+function indicatorAt(s: State, k: number): boolean {
+  const w = lw(s, k);
+  if (INDICATORS.has(w) || (w.endsWith("s") && INDICATORS.has(w.slice(0, -1))) || INDICATOR_TOKEN_RE.test(w)) return true;
+  return AVERAGES.has(w) && !COST_BEFORE.has(lw(s, k - 1)) && !COST_AFTER.has(lw(s, k + 1));
+}
+
+/** A word that names a candle anywhere: "doji", "candles", "bullish engulfing". */
+function candleWordAt(s: State, k: number): boolean {
+  const w = lw(s, k);
+  return CANDLE_WORDS.has(w) || (CANDLE_MOODS.has(w) && CANDLE_WORDS.has(lw(s, k + 1)));
+}
+
+/** Inside a condition, a candle's color and a streak name a candle too: "closes green", "three days in a row". */
+function candleAt(s: State, k: number): boolean {
+  const w = lw(s, k);
+  if (candleWordAt(s, k) || w === "consecutive") return true;
+  if (w === "row") return lw(s, k - 1) === "a" && lw(s, k - 2) === "in";
+  if (!CANDLE_COLORS.has(w)) return false;
+  const prev = lw(s, k - 1);
+  const next = lw(s, k + 1);
+  return COLOR_VERBS.has(prev) || COPULAS.has(prev) || TIME_WORDS.has(next) || BAR_WORDS.has(next);
+}
+
+/** What a condition word depends on when the engine cannot read it: an indicator, a candle, volume, holders or news. */
+function outsideAt(s: State, k: number): RefusalKind | null {
+  const w = lw(s, k);
+  return indicatorAt(s, k) ? "indicator"
+    : candleAt(s, k) ? "candle"
+    : VOLUME_WORDS.has(w) ? "volume"
+    : HOLDER_WORDS.has(w) ? "holders"
+    : NEWS_WORDS.has(w) ? "news"
+    : null;
+}
+
 function isPctValue(v: ValueRead | null): boolean {
   return v !== null && (v.value.num.suffix === "pct" || v.value.unit === "pct");
+}
+
+/** A number of hours, days or weeks, as `20 hours` or `24h`. */
+function isDuration(v: ValueRead): boolean {
+  const u = v.value.unit;
+  const suffix = v.value.num.suffix;
+  return (u !== null && hoursPer(u) > 0) || suffix === "h" || suffix === "d" || suffix === "w";
 }
 
 function addMention(s: State, name: string, at: number, clauseFrom: number): void {
@@ -494,12 +554,7 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
     mark(s, i, j + n);
     i = j + n;
   } else {
-    const kind: RefusalKind | null = INDICATORS.has(w1) || (w1 === "moving" && lw(s, j + 1).startsWith("average"))
-      ? "indicator"
-      : VOLUME_WORDS.has(w1) ? "volume"
-      : HOLDER_WORDS.has(w1) ? "holders"
-      : NEWS_WORDS.has(w1) ? "news"
-      : null;
+    const kind = outsideAt(s, j);
     if (kind) return refused(skipToBoundary(s, i), kind);
     if (lead === 0) {
       const name = tokenName(s.toks[j]);
@@ -516,14 +571,12 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
   }
   if (subject.kind === "price" || subject.kind === "market_cap") s.lastSubject = subject.kind;
 
-  // A condition about an indicator, volume, holders or news is refused wherever the word sits: "the 20 EMA is above".
-  if (subject.kind !== "token") {
-    const end = skipToBoundary(s, i0);
-    for (let k = i0; k < end; k++) {
-      const y = lw(s, k);
-      const kind: RefusalKind | null = INDICATORS.has(y) ? "indicator" : VOLUME_WORDS.has(y) ? "volume" : HOLDER_WORDS.has(y) ? "holders" : NEWS_WORDS.has(y) ? "news" : null;
-      if (kind) return refused(end, kind);
-    }
+  // A condition about an indicator, a candle, volume, holders or news is refused wherever the word sits: "the 20 EMA is
+  // above", "WIF closes green". A token subject is a name, so the search starts after it.
+  const end = skipToBoundary(s, i0);
+  for (let k = subject.kind === "token" ? subject.to : i0; k < end; k++) {
+    const kind = outsideAt(s, k);
+    if (kind) return refused(end, kind);
   }
   if (role === "exit" && ["double", "doubles", "triple", "triples"].includes(lw(s, i))) {
     mark(s, i, i + 1);
@@ -542,6 +595,10 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
   i = skipJunk(s, i + n);
   const v = readValue(s.toks, i);
   if (!v) return nothing(i);
+  // A number that counts hours or bars is never a price: "the 200 day", "20 hours", "the 14 period".
+  if (isDuration(v) || BAR_WORDS.has(lw(s, v.end))) return nothing(i);
+  // A level in SOL is not a USD price, so "at 1 SOL" is refused instead of read as $1. A size in SOL never gets here.
+  if (v.value.unit === "sol") return refused(skipToBoundary(s, i0), "sol");
   const num = v.value.num;
   const unit = v.value.unit;
   // "sell when it's above 70" after an RSI clause is still about the RSI, so a bare number inherits the refusal. A
@@ -681,7 +738,7 @@ function sizeClause(s: State, i: number, bare: boolean): number {
   if (!v) return i;
   const num = v.value.num;
   const unit = v.value.unit;
-  if (!num.dollars && unit !== "usd" && unit !== "sol" && (num.suffix === "x" || num.suffix === "pct" || num.suffix === "h" || num.suffix === "d" || num.suffix === "w")) return i;
+  if (!num.dollars && unit !== "usd" && unit !== "sol" && (num.suffix === "x" || num.suffix === "pct" || isDuration(v))) return i;
   const amount = unit === "sol" ? num.amount : num.dollars || unit === "usd" || bare ? num.amount * multiplier(num.suffix) : 0;
   if (!(amount > 0)) return i;
   mark(s, i, v.end);
@@ -1149,12 +1206,7 @@ function portionClause(s: State, i: number): number {
 /** The whole clause is outside the language: an indicator, volume, shorting, leverage. A token it names still counts. */
 function refuseClause(s: State, i: number): number {
   const w = lw(s, i);
-  const kind: RefusalKind = SHORT_VERBS.has(w) ? "short"
-    : LEVERAGE_WORDS.has(w) ? "leverage"
-    : INDICATORS.has(w) ? "indicator"
-    : VOLUME_WORDS.has(w) ? "volume"
-    : HOLDER_WORDS.has(w) ? "holders"
-    : "news";
+  const kind: RefusalKind = SHORT_VERBS.has(w) ? "short" : LEVERAGE_WORDS.has(w) ? "leverage" : outsideAt(s, i) ?? "news";
   const end = skipToBoundary(s, i);
   for (let k = i + 1; k < end; k++) {
     const name = tokenName(s.toks[k]);
@@ -1270,7 +1322,7 @@ function clause(s: State, i: number): number {
   if (STOP_VERBS.has(sw)) return stopClause(s, i);
   if (TRAIL_VERBS.has(sw)) return trailClause(s, i);
   if (w === "hold") return holdClause(s, i);
-  if (SHORT_VERBS.has(sw) || LEVERAGE_WORDS.has(sw) || INDICATORS.has(w) || VOLUME_WORDS.has(sw) || HOLDER_WORDS.has(sw) || NEWS_WORDS.has(w)) return refuseClause(s, i);
+  if (SHORT_VERBS.has(sw) || LEVERAGE_WORDS.has(sw) || indicatorAt(s, i) || candleWordAt(s, i) || VOLUME_WORDS.has(sw) || HOLDER_WORDS.has(sw) || NEWS_WORDS.has(w)) return refuseClause(s, i);
   if (PORTION_WORDS.has(sw)) return portionClause(s, i);
   if (REPEAT_EVERY.has(w) || w === "whenever" || (REPEAT_ONCE.has(sw) && !looksLikeCondition(s, i + 1))) return repeatClause(s, i);
   if (SIZE_LEADS.has(w) || isSizeStart(s, i)) return sizeClause(s, i, false);
