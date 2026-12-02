@@ -69,7 +69,7 @@ export function runId(plan: Plan, pool: string, period: { from: number; to: numb
 export const scriptId = (script: Script): string => sha(script);
 
 /** The stored run, parsed. Null when the id is unknown, or when it was stored in a shape this server no longer reads. */
-function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
+export function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
   const text = deps.store.get(id);
   if (text === null) return null;
   const parsed = RunResultSchema.safeParse(JSON.parse(text));

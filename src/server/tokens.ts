@@ -21,8 +21,14 @@ async function deepestPool(deps: ServerDeps, token: TokenAddress): Promise<Searc
   return pools.filter((p) => p.baseToken === token).sort(byLiquidity)[0] ?? null;
 }
 
-function candidate(token: TokenDetail, pool: SearchPool): TokenCandidate {
-  return {
+/** A candidate, and whether CoinGecko lists its token as a coin rather than only as an on-chain token. */
+export interface TokenHit {
+  readonly candidate: TokenCandidate;
+  readonly listed: boolean;
+}
+
+function hit(token: TokenDetail, pool: SearchPool): TokenHit {
+  const candidate: TokenCandidate = {
     address: token.token,
     symbol: bare(token.symbol),
     name: token.name,
@@ -39,6 +45,7 @@ function candidate(token: TokenDetail, pool: SearchPool): TokenCandidate {
       createdAt: pool.createdAt,
     },
   };
+  return { candidate, listed: token.coingeckoCoinId !== null };
 }
 
 /**
@@ -46,7 +53,7 @@ function candidate(token: TokenDetail, pool: SearchPool): TokenCandidate {
  * CoinGecko lists as coins, then the deepest pools. An unlisted look-alike can report a reserve of hundreds of
  * millions from a price nobody trades at, so liquidity alone would rank it above the real token.
  */
-export async function searchTokens(deps: ServerDeps, query: string): Promise<TokenCandidate[]> {
+export async function searchTokens(deps: ServerDeps, query: string): Promise<TokenHit[]> {
   const q = query.trim();
   if (q === "") return [];
   const mint = q.length >= 32 ? tokenAddress.safeParse(q) : null;
@@ -55,7 +62,7 @@ export async function searchTokens(deps: ServerDeps, query: string): Promise<Tok
     if (token.kind === "error" && token.status === 404) return [];
     const detail = must(token, "the token");
     const pool = await deepestPool(deps, mint.data);
-    return pool === null ? [] : [candidate(detail, pool)];
+    return pool === null ? [] : [hit(detail, pool)];
   }
 
   const wanted = bare(q);
@@ -69,7 +76,7 @@ export async function searchTokens(deps: ServerDeps, query: string): Promise<Tok
     .slice(0, MAX_CANDIDATES);
   const found = await Promise.all(picked.map(async (token) => ({ token, pool: await deepestPool(deps, token.token) })));
   return found
-    .flatMap(({ token, pool }) => (pool === null ? [] : [{ rank: rank(token), candidate: candidate(token, pool) }]))
-    .sort((a, b) => b.rank - a.rank || (b.candidate.pool.liquidityUsd ?? -1) - (a.candidate.pool.liquidityUsd ?? -1))
-    .map((x) => x.candidate);
+    .flatMap(({ token, pool }) => (pool === null ? [] : [{ rank: rank(token), hit: hit(token, pool) }]))
+    .sort((a, b) => b.rank - a.rank || (b.hit.candidate.pool.liquidityUsd ?? -1) - (a.hit.candidate.pool.liquidityUsd ?? -1))
+    .map((x) => x.hit);
 }

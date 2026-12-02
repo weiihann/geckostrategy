@@ -24,7 +24,7 @@ function fixtureClient(answer: Answer): CoinGeckoClient {
 }
 
 export function fixtureDeps(answer: Answer, nowMs: number): ServerDeps & { api: CoinGeckoClient } {
-  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), now: () => nowMs };
+  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), now: () => nowMs, publicUrl: "https://gecko.test" };
 }
 
 /**

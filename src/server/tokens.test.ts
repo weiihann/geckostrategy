@@ -50,7 +50,7 @@ function deps() {
 describe("token search", () => {
   test("an exact symbol comes first, $ ignored, priced from the token's own deepest pool where it is the base", async () => {
     const found = await searchTokens(deps(), "$wif");
-    expect(found.map((c) => [c.symbol, c.pool.address])).toEqual([
+    expect(found.map(({ candidate: c }) => [c.symbol, c.pool.address])).toEqual([
       ["WIF", DEEP_WIF_POOL],
       ["WIFE", WIFE_POOL],
     ]);
@@ -79,11 +79,14 @@ describe("token search", () => {
       }, T0),
       "POPCAT",
     );
-    expect(found.map((c) => c.address)).toEqual([REAL, FAKE]);
+    expect(found.map((h) => [h.candidate.address, h.listed])).toEqual([
+      [REAL, true],
+      [FAKE, false],
+    ]);
   });
 
   test("a mint resolves to that token alone", async () => {
     const found = await searchTokens(deps(), WIF);
-    expect(found.map((c) => [c.address, c.pool.address])).toEqual([[WIF, DEEP_WIF_POOL]]);
+    expect(found.map(({ candidate: c }) => [c.address, c.pool.address])).toEqual([[WIF, DEEP_WIF_POOL]]);
   });
 });

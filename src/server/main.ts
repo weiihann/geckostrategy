@@ -5,8 +5,11 @@ import { readApiKey } from "../ingest/config";
 import { log } from "../ingest/log";
 import { createApp } from "./app";
 import { openSavedStore } from "./store";
+import { z } from "zod";
 
 const port = Number(process.env.PORT ?? 8787);
+/** Links the connector hands a trader open the web app here. */
+const publicUrl = z.url().parse(process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
 const dbPath = "data/coingecko.sqlite";
 mkdirSync(dirname(dbPath), { recursive: true });
 
@@ -18,7 +21,7 @@ const api = openClient({
 });
 const store = openSavedStore(dbPath);
 const app = createApp(
-  { api, store, now: Date.now },
+  { api, store, now: Date.now, publicUrl },
   // Fly sets FLY_APP_NAME on its machines, and only behind Fly's proxy is fly-client-ip the caller's address.
   { trustFlyClientIp: Boolean(process.env.FLY_APP_NAME) },
 );
@@ -44,6 +47,11 @@ Bun.serve({
   idleTimeout: 60,
   routes: {
     "/api/*": withIp,
+    // A tool call answers once, when the run is done, with nothing sent before it, so it may stay quiet past the minute.
+    "/mcp": (request, server) => {
+      server.timeout(request, 300);
+      return withIp(request, server);
+    },
     "/*": spa,
   },
 });

@@ -16,6 +16,7 @@ import { previewCandles, runPlan, scriptId } from "./run";
 import { DefaultedSchema } from "./schemas";
 import { HELD_SCRIPTS, heldScripts, type HeldOptions } from "./store";
 import { searchTokens } from "./tokens";
+import { handleMcp } from "./mcp";
 
 export interface AppOptions {
   /** Read the client IP from `fly-client-ip`. Only Fly's proxy sets it; anywhere else a client could forge it. */
@@ -38,6 +39,8 @@ type RunOutcomeEvent = Extract<RunEvent, { type: "outcome" }>;
 const HEARTBEAT_MS = 15_000;
 /** A script's source is at most 16,000 characters, so a body past this is not a script. */
 const MAX_SCRIPT_BYTES = 32 * 1024;
+/** An MCP request carries at most one script with its JSON-RPC envelope. */
+const MAX_MCP_BYTES = 2 * MAX_SCRIPT_BYTES;
 
 /**
  * Streams a run's progress as it happens and the outcome last, each as one JSON `message` event, with a comment every
@@ -102,7 +105,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     const ip = ipOf(c);
     const spent = limits.spent(ip);
     if (spent !== null) return tooMany(c, spent);
-    return c.json({ candidates: await searchTokens(scoped(ip), c.req.query("q") ?? "") } satisfies TokensResponse);
+    return c.json({ candidates: (await searchTokens(scoped(ip), c.req.query("q") ?? "")).map((h) => h.candidate) } satisfies TokensResponse);
   });
 
   app.get("/api/preview", async (c) => {
@@ -171,6 +174,12 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
       if (!pool.success) return { type: "outcome", outcome: { ok: false, error: { code: "token_not_found", message: "pool must be a Solana pool address." } } };
       return { type: "outcome", outcome: await runPlan(scoped(ip), { plan, defaulted: defaulted.data, pool: pool.data }, onProgress, signal) };
     });
+  });
+
+  // The connector. Tools that spend credits go through the client's hour and run slots, as the HTTP routes do.
+  app.all("/mcp", bodyLimit({ maxSize: MAX_MCP_BYTES, onError: (c) => c.json({ error: `An MCP request is at most ${MAX_MCP_BYTES / 1024} KB.` }, 413) }), (c) => {
+    const ip = ipOf(c);
+    return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
   // The lab reopens a run from `/?run=<id>&say=<sentence>` by loading it here.

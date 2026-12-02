@@ -7,4 +7,6 @@ export interface ServerDeps {
   readonly store: SavedStore;
   /** Unix ms. */
   readonly now: () => number;
+  /** Where the web app is served, with no trailing slash. Links a model hands a trader start here. */
+  readonly publicUrl: string;
 }

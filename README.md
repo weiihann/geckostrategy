@@ -28,7 +28,16 @@ The full app, with any Solana token and any period, needs a CoinGecko Pro API ke
 
 The address bar keeps the run and its sentence, so a reload reopens the same result. An identical run returns the stored result and spends no credits.
 
-The stress test on fresh PumpSwap launches, Jupiter orders from Phantom and the MCP server for agents live in tag `full-v1`, to be added back.
+The stress test on fresh PumpSwap launches and Jupiter orders from Phantom live in tag `full-v1`, to be added back.
+
+## Use it from the Claude app, with no API key
+
+GeckoStrategy is also an MCP connector. You ask your own Claude for the idea, on your own Claude plan. Claude writes the program, runs it here on real CoinGecko history, tells you the result, and links to the full replay in the web app.
+
+- **Claude Code**, with the server running locally: `claude mcp add --transport http geckostrategy http://localhost:8787/mcp`
+- **claude.ai, Claude Desktop and the mobile app**: add a custom connector with the server's URL, `https://<host>/mcp`, and choose no sign-in. Claude reaches connectors from Anthropic's servers, so this needs the server on a public HTTPS address. Free plans allow one custom connector.
+
+The tools are `describe_toolkit` (the rules, the toolkit and an example), `search_tokens`, `run_program` and `get_run`. A program that fails comes back with the bar time and the error, so Claude fixes it and runs it again. Anthropic does not let third-party apps sign in with a Claude subscription, so a connector is how the Claude app talks to GeckoStrategy without a key.
 
 ## How well Claude writes the programs
 
