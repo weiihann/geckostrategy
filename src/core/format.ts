@@ -83,3 +83,32 @@ export function price(x: number): string {
   }
   return `${x < 0 ? "−" : ""}0.0${SUBSCRIPT.charAt(zeros)}${String(digits).replace(/0+$/, "")}`;
 }
+
+/**
+ * A price for a sentence. At or above one cent it keeps at least two decimals, `0.10` and `1.10`, and more when
+ * typed. Below that it uses the screener notation, `0.002` and `0.0₄234`.
+ */
+export function priceText(x: number): string {
+  if (x === 0) return "0";
+  if (Math.abs(x) >= 0.01) {
+    const cents = Math.round(x * 100);
+    return Math.abs(x * 100 - cents) < 1e-9 ? (cents / 100).toFixed(2) : String(x);
+  }
+  return price(x).replace(/\.?0+$/, "");
+}
+
+/** A dollar amount for a sentence, shortened: `$100M`, `$500k`, `$1,000`. */
+export function compactUsd(x: number): string {
+  const trim = (n: number) => String(Math.round(n * 100) / 100);
+  if (x >= 1e9) return `$${trim(x / 1e9)}B`;
+  if (x >= 1e6) return `$${trim(x / 1e6)}M`;
+  if (x >= 1e4) return `$${trim(x / 1e3)}k`;
+  return usd.format(x);
+}
+
+/** A whole dollar amount without cents, `$1,000`. Amounts with cents keep two. */
+const usdWhole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+export function usdWholeAmount(x: number): string {
+  return usdWhole.format(x);
+}

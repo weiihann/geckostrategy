@@ -31,6 +31,11 @@ export interface ParseResult {
   readonly unread: readonly { readonly start: number; readonly end: number }[];
   /** What the trader must answer before a run, such as "Which token?". Any question blocks the run. */
   readonly questions: readonly string[];
+  /**
+   * JSON pointers the parser filled without a typed value, such as `/entry/lookback_hours` when the trader said
+   * only "from its high". The card marks these as defaults too. Always present on a fresh parse.
+   */
+  readonly assumed?: readonly string[];
 }
 
 /** One line of the strategy card. A value part is editable, and `path` points into the draft. */
