@@ -60,10 +60,12 @@ export function runId(strategy: Strategy, pool: string, period: { from: number; 
   return new Bun.CryptoHasher("sha256").update(JSON.stringify({ strategy, pool, period, engine: ENGINE })).digest("hex").slice(0, 20);
 }
 
-/** The stored run, parsed. Null when the id is unknown. */
+/** The stored run, parsed. Null when the id is unknown, or when it was stored in a shape this server no longer reads. */
 export function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
   const text = deps.store.get("run", id);
-  return text === null ? null : RunResultSchema.parse(JSON.parse(text));
+  if (text === null) return null;
+  const parsed = RunResultSchema.safeParse(JSON.parse(text));
+  return parsed.success ? parsed.data : null;
 }
 
 function fail(code: RunErrorCode, message: string): RunOutcome {

@@ -28,12 +28,13 @@ export function fixtureDeps(answer: Answer, nowMs: number, dbPath = ":memory:"):
 }
 
 /**
- * 24 trades from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after `fromMs` and then
- * every `spacingMs`. Each moves the log price by its SOL flow over the depth, so the engine's fit finds that depth.
+ * `count` trades (24 by default) from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after
+ * `fromMs` and then every `spacingMs`. Each moves the log price by its SOL flow over the depth, so the engine's fit
+ * finds that depth.
  */
-export function tradesFrom(fromMs: number, token: string, quote: string, spacingMs = 30_000) {
+export function tradesFrom(fromMs: number, token: string, quote: string, spacingMs = 30_000, count = 24) {
   let mid = 0.01;
-  return Array.from({ length: 24 }, (_, i) => {
+  return Array.from({ length: count }, (_, i) => {
     const side = [1, 1, -1, 1, -1, -1][i % 6] ?? 1;
     const sol = 2 + (i % 5);
     mid *= Math.exp((side * sol) / 1_000);

@@ -2,14 +2,16 @@
  * Prices one swap. The only file that knows swap arithmetic.
  *
  * Two methods, chosen per intent by what the caller has:
- * - `pool_trades`: the pool's own trades in the 15 minutes before the intent. Day-1 model, ported: a least-squares
- *   fit of depth and fee from consecutive trades, fills against 0.85 of the fitted depth. The fit fails when it is
- *   unusable or when fewer than 3 sellers traded.
+ * - `pool_trades`: the pool's trades near the intent, which the caller picks. The server reads the 15 minutes before
+ *   it, then the hour before, then that hour and the hour after; the SOL price anchors on the newest trade at or
+ *   before the order. Day-1 model, ported: a least-squares fit of depth and fee from consecutive trades, fills against
+ *   0.85 of the fitted depth. The fit fails when it is unusable, when fewer than 3 sellers traded, or when no trade
+ *   came before the order.
  * - `liquidity`: constant-product impact on half the pool's liquidity per side. Also the fallback when the fit fails;
  *   with no liquidity either, the order is refused with the fit's reason.
  * Both refuse an order over 5% of the depth they price against, except the `period_end` mark of a position still
  * held, and every order when the depth is under $1. With `end`, orders after trading stopped price on the pool's
- * liquidity at that point instead.
+ * liquidity at that point instead. Every refusal names its cause, so a rug never hides among orders that were too big.
  *
  * Both share the swap arithmetic, in USD per token:
  * - A buy of N USD pays feeUsd and swaps the rest at avgPrice, so tokens = (N - feeUsd) / avgPrice and
@@ -131,10 +133,10 @@ function swap(
   const market = intent.marketPrice;
   const sizeUsd = "usd" in amount ? amount.usd : amount.tokens * market;
   // A pool under $1 is empty, and printing its depth would read "$0.00", which looks like a bug rather than a dead pool.
-  if (depthUsd < 1) return { kind: "refused", text: "The pool has less than $1 of depth, so no order can fill." };
+  if (depthUsd < 1) return { kind: "refused", cause: "no_depth", text: "The pool has less than $1 of depth, so no order can fill." };
   // The period-end mark prices dumping everything, which a pool with depth always pays something for.
   if (sizeUsd > MAX_ORDER_SHARE * depthUsd && intent.reason !== "period_end") {
-    return { kind: "refused", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
+    return { kind: "refused", cause: "too_big", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
   }
   if ("usd" in amount) {
     const feeUsd = amount.usd * feeRate;
@@ -189,7 +191,9 @@ export function makeQuote(input: QuoteInput): QuoteFn {
   const impact: ImpactMethod = { method: "liquidity", liquidityUsd: end.liquidityUsd };
   return (intent, amount) => {
     if (intent.ts < end.fromMs) return pool(intent, amount);
-    if (end.liquidityUsd / 2 < 1) return { kind: "refused", text: "The pool had stopped trading and was drained before this order." };
+    if (end.liquidityUsd / 2 < 1) {
+      return { kind: "refused", cause: "stopped", text: "The pool had stopped trading before this order, and CoinGecko reads under $1 left in it." };
+    }
     return swap(intent, amount, feeRate, end.liquidityUsd / 2, impact);
   };
 }
@@ -205,9 +209,9 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
     // Trades that cannot fit a depth leave the pool's liquidity to price the order; only with neither is it refused.
     const depth = near !== undefined && near.length > 0 ? tradeDepth(intent, feeRate, near) : null;
     if (depth?.ok) return swap(intent, amount, feeRate, depth.depthUsd, { method: "pool_trades", trades: depth.trades });
-    if (liquidityUsd === null || liquidityUsd <= 0) {
-      return { kind: "refused", text: depth?.ok === false ? depth.reason : "The pool has no liquidity to price this order against." };
-    }
+    if (depth?.ok === false && (liquidityUsd === null || liquidityUsd <= 0)) return { kind: "refused", cause: "unpriced", text: depth.reason };
+    if (liquidityUsd === null) return { kind: "refused", cause: "unpriced", text: "The pool has no liquidity to price this order against." };
+    if (liquidityUsd <= 0) return { kind: "refused", cause: "no_depth", text: "The pool has no liquidity to price this order against." };
     return swap(intent, amount, feeRate, liquidityUsd / 2, { method: "liquidity", liquidityUsd });
   };
 }

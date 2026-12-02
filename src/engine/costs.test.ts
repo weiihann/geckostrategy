@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Intent } from "./api";
+import type { Intent, Quote, QuoteFn } from "./api";
 import { fitPoolDepth, makeQuote, type PoolTrade } from "./costs";
 
 const intent = (side: "buy" | "sell", marketPrice: number, ts = 1_700_000_000_000): Intent => ({
@@ -64,25 +64,15 @@ describe("makeQuote on liquidity", () => {
     expect(q.impactUsd).toBeCloseTo(40, 9);
   });
 
-  test("refuses an order over 5% of the depth on one side", () => {
+  test("an order up to 5% of one side fills, and a cent more is refused for size", () => {
     const quote = makeQuote({ feeBps: 0, liquidityUsd: 52_000 });
     expect(quote(intent("buy", 1), { usd: 1300 }).kind).toBe("filled");
-    expect(quote(intent("buy", 1), { usd: 1301 })).toEqual({ kind: "refused", text: "The order is over 5% of the pool's depth ($26k)." });
-    expect(quote(intent("sell", 1.3), { tokens: 1001 }).kind).toBe("refused");
-    expect(makeQuote({ feeBps: 0, liquidityUsd: 0.004 })(intent("buy", 1), { usd: 1000 })).toEqual({
-      kind: "refused",
-      text: "The pool has less than $1 of depth, so no order can fill.",
-    });
+    expect(quote(intent("buy", 1), { usd: 1301 }).kind).toBe("refused");
   });
 
   test("no fee for the pool charges 25 bps", () => {
     const q = makeQuote({ feeBps: null, liquidityUsd: 1e15 })(intent("buy", 1), { usd: 1000 });
     expect(q.kind === "filled" && q.feeUsd).toBe(2.5);
-  });
-
-  test("a pool with no liquidity refuses", () => {
-    expect(makeQuote({ feeBps: 30, liquidityUsd: null })(intent("buy", 1), { usd: 100 }).kind).toBe("refused");
-    expect(makeQuote({ feeBps: 30, liquidityUsd: 0 })(intent("sell", 1), { tokens: 100 }).kind).toBe("refused");
   });
 });
 
@@ -122,11 +112,11 @@ describe("makeQuote on the pool's trades", () => {
     if (withLiquidity.kind !== "filled") throw new Error(withLiquidity.text);
     expect(withLiquidity.impact).toEqual({ method: "liquidity", liquidityUsd: 52_000 });
     expect(withLiquidity.avgPrice / marketPrice).toBeCloseTo(1 + 1000 / 26_000, 12);
-    expect(makeQuote({ feeBps: 0, liquidityUsd: null, trades: near })(intent("buy", marketPrice, ts), { usd: 1000 })).toEqual({ kind: "refused", text: reason });
+    expect(makeQuote({ feeBps: 0, liquidityUsd: null, trades: near })(intent("buy", marketPrice, ts), { usd: 1000 })).toEqual({ kind: "refused", cause: "unpriced", text: reason });
   });
 
   test("an order over 5% of a fitted depth is refused, not sent to the liquidity", () => {
-    expect(quote(intent("buy", marketPrice, ts), { usd: 4400 })).toEqual({ kind: "refused", text: "The order is over 5% of the pool's depth ($85k)." });
+    expect(quote(intent("buy", marketPrice, ts), { usd: 4400 })).toEqual({ kind: "refused", cause: "too_big", text: "The order is over 5% of the pool's depth ($85k)." });
   });
 
   test("a window that reaches past the fill prices from the last trade at or before it", () => {
@@ -173,5 +163,49 @@ describe("makeQuote on the pool's trades", () => {
       ok: false,
       reason: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order.",
     });
+  });
+});
+
+// Each refusal names why, so a stress test can tell a rug from an order that was too big.
+describe("refusal causes", () => {
+  const ts = 1_700_000_000_000;
+  test.each<{ name: string; quote: QuoteFn; order: Intent; amount: { usd: number } | { tokens: number }; refusal: Quote }>([
+    {
+      name: "over 5% of the depth is too big",
+      quote: makeQuote({ feeBps: 0, liquidityUsd: 52_000 }),
+      order: intent("sell", 1.3),
+      amount: { tokens: 1001 },
+      refusal: { kind: "refused", cause: "too_big", text: "The order is over 5% of the pool's depth ($26k)." },
+    },
+    {
+      name: "under $1 of depth is no depth",
+      quote: makeQuote({ feeBps: 0, liquidityUsd: 0.004 }),
+      order: intent("buy", 1),
+      amount: { usd: 1000 },
+      refusal: { kind: "refused", cause: "no_depth", text: "The pool has less than $1 of depth, so no order can fill." },
+    },
+    {
+      name: "a pool with no liquidity left is no depth",
+      quote: makeQuote({ feeBps: 30, liquidityUsd: 0 }),
+      order: intent("sell", 1),
+      amount: { tokens: 100 },
+      refusal: { kind: "refused", cause: "no_depth", text: "The pool has no liquidity to price this order against." },
+    },
+    {
+      name: "no trades to fit and no liquidity known is unpriced",
+      quote: makeQuote({ feeBps: 30, liquidityUsd: null }),
+      order: intent("buy", 1),
+      amount: { usd: 100 },
+      refusal: { kind: "refused", cause: "unpriced", text: "The pool has no liquidity to price this order against." },
+    },
+    {
+      name: "an order once trading stopped, with under $1 left, is stopped",
+      quote: makeQuote({ feeBps: 0, fitted: { depthUsd: 1e9, trades: 40 }, end: { liquidityUsd: 0.5, fromMs: ts } }),
+      order: intent("buy", 1, ts),
+      amount: { usd: 100 },
+      refusal: { kind: "refused", cause: "stopped", text: "The pool had stopped trading before this order, and CoinGecko reads under $1 left in it." },
+    },
+  ])("$name", ({ quote, order, amount, refusal }) => {
+    expect(quote(order, amount)).toEqual(refusal);
   });
 });

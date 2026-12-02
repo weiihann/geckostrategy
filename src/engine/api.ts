@@ -1,4 +1,4 @@
-import type { Candle, FillReason, ImpactMethod, Metrics, Note, Skip, Trade } from "../core/result";
+import type { Candle, FillReason, ImpactMethod, Metrics, Note, Skip, SkipCause, Trade } from "../core/result";
 import type { Strategy } from "../core/strategy";
 
 /**
@@ -74,7 +74,7 @@ export type Quote =
       readonly impactUsd: number;
       readonly impact: ImpactMethod;
     }
-  | { readonly kind: "refused"; readonly text: string };
+  | { readonly kind: "refused"; readonly cause: SkipCause; readonly text: string };
 
 /** Prices one swap: USD to spend for a buy, tokens to sell for a sell. Built by the server from data it fetched. */
 export type QuoteFn = (intent: Intent, amount: { readonly usd: number } | { readonly tokens: number }) => Quote;

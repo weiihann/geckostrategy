@@ -114,10 +114,20 @@ export interface Note {
   readonly text: string;
 }
 
+/**
+ * Why an order could not fill.
+ * - `stopped`: the pool had stopped trading before the order, and CoinGecko reads under $1 left in it.
+ * - `too_big`: the order is over 5% of the depth it was priced against.
+ * - `no_depth`: the pool has under $1 of depth.
+ * - `unpriced`: neither the pool's trades nor its liquidity could price the order.
+ */
+export type SkipCause = "stopped" | "too_big" | "no_depth" | "unpriced";
+
 /** A buy or sell the engine could not make, for example an order above 5% of the pool's depth. */
 export interface Skip {
   readonly ts: number;
   readonly side: "buy" | "sell";
+  readonly cause: SkipCause;
   readonly text: string;
 }
 
@@ -162,6 +172,9 @@ export type StressRow = {
   readonly dead: boolean;
 } & (
   | { readonly kind: "tested"; readonly pnlPct: number; readonly trades: number; readonly exit: FillReason | "open" }
+  /** The pool had stopped trading before the rule's first buy, so the rule never got in. Rugs land here, not in skipped. */
+  | { readonly kind: "stopped"; readonly text: string }
+  /** The rule could not get in for another reason: the order was too big, or nothing could price it. */
   | { readonly kind: "skipped"; readonly text: string }
 );
 
@@ -199,6 +212,8 @@ export interface StressResult {
 
 export interface StressSummary {
   readonly tested: number;
+  /** Launches that had stopped trading before the rule's first buy. Counted apart from `skipped`, so rugs stay visible. */
+  readonly stopped: number;
   readonly skipped: number;
   readonly profitable: number;
   readonly medianPct: number | null;

@@ -75,21 +75,23 @@ The stress test moves a rule onto 120 PumpSwap launches picked from the recorder
 
 **A new pool's first print is a seed trade.** ABR's first hourly candle opened at 0.0000305 and closed at 8.2. Nobody could buy at that open, so a buy at launch fills at the close of the first candle.
 
-**At minute resolution, entry speed decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100, on two samples of 120 launches:
+**At minute resolution, entry speed decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100, on the recorder's sample of 120 launches from 1,916 recorded 1 Dec 09:56 to 2 Dec 00:00 UTC:
 
-| Sample | Buy | Tested | Made money | Median |
+| Buy | Stopped trading before the buy | Tested | Made money | Median |
 |---|---|---|---|---|
-| Recorder, 1,916 launches, 1 Dec 09:56 to 2 Dec 00:00 UTC | Within a minute, a median 32 s after creation | 79 | 56 | +25.0% |
-| | An hour after launch | 25 | 12 | −11.6% |
-| Megafilter, 2,884 launches on 1 Dec | Within a minute | 70 | 50 | +24.8% |
-| | An hour after launch | 28 | 13 | −13.8% |
+| Within a minute, a median 28 s after creation | 0 | 85 | 61 | +25.0% |
+| An hour after launch | 57 | 25 | 12 | −11.9% |
 
-The close of a launch's first minute sits a median 21% below the typical close of minutes 2 to 10. Only 5 of 56 such entries sat below half of it, so this is real early trading, not a lone seed print. 42 of the 56 take profits fired within 5 minutes of the buy. The stress panel therefore shows both passes for a rule that buys at launch, and a note gives the entry's speed.
+A second sample, 120 of the 2,884 launches megafilter listed for 1 Dec, agreed before launch depth moved to the earliest trades: 50 of 70 at +24.8% within a minute, and 13 of 28 at −13.8% an hour after.
+
+A probe of the first run's 56 take-profit entries found the close of a launch's first minute a median 21% below the typical close of minutes 2 to 10. Only 5 of the 56 sat below half of it, so this is real early trading, not a lone seed print. In the current run, 46 of the 61 take profits fired within 5 minutes of the buy. The stress panel therefore shows both passes for a rule that buys at launch, and a note gives the entry's speed.
 
 The first version of the late pass bought at the close of the UTC hour that held the launch, which falls anywhere from 0 to 60 minutes in. It read 19 of 39 at a median of −1.8% on the recorder sample and +23.4% on the megafilter sample. A numbers review caught the mislabel, and the late pass now starts a full hour after launch. Both samples then agree.
 
-**A pool that stops trading has usually been drained.** In that first late pass, 45 of the 120 launches had stopped trading and ended with under $1 of reserve before the buy. Those buys used to fill on launch depth and be marked at −100%. They are now refused, because the order would meet an empty pool. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
+**A pool that stops trading has been drained.** A buy placed after a pool's last trade, on a pool CoinGecko reads under $1 at the end, used to fill on launch depth and be marked at −100%. It is now refused, and the launch is counted as stopped trading before the buy, apart from orders that were too big, so rugs stay visible. The read holds: a fresh `include_composition` call on 65 such pools found under $1 on the quote side for all 65, read 6.9 to 19.9 hours after their last trade. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
 
-**Untested launches lean toward rugs.** 18 of the recorder sample's launches had too few or too erratic trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
+**Launch depth comes from the earliest trades.** The trades API returns a window's newest 300 trades, so a busy launch's first hour gave only its last minutes, after the opening pump. Depth now fits from the first 10 minutes, widening to an hour and then six only while fewer than 30 trades come back.
+
+**Untested launches lean toward rugs.** 15 of the recorder sample's launches had too few or too erratic trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
 
 Each launch is cached once its window closes at the end of a UTC day, so a repeated stress test spends nothing. The window is short so far, because the recorder started on 1 Dec.

@@ -338,8 +338,14 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
             const exit = last.open ? "open" : (last.sells.at(-1)?.reason ?? "open");
             rows.push({ ...base, kind: "tested", pnlPct: sim.books.metrics.pnlPct, trades: sim.books.metrics.trades, exit });
           } else {
-            const why = sim.books.skips[0]?.text ?? sim.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
-            rows.push({ ...base, kind: "skipped", text: why ?? "The entry never fired." });
+            const firstSkip = sim.books.skips.find((s) => s.side === "buy");
+            if (firstSkip?.cause === "stopped") {
+              // A pool that had stopped trading drained before the rule got in: a rug, which stays visible apart from orders that were merely too big.
+              rows.push({ ...base, kind: "stopped", text: firstSkip.text });
+            } else {
+              const why = sim.books.skips[0]?.text ?? sim.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
+              rows.push({ ...base, kind: "skipped", text: why ?? "The entry never fired." });
+            }
           }
         }
         if ((i + 1) % STRESS_EVERY === 0 || i + 1 === total) {
@@ -377,7 +383,8 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           rows,
           summary: {
             tested: pnl.length,
-            skipped: rows.length - pnl.length,
+            stopped: rows.filter((r) => r.kind === "stopped").length,
+            skipped: rows.filter((r) => r.kind === "skipped").length,
             profitable: pnl.filter((p) => p > 0).length,
             medianPct: quantile(pnl, 0.5),
             p10Pct: quantile(pnl, 0.1),

@@ -366,7 +366,7 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 .head p { margin: 3px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.5; max-width: 72ch; }
 .head p.sub { font-size: 15.5px; color: var(--ink); font-weight: 700; margin-top: 6px; }
 .head p.entries { font-size: 14px; color: var(--ink); margin-top: 6px; padding: 8px 12px; background: var(--canvas); border-radius: 8px; max-width: none; }
-.funnel { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
 .f { background: var(--canvas); border-radius: 10px; padding: 12px 14px; }
 .f .n { font-size: 24px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
 .f .l { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; line-height: 1.4; }
@@ -374,6 +374,8 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 .waffle i { display: block; aspect-ratio: 1; border-radius: 2.5px; background: var(--line-2); }
 .waffle i.tp { background: #2f9e5b; } .waffle i.stop { background: #d9604f; } .waffle i.open { background: #cdc7bb; } .waffle i.other { background: var(--accent); }
 .waffle i.skip, .legend i.skip { background: repeating-linear-gradient(135deg, #ddd7cc 0 3px, #f1ede6 3px 6px); }
+/* Stopped before the buy: the launches that rugged. Dark and solid, so they never blend into the pale "couldn't fill" stripes. */
+.waffle i.stopped, .legend i.stopped { background: #5a5148; }
 .waffle.skeleton i { background: var(--line); animation: pulse 1.4s ease-in-out infinite; }
 .waffle.skeleton i:nth-child(3n) { animation-delay: .2s; } .waffle.skeleton i:nth-child(3n + 1) { animation-delay: .4s; }
 @keyframes pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }

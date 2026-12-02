@@ -112,7 +112,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
       const usd = strategy.size.amount * (strategy.size.currency === "SOL" ? solUsd(intent.ts) : 1);
       const q = quote(intent, { usd });
       if (q.kind === "refused") {
-        skips.push({ ts: intent.ts, side: "buy", text: q.text });
+        skips.push({ ts: intent.ts, side: "buy", cause: q.cause, text: q.text });
         continue;
       }
       const tokens = (usd - q.feeUsd) / q.avgPrice;
@@ -133,7 +133,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     const tokens = intent.portion === null || intent.portion === "rest" ? book.tokens : Math.min(book.tokens, intent.portion * book.bought);
     const q = quote(intent, { tokens });
     if (q.kind === "refused") {
-      skips.push({ ts: intent.ts, side: "sell", text: `The sell at ${utc(intent.ts)} could not fill, so the tokens are still held. ${q.text}` });
+      skips.push({ ts: intent.ts, side: "sell", cause: q.cause, text: `The sell at ${utc(intent.ts)} could not fill, so the tokens are still held. ${q.text}` });
       book.stuck = true;
       continue;
     }

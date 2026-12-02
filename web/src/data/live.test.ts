@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../../../src/core/api";
-import type { RunOutcome, RunResult, StressOutcome } from "../../../src/core/result";
+import type { RunOutcome, RunResult, StressOutcome, StressResult } from "../../../src/core/result";
 import { complete, decodeParam, SizeSchema, StrategySchema } from "../../../src/core/strategy";
 import type { Defaulted, Strategy } from "../../../src/core/strategy";
 import { parseStrategy } from "../../../src/parse";
@@ -140,5 +140,37 @@ describe("rate limits", () => {
   test("a 429 on the preview fails with the server's message", async () => {
     const live = createLiveSource({ fetch: tooMany, openStream: fakeStreams().open });
     await expect(live.preview("EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx", { type: "last_days", days: 90 })).rejects.toThrow(LIMIT);
+  });
+});
+
+describe("stopped launches", () => {
+  test("a launch that stopped trading before the buy, and the stopped counts, survive the trip from the server", async () => {
+    const { result } = await realRun();
+    const summary = { tested: 1, stopped: 1, skipped: 1, profitable: 1, medianPct: 25, p10Pct: 25, p90Pct: 25 };
+    const stress: StressResult = {
+      id: "s1",
+      engine: result.engine,
+      strategy: result.strategy,
+      conversion: [],
+      universe: { from: 0, to: 3_600_000, pools: 3, dead: 1, source: "recorder", deadAfterHours: 6 },
+      rows: [
+        { pool: "A", symbol: "AAA", launchedAt: 0, dead: false, kind: "tested", pnlPct: 25, trades: 1, exit: "take_profit" },
+        { pool: "B", symbol: "BBB", launchedAt: 0, dead: true, kind: "stopped", text: "The pool stopped trading 3 minutes after launch, before the buy." },
+        { pool: "C", symbol: "CCC", launchedAt: 0, dead: false, kind: "skipped", text: "The order is over 5% of the pool's depth ($840)." },
+      ],
+      summary,
+      lateEntry: { entryText: "Bought within a minute of launch", text: "Bought an hour after launch", summary: { ...summary, stopped: 2, tested: 0, profitable: 0, medianPct: null, p10Pct: null, p90Pct: null } },
+      credits: 0,
+    };
+    const streams = fakeStreams();
+    const live = createLiveSource({ fetch: noFetch, openStream: streams.open });
+    const pending = live.stress({ runId: "s1", size: { amount: 100, currency: "USD" } }, () => undefined);
+    streams.last().message(JSON.stringify({ type: "outcome", outcome: { ok: true, result: stress } }));
+    const outcome = await pending;
+    expect(outcome).toEqual({ ok: true, result: JSON.parse(JSON.stringify(stress)) });
+    if (!outcome.ok) throw new Error("the stress outcome did not parse");
+    expect(outcome.result.rows.filter((r) => r.kind === "stopped").map((r) => r.symbol)).toEqual(["BBB"]);
+    expect(outcome.result.summary.stopped).toBe(1);
+    expect(outcome.result.lateEntry?.summary.stopped).toBe(2);
   });
 });

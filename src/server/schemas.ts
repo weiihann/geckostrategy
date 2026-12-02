@@ -87,7 +87,12 @@ const MetricsSchema: z.ZodType<Metrics> = z.object({
 });
 
 const NoteSchema: z.ZodType<Note> = z.object({ level: z.enum(["info", "warn"]), code: z.string(), text: z.string() });
-const SkipSchema: z.ZodType<Skip> = z.object({ ts: num, side: z.enum(["buy", "sell"]), text: z.string() });
+const SkipSchema: z.ZodType<Skip> = z.object({
+  ts: num,
+  side: z.enum(["buy", "sell"]),
+  cause: z.enum(["stopped", "too_big", "no_depth", "unpriced"]),
+  text: z.string(),
+});
 
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),

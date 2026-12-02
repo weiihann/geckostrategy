@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Metrics, Skip } from "../core/result";
+import type { Metrics, Skip, SkipCause } from "../core/result";
 import type { Exit, Strategy } from "../core/strategy";
 import type { Market, QuoteFn } from "./api";
 import { makeQuote } from "./costs";
@@ -117,11 +117,11 @@ describe("ledger", () => {
   const dead = { ...market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.1, 1, 1.04)])), to: T0 + 10 * HOUR };
   const launch = { feeBps: 0, fitted: { depthUsd: 1e12, trades: 40 } } as const;
   const stopped = (T0 + 2 * HOUR) * 1000;
-  test.each<{ name: string; liquidityUsd: number; skips: string[]; open: boolean; valueUsd: number; impactUsd: number }>([
+  test.each<{ name: string; liquidityUsd: number; skips: [SkipCause, string][]; open: boolean; valueUsd: number; impactUsd: number }>([
     {
-      name: "drained: the 6-hour sell is refused, the tokens are stuck, and they value at $0",
+      name: "under $1 left: the 6-hour sell is refused as stopped, the tokens are stuck, and they value at $0",
       liquidityUsd: 0,
-      skips: ["The sell at Nov 15, 07:00 UTC could not fill, so the tokens are still held. The pool had stopped trading and was drained before this order."],
+      skips: [["stopped", "The sell at Nov 15, 07:00 UTC could not fill, so the tokens are still held. The pool had stopped trading before this order, and CoinGecko reads under $1 left in it."]],
       open: true,
       valueUsd: 0,
       impactUsd: 0,
@@ -138,7 +138,7 @@ describe("ledger", () => {
   ])("a dead pool's time exit, $name", ({ liquidityUsd, skips, open, valueUsd, impactUsd }) => {
     const s = strategy({ type: "at_start" }, [{ type: "after_hours", hours: 6 }]);
     const l = books(s, dead, makeQuote({ ...launch, end: { liquidityUsd, fromMs: stopped } }));
-    expect(l.skips.map((x) => x.text)).toEqual(skips);
+    expect(l.skips.map((x) => [x.cause, x.text])).toEqual(skips);
     const [t] = l.trades;
     expect(t?.open).toBe(open);
     expect(t?.valueUsd).toBeCloseTo(valueUsd, 3);
@@ -147,10 +147,12 @@ describe("ledger", () => {
     expect(l.equity.at(-1)?.[1]).toBeCloseTo(valueUsd - 1000, 3);
   });
 
-  test("a pool that traded one hour and was drained: the start buy at its close is a skip, not a loss", () => {
+  test("a pool that traded one hour with under $1 left: the start buy at its close is a skip, not a loss", () => {
     const oneHour = { ...market(hours([candle(1, 1.1, 0.95, 1)])), to: T0 + 10 * HOUR };
     const l = books(strategy({ type: "at_start" }, []), oneHour, makeQuote({ ...launch, end: { liquidityUsd: 0, fromMs: (T0 + HOUR) * 1000 } }));
-    expect(l.skips).toEqual([{ ts: (T0 + HOUR) * 1000, side: "buy", text: "The pool had stopped trading and was drained before this order." }]);
+    expect(l.skips).toEqual([
+      { ts: (T0 + HOUR) * 1000, side: "buy", cause: "stopped", text: "The pool had stopped trading before this order, and CoinGecko reads under $1 left in it." },
+    ]);
     expect(l.trades).toEqual([]);
     expect(l.metrics).toMatchObject({ pnlUsd: 0, trades: 0, maxInvestedUsd: 0 });
   });
@@ -162,14 +164,14 @@ describe("ledger", () => {
     {
       name: "a refused buy is a skip and opens no position",
       quote: drained,
-      skip: { ts: (T0 + HOUR) * 1000, side: "buy", text: thin },
+      skip: { ts: (T0 + HOUR) * 1000, side: "buy", cause: "no_depth", text: thin },
       trades: [],
       metrics: { pnlUsd: 0, pnlPct: 0, maxInvestedUsd: 0, trades: 0, wins: 0, losses: 0 },
     },
     {
       name: "a refused sell after a rug is stuck: open, marked at zero, and a losing trade",
       quote: (intent, amount) => (intent.side === "sell" ? drained : free)(intent, amount),
-      skip: { ts: (T0 + HOUR) * 1000, side: "sell", text: `The sell at Nov 15, 01:00 UTC could not fill, so the tokens are still held. ${thin}` },
+      skip: { ts: (T0 + HOUR) * 1000, side: "sell", cause: "no_depth", text: `The sell at Nov 15, 01:00 UTC could not fill, so the tokens are still held. ${thin}` },
       // The pool has under $1 left, so even the period-end mark gets nothing for the 1,000 tokens.
       trades: [[true, 0, -1000]],
       metrics: { pnlUsd: -1000, pnlPct: -100, realizedUsd: 0, unrealizedUsd: -1000, maxInvestedUsd: 1000, trades: 1, wins: 0, losses: 1 },
@@ -185,16 +187,17 @@ describe("ledger", () => {
 
   // Buys fill free; every sell meets $2,000 of liquidity, $1,000 a side, so a sell of 1,000 tokens is over 5% and refused.
   const sellsTooBig: QuoteFn = (intent, amount) => (intent.side === "sell" ? makeQuote({ feeBps: 0, liquidityUsd: 2_000 }) : free)(intent, amount);
-  test.each<{ name: string; exits: Exit[]; ledgerNotes: string[] }>([
-    { name: "the stop is refused for size, so only the ledger knows it is held", exits: [{ type: "loss_pct", pct: 10 }], ledgerNotes: ["still_holding", "marked_at_exit"] },
-    { name: "a half take profit is refused for size, and the timeline already holds the rest", exits: [{ type: "gain_pct", pct: 100, portion: 0.5 }], ledgerNotes: ["still_holding", "marked_at_exit"] },
-    { name: "no sell was tried, so the timeline alone names it", exits: [], ledgerNotes: [] },
-  ])("a position held at the end is named once: $name", ({ exits, ledgerNotes }) => {
+  test.each<{ name: string; exits: Exit[]; causes: SkipCause[]; ledgerNotes: string[] }>([
+    { name: "the stop is refused for size, so only the ledger knows it is held", exits: [{ type: "loss_pct", pct: 10 }], causes: ["too_big"], ledgerNotes: ["still_holding", "marked_at_exit"] },
+    { name: "a half take profit is refused for size, and the timeline already holds the rest", exits: [{ type: "gain_pct", pct: 100, portion: 0.5 }], causes: ["too_big"], ledgerNotes: ["still_holding", "marked_at_exit"] },
+    { name: "no sell was tried, so the timeline alone names it", exits: [], causes: [], ledgerNotes: [] },
+  ])("a position held at the end is named once: $name", ({ exits, causes, ledgerNotes }) => {
     const s = strategy({ type: "at_start" }, exits);
     const m = market(hours([candle(1, 1.05, 0.98, 1), candle(0.8, 2.1, 0.75, 2)]));
     const t = run(s, m);
     const l = ledger(s, t.intents, m, sellsTooBig, solAt20);
     expect(l.trades.map((x) => x.open)).toEqual([true]);
+    expect(l.skips.map((x) => x.cause)).toEqual(causes);
     expect(l.notes.map((n) => n.code)).toEqual(ledgerNotes);
     const codes = mergeNotes(t.notes, l.notes).map((n) => n.code);
     expect(codes.filter((c) => c === "still_holding" || c === "marked_at_exit").sort()).toEqual(["marked_at_exit", "still_holding"]);
@@ -203,7 +206,7 @@ describe("ledger", () => {
   test("after a refused buy, the next position is the first trade", () => {
     const s = strategy({ type: "price", op: "touch", usd: 1 }, [{ type: "price", op: "touch", usd: 1.2, portion: "rest" }], { repeat: "every_time" });
     const m = market(hours([candle(1.5, 1.6, 0.9, 1.1), candle(1.1, 1.25, 1.05, 1.2), candle(1.15, 1.15, 0.95, 1.1), candle(1.1, 1.25, 1.05, 1.2)]));
-    const first: QuoteFn = (intent, amount) => (intent.position === 1 ? { kind: "refused", text: "No liquidity." } : free(intent, amount));
+    const first: QuoteFn = (intent, amount) => (intent.position === 1 ? { kind: "refused", cause: "unpriced", text: "No liquidity." } : free(intent, amount));
     const l = books(s, m, first);
     expect(l.skips.map((x) => [(x.ts / 1000 - T0) / HOUR, x.side])).toEqual([[0, "buy"]]);
     expect(l.trades.map((t) => [t.n, t.buys[0]?.ts, t.pnlUsd])).toEqual([[1, (T0 + 2 * HOUR) * 1000, 200]]);

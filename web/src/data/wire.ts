@@ -91,7 +91,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   candles: z.array(CandleSchema),
   equity: z.array(z.tuple([num, num])),
   trades: z.array(TradeSchema),
-  skips: z.array(z.object({ ts: num, side: z.enum(["buy", "sell"]), text: z.string() })),
+  skips: z.array(z.object({ ts: num, side: z.enum(["buy", "sell"]), cause: z.enum(["stopped", "too_big", "no_depth", "unpriced"]), text: z.string() })),
   metrics: z.object({
     pnlUsd: num,
     pnlPct: num,
@@ -116,10 +116,11 @@ const RowBase = z.object({ pool: z.string(), symbol: z.string(), launchedAt: num
 
 const StressRowSchema: z.ZodType<StressRow> = z.discriminatedUnion("kind", [
   RowBase.extend({ kind: z.literal("tested"), pnlPct: num, trades: num, exit: z.union([FillReasonSchema, z.literal("open")]) }),
+  RowBase.extend({ kind: z.literal("stopped"), text: z.string() }),
   RowBase.extend({ kind: z.literal("skipped"), text: z.string() }),
 ]);
 
-const SummarySchema: z.ZodType<StressSummary> = z.object({ tested: num, skipped: num, profitable: num, medianPct: nullableNum, p10Pct: nullableNum, p90Pct: nullableNum });
+const SummarySchema: z.ZodType<StressSummary> = z.object({ tested: num, stopped: num, skipped: num, profitable: num, medianPct: nullableNum, p10Pct: nullableNum, p90Pct: nullableNum });
 
 const StressResultSchema: z.ZodType<StressResult> = z.object({
   id: z.string(),

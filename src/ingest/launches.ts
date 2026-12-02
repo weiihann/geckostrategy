@@ -19,7 +19,7 @@ export const STRESS_POOLS = 120;
  * abandoned, and a longer silence could never show in a pool under a day old.
  */
 export const DEAD_HOURS = 6;
-/** The first hour holds fewer than this many trades, so the fit reads the first six hours instead. */
+/** A window holding fewer than this many trades widens to the next, up to six hours. */
 const MIN_FIT_TRADES = 30;
 
 /** Who wrote a launch down: the hourly recorder, or a megafilter listing made when the recorder had nothing. */
@@ -132,17 +132,26 @@ export function sampleLaunches<T extends { readonly pool: string; readonly creat
 }
 
 /**
- * A pool's depth fitted from its own trades in the hour after creation, or the six hours when the first hour holds
- * fewer than 30 trades. The reserve CoinGecko reports for a minutes-old pool is often under $1 while the pool trades
- * tens of thousands of dollars, so nothing here reads it. `from` and `to` are the unix ms window the trades came from,
- * and `lastTradeAt` the newest trade in it, which is the pool's last trade when the pool stopped inside the window.
+ * A pool's depth fitted from its own trades just after creation: the first 10 minutes, widened to the first hour and
+ * then six only while fewer than 30 trades come back. The API answers the newest 300 trades of a window, so on a busy
+ * launch a wide first read would hold only the end of the window, after the opening pump; reading narrow first keeps
+ * the fit near the at-launch buy. `full` says the page held 300 trades and older ones in the window went unread. The
+ * reserve CoinGecko reports for a minutes-old pool is often under $1 while the pool trades tens of thousands of
+ * dollars, so nothing here reads it. `from` and `to` are the unix ms window the trades came from, and `lastTradeAt` the
+ * newest trade in it, which is the pool's last trade when the pool stopped inside the window.
  */
-export type LaunchDepth = { readonly trades: number; readonly from: number; readonly to: number; readonly lastTradeAt: number | null } & (
-  | { readonly depthUsd: number; readonly refused: null }
-  | { readonly depthUsd: null; readonly refused: string }
-);
+export type LaunchDepth = {
+  readonly trades: number;
+  readonly from: number;
+  readonly to: number;
+  readonly lastTradeAt: number | null;
+  readonly full: boolean;
+} & ({ readonly depthUsd: number; readonly refused: null } | { readonly depthUsd: null; readonly refused: string });
 
 const median = (xs: readonly number[]): number | undefined => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+/** How far after creation the depth fit reads, narrowest first. */
+const DEPTH_WINDOWS_MS = [10 * 60_000, HOUR_MS, 6 * HOUR_MS];
 
 /**
  * Fits depth with the engine's own fit on the pool's trades after creation, never reading past `untilMs`: the trades
@@ -150,16 +159,18 @@ const median = (xs: readonly number[]): number | undefined => [...xs].sort((a, b
  * over its SOL leg.
  */
 export async function launchDepth(client: CoinGeckoGet, args: { pool: PoolAddress; createdAt: number; untilMs: number }): Promise<ApiResult<LaunchDepth>> {
-  let window = { from: args.createdAt, to: args.createdAt + HOUR_MS };
+  let window = { from: args.createdAt, to: args.createdAt };
   let trades: Trade[] = [];
-  for (const hours of [1, 6]) {
-    window = { from: args.createdAt, to: Math.min(args.createdAt + hours * HOUR_MS, args.untilMs) };
+  let full = false;
+  for (const span of DEPTH_WINDOWS_MS) {
+    window = { from: args.createdAt, to: Math.min(args.createdAt + span, args.untilMs) };
     const r = await allTrades(client, { pool: args.pool, from: window.from, to: window.to, maxPages: 1 });
     if (r.kind === "error") return r;
     trades = r.data.items;
+    full = !r.data.exhausted;
     if (trades.length >= MIN_FIT_TRADES || window.to === args.untilMs) break;
   }
-  const base = { trades: trades.length, ...window, lastTradeAt: trades.length === 0 ? null : Math.max(...trades.map((t) => t.ts)) };
+  const base = { trades: trades.length, ...window, full, lastTradeAt: trades.length === 0 ? null : Math.max(...trades.map((t) => t.ts)) };
   const usdPerSol = median(trades.map((t) => t.volumeUsd / (t.kind === "buy" ? t.fromAmount : t.toAmount)).filter((x) => Number.isFinite(x) && x > 0));
   if (usdPerSol === undefined) {
     return { kind: "ok", data: { ...base, depthUsd: null, refused: `${trades.length === 0 ? "No" : "No priced"} trades in the six hours after launch to fit the pool's depth.` } };

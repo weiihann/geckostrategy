@@ -135,7 +135,7 @@ describe("the stress test", () => {
     expect(result.rows[0]).toMatchObject({ kind: "tested", exit: "take_profit" });
     expect(result.lateEntry?.entryText).toBe("Bought within a minute of launch");
     expect(result.lateEntry?.text).toBe("Bought an hour after launch");
-    expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 1 });
+    expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 0, stopped: 1 });
   });
 
   test("the entry speed note counts how long after launch the buy came and how fast take profits fired", async () => {
@@ -179,6 +179,19 @@ describe("a stress test on a server the recorder never ran on", () => {
 
 describe("the stress test's honesty", () => {
   const atLaunch: Strategy = { ...base, entry: { type: "at_start" }, period: { type: "since_launch" } };
+
+  test("a launch that stopped trading before the first buy is a stopped row in both passes, not a skipped one", async () => {
+    // Two dozen trades in the 12 seconds after creation, then nothing: the first minute closes after the last trade.
+    const rugged: LaunchScene = {
+      hourly: [[LAUNCH_HOUR, 1, 1.01, 0.99, 1, 50]],
+      minutes: [[LAUNCH_HOUR, 1, 1.01, 0.99, 1, 5]],
+      trades: (from) => tradesFrom(from - 29_000, TOKEN, QUOTE, 500),
+    };
+    const result = await stressOn(launchDeps(recorder(), rugged), atLaunch);
+    expect(result.rows[0]?.kind).toBe("stopped");
+    expect(result.summary).toMatchObject({ tested: 0, skipped: 0, stopped: 1 });
+    expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 0, stopped: 1 });
+  });
 
   test("the comparison buys at the first minute close an hour or more after launch, not at the next hour's close", async () => {
     const result = await stressOn(launchDeps(recorder(), KEPT_TRADING), atLaunch);

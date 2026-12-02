@@ -5,7 +5,7 @@ description: Backtest a Solana trader's rule (entry, take profit, stop, trailing
 
 # GeckoStrategy
 
-GeckoStrategy runs one trading rule on one Solana pool's real history. Hourly CoinGecko candles scan the period, minute candles time each trigger, and 15-second candles split a take profit from a stop that share a minute. Price impact comes from the pool's own trades in the 15 minutes before each fill, from April 2025 on, and from the pool's liquidity before that. Every fill says which method priced it.
+GeckoStrategy runs one trading rule on one Solana pool's real history. Hourly CoinGecko candles scan the period, minute candles time each trigger, and 15-second candles split a take profit from a stop that share a minute. Price impact is fitted from the pool's own trades: the 15 minutes before each fill, then the hour before it, then that hour and the hour after. Trades exist from April 2025 on. When no window fits, and for earlier fills, impact comes from the pool's liquidity. Every fill says which method priced it.
 
 Connect the MCP server at `https://<host>/mcp` (streamable HTTP, stateless). Market data is by CoinGecko API; every derived number is a GeckoStrategy computation. Say so when you quote a result.
 

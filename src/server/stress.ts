@@ -42,9 +42,12 @@ const ENGINE = engineHash();
 const num = z.number();
 
 const LaunchDepthSchema: z.ZodType<LaunchDepth> = z.union([
-  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), depthUsd: num, refused: z.null() }),
-  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), depthUsd: z.null(), refused: z.string() }),
+  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), full: z.boolean(), depthUsd: num, refused: z.null() }),
+  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), full: z.boolean(), depthUsd: z.null(), refused: z.string() }),
 ]);
+
+/** Bumped when how a launch is fitted changes, so launches kept by an older build fit again. */
+const LAUNCH_VERSION = 2;
 
 /** What one launch needs, fetched once its window closed. */
 const LaunchSchema = z.object({
@@ -78,7 +81,7 @@ const fetching = new Map<string, Promise<Launch>>();
 
 /** Reads every launch the store lacks: token names and reserves in batches of 30, then each pool's candles and trades. */
 function launchLoader(deps: ServerDeps, api: Meter, pools: readonly RecordedPool[], toMs: number): (p: RecordedPool) => Promise<Launch> {
-  const key = (pool: string) => `${pool}:${toMs}`;
+  const key = (pool: string) => `${pool}:${toMs}:v${LAUNCH_VERSION}`;
   // A launch kept by an older build lacks fields this one reads, so it loads again; its pages are still cached.
   const stored = (pool: string): Launch | null => {
     const text = deps.store.get("launch", key(pool));
@@ -128,7 +131,8 @@ function launchLoader(deps: ServerDeps, api: Meter, pools: readonly RecordedPool
 /** A row without the launch's own fields: what testing the rule on it found. */
 type Verdict =
   | Omit<Extract<StressRow, { kind: "tested" }>, "pool" | "symbol" | "launchedAt" | "dead">
-  | Omit<Extract<StressRow, { kind: "skipped" }>, "pool" | "symbol" | "launchedAt" | "dead">;
+  | Omit<Extract<StressRow, { kind: "skipped" }>, "pool" | "symbol" | "launchedAt" | "dead">
+  | Omit<Extract<StressRow, { kind: "stopped" }>, "pool" | "symbol" | "launchedAt" | "dead">;
 
 /** What one launch's test found, with the timings the entry-speed note reads. */
 interface LaunchTest {
@@ -190,7 +194,10 @@ async function testLaunch(
   const books = ledger(strategy, sim.answer.intents, sim.market, quote, solUsd);
   const last = books.trades.at(-1);
   if (last === undefined) {
-    const why = books.skips[0]?.text ?? sim.answer.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
+    const refused = books.skips[0];
+    // A pool that stopped trading before the rule's first buy is a rug the rule missed, not a pool too thin to test.
+    if (refused?.side === "buy" && refused.cause === "stopped") return { verdict: { kind: "stopped", text: refused.text }, firstBuy: null, takeProfitsAfterMs: [] };
+    const why = refused?.text ?? sim.answer.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
     return skipped(why ?? "The entry never fired.");
   }
   const buy = books.trades[0]?.buys[0];
@@ -206,9 +213,11 @@ async function testLaunch(
 
 function summaryOf(rows: readonly StressRow[]): StressSummary {
   const pnl = rows.flatMap((r) => (r.kind === "tested" ? [r.pnlPct] : [])).sort((a, b) => a - b);
+  const stopped = rows.filter((r) => r.kind === "stopped").length;
   return {
     tested: pnl.length,
-    skipped: rows.length - pnl.length,
+    skipped: rows.length - pnl.length - stopped,
+    stopped,
     profitable: pnl.filter((x) => x > 0).length,
     medianPct: quantile(pnl, 0.5),
     p10Pct: quantile(pnl, 0.1),
@@ -352,13 +361,21 @@ export async function stressTest(
       const lateRows: StressRow[] = [];
       const lateTests: { launchedAt: number; test: LaunchTest }[] = [];
       for (const [i, { p, launch, row }] of pools.entries()) {
-        if (launch === null) {
+        // A launch too thin to price, or not loaded, reads the same in both passes, so the two compare the same pools.
+        if (launch === null || launch.depth.depthUsd === null) {
           lateRows.push(row);
         } else {
           try {
             const start = await delayedStart(api, p, launch);
             if (start === null) {
-              lateRows.push({ ...row, kind: "skipped", text: "The pool did not trade from an hour after launch, so there was nothing to buy." });
+              // Nothing traded from an hour on. With under $1 left by the engine's measure the pool had stopped; with
+              // more, it only offered nothing to buy.
+              const drained = launch.endLiquidityUsd !== null && launch.endLiquidityUsd / 2 < 1;
+              lateRows.push(
+                drained
+                  ? { ...row, kind: "stopped", text: "The pool had stopped trading before an hour after launch, and CoinGecko reads under $1 left in it." }
+                  : { ...row, kind: "skipped", text: "The pool did not trade from an hour after launch, so there was nothing to buy." },
+              );
             } else {
               const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, start);
               lateRows.push({ ...row, ...test.verdict });

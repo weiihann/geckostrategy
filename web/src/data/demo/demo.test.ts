@@ -112,7 +112,7 @@ describe("stored runs", () => {
     if (!outcome.ok) throw new Error(outcome.error.message);
     const { universe, rows, summary, strategy } = outcome.result;
     expect(rows.length).toBe(universe.pools);
-    expect(summary.tested + summary.skipped).toBe(universe.pools);
+    expect(summary.tested + summary.stopped + summary.skipped).toBe(universe.pools);
     expect(strategy.size).toEqual({ amount: 1000, currency: "USD" });
     expect(progress.at(-1)?.text).toBe(`Tested ${universe.pools} of ${universe.pools}`);
     // The WIF levels become a buy at launch, and the demo's launch buy is an hour coarse, so the result must say so.
@@ -120,6 +120,19 @@ describe("stored runs", () => {
     expect(codes).toContain("entry_speed");
     expect(outcome.result.notes?.find((n) => n.code === "entry_speed")?.text).toContain("hourly candles only");
     expect(codes).toContain("unpriced_launches");
+  });
+
+  test("launches that stopped trading before the buy count as stopped, apart from skipped", async () => {
+    const demo = source();
+    const { result } = await runSentence(EXAMPLES[0] ?? "", demo);
+    const outcome = await demo.stress({ runId: result.id, size: { amount: 100, currency: "USD" } }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { rows, summary, universe } = outcome.result;
+    const stopped = rows.filter((r) => r.kind === "stopped");
+    // The bundled sample holds 40 launches drained before an at-launch buy could fill. They are rugs, not orders too big to fill.
+    expect(stopped.length).toBe(40);
+    expect(summary.stopped).toBe(40);
+    expect(summary.tested + summary.stopped + summary.skipped).toBe(universe.pools);
   });
 
   test("a smaller size fills more of the same launches than a larger one", async () => {
