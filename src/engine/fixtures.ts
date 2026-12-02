@@ -68,12 +68,13 @@ export const strategy = (entry: Entry, exits: readonly Exit[] = [], over: Partia
   ...over,
 });
 
-export type Answer = (request: ZoomRequest, round: number) => Zoom;
+/** The candles a fetch of `request` returns. */
+export type Answer = (request: ZoomRequest, round: number) => readonly Candle[];
 
 /** Every zoom answered with no candles, which is what the demo does. */
-export const noCandles: Answer = (request) => ({ timing: request.timing, candles: [] });
+export const noCandles: Answer = () => [];
 
-/** Runs `timeline` to `done`, answering each request with `answer`, and records the rounds. */
+/** Runs `timeline` to `done`, answering each request with `answer` and keeping what earlier fetches returned. */
 export function run(strategy: Strategy, market: Market, answer: Answer = noCandles): Extract<Timeline, { kind: "done" }> & { rounds: readonly (readonly ZoomRequest[])[] } {
   const zoom = new Map(market.zoom);
   const rounds: ZoomRequest[][] = [];
@@ -81,7 +82,11 @@ export function run(strategy: Strategy, market: Market, answer: Answer = noCandl
     const t = timeline(strategy, { ...market, zoom });
     if (t.kind === "done") return { ...t, rounds };
     rounds.push([...t.requests]);
-    for (const r of t.requests) zoom.set(r.hour, answer(r, round));
+    for (const r of t.requests) {
+      const before: Zoom = zoom.get(r.hour) ?? { minute: null, second: null };
+      const candles = answer(r, round);
+      zoom.set(r.hour, r.timing === "minute" ? { ...before, minute: candles } : { ...before, second: candles });
+    }
   }
   throw new Error("timeline never settled");
 }

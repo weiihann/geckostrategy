@@ -12,10 +12,13 @@ import type { Strategy } from "../core/strategy";
  * Timing never depends on costs: triggers compare market prices, and costs only change amounts.
  */
 
+/**
+ * Finer candles for one hour, USD, oldest first. Null means not fetched yet; an empty array means fetched and empty.
+ * A second-candle request adds `second` and keeps `minute`, so the engine falls back to the minute, not the hour.
+ */
 export interface Zoom {
-  readonly timing: "minute" | "second";
-  /** USD, oldest first, all inside one hour. */
-  readonly candles: readonly Candle[];
+  readonly minute: readonly Candle[] | null;
+  readonly second: readonly Candle[] | null;
 }
 
 export interface Market {

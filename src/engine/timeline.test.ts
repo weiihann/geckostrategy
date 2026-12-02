@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle } from "../core/result";
-import type { Intent, Zoom } from "./api";
+import type { Intent, Zoom, ZoomRequest } from "./api";
 import { HOUR, T0, at, candle, flat, hourOf, hours, market, minutes, run, sparse, strategy } from "./fixtures";
 import { timeline } from "./timeline";
 
@@ -13,8 +13,8 @@ const hourAt = (k: number) => T0 + k * HOUR;
 const atMinute = (k: number, minute: number) => (k * HOUR + minute * 60) / HOUR;
 /** The hourly candles with hour `k` replaced by what its minutes aggregate to. */
 const withMinutes = (k: number, cs: readonly Candle[], ms: readonly Candle[]): Candle[] => cs.map((c, i) => (i === k ? hourOf(ms) : c));
-const zoomed = (k: number, candles: readonly Candle[], timing: "minute" | "second" = "minute"): ReadonlyMap<number, Zoom> =>
-  new Map([[hourAt(k), { timing, candles }]]);
+const zoomed = (k: number, minute: readonly Candle[] | null, second: readonly Candle[] | null = null): ReadonlyMap<number, Zoom> =>
+  new Map([[hourAt(k), { minute, second }]]);
 
 describe("timeline", () => {
   test("a touch entry from above fills at the level, then the take profit", () => {
@@ -120,17 +120,44 @@ describe("timeline", () => {
     expect(r.notes.map((n) => n.code)).toEqual(["start_after_first_candle"]);
   });
 
-  test("the same two in one minute with no second candles: the stop wins and the trade is ambiguous", () => {
-    const ms = minutes(1, 1, [[30, 1.15, 1.25, 0.85, 0.9]]);
-    const m = market(withMinutes(1, hours([candle(1, 1.05, 0.98, 1), candle(0, 0, 0, 0)]), ms), zoomed(1, ms));
+  // The take profit and the stop both sit in minute 30. Second candles split it when they exist; an empty second fetch
+  // leaves the minute candle to decide, never the hour.
+  const conflictMinutes = minutes(1, 1, [[30, 1.15, 1.25, 0.85, 0.9]]);
+  const conflictSeconds = Array.from({ length: 240 }, (_, i) => at(hourAt(1) + i * 15, candle(1, 1, 1, 1)));
+  conflictSeconds[120] = at(hourAt(1) + 30 * 60, candle(1.15, 1.25, 1.14, 1.2));
+  conflictSeconds[121] = at(hourAt(1) + 30 * 60 + 15, candle(1.2, 1.22, 0.85, 0.9));
+  conflictSeconds[122] = at(hourAt(1) + 30 * 60 + 30, candle(0.9, 1, 0.85, 0.9));
+  test.each<{
+    name: string;
+    seconds: readonly Candle[] | null;
+    rounds: ZoomRequest[][];
+    sell: ReturnType<typeof brief>[number];
+    timing: Intent["timing"];
+    notes: string[];
+  }>([
+    {
+      name: "the second fetch comes back empty, so the minute decides: the stop, ambiguous",
+      seconds: null,
+      rounds: [[{ hour: hourAt(0), timing: "minute" }], [{ hour: hourAt(1), timing: "second" }]],
+      sell: ["sell", atMinute(1, 30), 0.9, "stop", false, true],
+      timing: "minute",
+      notes: ["ambiguous_candle", "start_after_first_candle"],
+    },
+    {
+      name: "second candles show the profit came first",
+      seconds: conflictSeconds,
+      rounds: [[{ hour: hourAt(0), timing: "minute" }]],
+      sell: ["sell", 1.5, 1.2, "take_profit", false, false],
+      timing: "second",
+      notes: ["start_after_first_candle"],
+    },
+  ])("two exits in one minute: $name", ({ seconds, rounds, sell, timing, notes }) => {
+    const m = market(withMinutes(1, hours([candle(1, 1.05, 0.98, 1), candle(0, 0, 0, 0)]), conflictMinutes), zoomed(1, conflictMinutes, seconds));
     const r = run(conflict, m);
-    // The start hour asks for minutes, then the conflict's minute asks for seconds, then the engine decides on the hour.
-    expect(r.rounds).toEqual([[{ hour: hourAt(0), timing: "minute" }], [{ hour: hourAt(1), timing: "second" }]]);
-    expect(brief(r.intents)).toEqual([
-      ["buy", 1, 1, "entry", false, false],
-      ["sell", 1, 0.9, "stop", false, true],
-    ]);
-    expect(r.notes.map((n) => n.code)).toEqual(["ambiguous_candle", "start_after_first_candle"]);
+    expect(r.rounds).toEqual(rounds);
+    expect(brief(r.intents)).toEqual([["buy", 1, 1, "entry", false, false], sell]);
+    expect(r.intents[1]?.timing).toBe(timing);
+    expect(r.notes.map((n) => n.code)).toEqual(notes);
   });
 
   test("the same two in one hour with no minute candles: the stop wins and the trade is ambiguous", () => {
@@ -141,20 +168,6 @@ describe("timeline", () => {
       ["sell", 1, 0.9, "stop", false, true],
     ]);
     expect(r.notes.map((n) => n.code)).toEqual(["ambiguous_candle", "start_after_first_candle"]);
-  });
-
-  test("second candles settle two exits that share a minute", () => {
-    const ms = minutes(1, 1, [[30, 1.15, 1.25, 0.85, 0.9]]);
-    const secs = Array.from({ length: 240 }, (_, i) => at(hourAt(1) + i * 15, candle(1, 1, 1, 1)));
-    secs[120] = at(hourAt(1) + 30 * 60, candle(1.15, 1.25, 1.14, 1.2));
-    secs[121] = at(hourAt(1) + 30 * 60 + 15, candle(1.2, 1.22, 0.85, 0.9));
-    secs[122] = at(hourAt(1) + 30 * 60 + 30, candle(0.9, 1, 0.85, 0.9));
-    const r = run(conflict, market(withMinutes(1, hours([candle(1, 1.05, 0.98, 1), candle(0, 0, 0, 0)]), ms), zoomed(1, secs, "second")));
-    expect(brief(r.intents)).toEqual([
-      ["buy", 1, 1, "entry", false, false],
-      ["sell", 1.5, 1.2, "take_profit", false, false],
-    ]);
-    expect(r.intents[1]?.timing).toBe("second");
   });
 
   const ladder = strategy(

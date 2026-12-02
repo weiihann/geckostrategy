@@ -7,9 +7,10 @@
  * lands on. When the outcome depends on the order of two events inside the hour (a take profit and a stop, an entry
  * and an exit, a new high and a trailing stop, the start buy and anything after it), the walk stops there and answers
  * every hour asked so far. The caller adds them to `market.zoom` and calls again; the walk restarts on the finer
- * candles and asks for second candles when two triggers still share a minute. An empty zoom, or two triggers inside
- * one second, ends the asking: the engine decides on the candle it has, takes the stop, and flags the fill ambiguous.
- * Each round asks only for hours missing from the map, so the loop always ends.
+ * candles and asks for second candles when two triggers still share a minute. An empty fetch, or two triggers inside
+ * one second, ends the asking: the engine decides on the finest candle it has (an empty second fetch leaves the
+ * minute), takes the stop, and flags the fill ambiguous. Each round asks only for a timing not yet fetched, so the
+ * loop always ends.
  */
 import { compactUsd, priceText } from "../core/format";
 import type { Candle, FillReason, Note } from "../core/result";
@@ -506,10 +507,19 @@ function hourWindow(hourly: readonly Candle[], i: number, hours: number, high: b
   return best;
 }
 
-/** The hour's finer candles, when they sit inside it and reproduce its range. Null means the hour decides alone. */
-function fineCandles(zoom: Zoom, hour: Candle): { readonly candles: readonly Candle[]; readonly timing: Timing } | null {
+type Fine = { readonly candles: readonly Candle[]; readonly timing: Timing };
+
+/**
+ * The finest candles fetched for the hour that sit inside it and reproduce its range: seconds, else minutes. Null
+ * means the hour decides alone. An empty second fetch leaves the minutes in charge.
+ */
+function fineCandles(zoom: Zoom, hour: Candle): Fine | null {
+  return (zoom.second === null ? null : spanning(zoom.second, hour, "second")) ?? (zoom.minute === null ? null : spanning(zoom.minute, hour, "minute"));
+}
+
+function spanning(all: readonly Candle[], hour: Candle, timing: Timing): Fine | null {
   const end = hour[0] + HOUR;
-  const candles = zoom.candles.filter((c) => c[0] >= hour[0] && c[0] < end);
+  const candles = all.filter((c) => c[0] >= hour[0] && c[0] < end);
   if (candles.length === 0) return null;
   let high = 0;
   let low = Number.POSITIVE_INFINITY;
@@ -518,14 +528,18 @@ function fineCandles(zoom: Zoom, hour: Candle): { readonly candles: readonly Can
     low = Math.min(low, c[3]);
   }
   const spansHour = high >= hour[2] * (1 - RANGE_TOLERANCE) && low <= hour[3] * (1 + RANGE_TOLERANCE);
-  return spansHour ? { candles, timing: zoom.timing } : null;
+  return spansHour ? { candles, timing } : null;
 }
 
-/** Walks one hour on its finer candles. Answers "second" when two exits still share a minute. */
+/**
+ * Walks one hour on its finer candles. Answers "second" when two triggers still share a minute and seconds were never
+ * fetched; once they were, the minute decides, takes the stop and flags the fill ambiguous.
+ */
 function walkFine(
   ctx: Context,
   st: State,
-  fine: { readonly candles: readonly Candle[]; readonly timing: Timing },
+  fine: Fine,
+  askSeconds: boolean,
   hour: Candle,
   i: number,
   first: boolean,
@@ -554,7 +568,7 @@ function walkFine(
       beforeLow,
     };
     const plan = evaluate(ctx, st, view);
-    if (plan.critical && timing === "minute") return "second";
+    if (plan.critical && timing === "minute" && askSeconds) return "second";
     apply(ctx, st, plan, view);
     high = high === null ? c[2] : Math.max(high, c[2]);
     low = low === null ? c[3] : Math.min(low, c[3]);
@@ -613,7 +627,7 @@ export const timeline: TimelineFn = (strategy, market) => {
     const zoom = market.zoom.get(hour[0]);
     const fine = zoom === undefined ? null : fineCandles(zoom, hour);
     if (fine !== null) {
-      if (walkFine(ctx, st, fine, hour, i, i === start, hourly) === "second") {
+      if (walkFine(ctx, st, fine, zoom?.second === null, hour, i, i === start, hourly) === "second") {
         requests.push({ hour: hour[0], timing: "second" });
         return { kind: "zoom", requests };
       }
@@ -629,7 +643,7 @@ export const timeline: TimelineFn = (strategy, market) => {
       beforeLow: (hours) => hourWindow(hourly, i, hours, false),
     };
     const plan = evaluate(ctx, st, view);
-    if (plan.inside && zoom === undefined) {
+    if (plan.inside && (zoom === undefined || zoom.minute === null)) {
       requests.push({ hour: hour[0], timing: "minute" });
       if (plan.critical) return { kind: "zoom", requests };
       apply(ctx, st, plan, view);

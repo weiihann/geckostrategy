@@ -114,7 +114,7 @@ function simulate(strategy: Strategy, span: Span, hourly: readonly Candle[], sup
     const fresh = answer.requests.filter((r) => !zoom.has(r.hour));
     // An hour answered once with no candles is decided on the hour, so asking again would never end.
     if (fresh.length === 0) throw new Error("The engine asked again for hours it was told have no finer candles.");
-    for (const r of fresh) zoom.set(r.hour, { timing: r.timing, candles: [] });
+    for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
     answer = timeline(strategy, market);
   }
   return { intents: answer.intents, notes: answer.notes, books: ledger(strategy, answer.intents, market, quote, solUsd), zoomed: zoom.size };

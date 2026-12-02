@@ -1,13 +1,15 @@
-import type { RunOutcome, StressOutcome, TokenCandidate } from "./result";
+import type { Candle, RunOutcome, StressOutcome, TokenCandidate } from "./result";
 
 /**
- * The HTTP contract between the server and the web app.
+ * The HTTP contract between the server and the web app. `encodeParam` in strategy.ts writes the s and period values.
  *
- * GET /api/health                                     -> Health
- * GET /api/tokens?q=<symbol, name or mint>            -> TokensResponse
- * GET /api/run?s=<encodeStrategy(...)>&pool=<address> -> text/event-stream of RunEvent, ending with the outcome
- * GET /api/runs/:id                                   -> RunResult, 404 when unknown
- * GET /api/stress?run=<run id>                        -> text/event-stream of StressEvent, ending with the outcome
+ * GET /api/health                                             -> Health
+ * GET /api/tokens?q=<symbol, name or mint>                    -> TokensResponse
+ * GET /api/preview?pool=<address>&period=<encodeParam(period)> -> PreviewResponse, hourly candles for the chart before a run
+ * GET /api/run?s=<encodeParam(strategy)>&d=<defaulted, comma separated>&pool=<address>
+ *                                                             -> text/event-stream of RunEvent, ending with the outcome
+ * GET /api/runs/:id                                           -> RunResult, 404 when unknown
+ * GET /api/stress?run=<run id>&size=<encodeParam(size)>       -> text/event-stream of StressEvent, ending with the outcome
  *
  * Each stream event is the default `message` event, with one JSON object as its data.
  * Share links are /r/<run id>. The web app loads the stored result and never reruns it.
@@ -21,6 +23,10 @@ export interface Health {
 
 export interface TokensResponse {
   readonly candidates: readonly TokenCandidate[];
+}
+
+export interface PreviewResponse {
+  readonly candles: readonly Candle[];
 }
 
 export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate" | "universe" | "pools";

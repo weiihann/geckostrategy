@@ -135,20 +135,20 @@ export function complete(draft: Draft): Completion {
   };
 }
 
-/** Base64url JSON, for share links and the run URL. */
-export function encodeStrategy(strategy: Strategy): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(strategy));
+/** Base64url JSON for a URL query parameter, such as the strategy and period of a run or preview. */
+export function encodeParam(value: Strategy | Period | Size): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-/** The inverse of `encodeStrategy`. Null for anything that does not decode to a valid strategy. */
-export function decodeStrategy(encoded: string): Strategy | null {
+/** The inverse of `encodeParam`, validated by `schema`. Null for anything that does not decode to a valid value. */
+export function decodeParam<T>(encoded: string, schema: z.ZodType<T>): T | null {
   try {
     const binary = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));
     const json = new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
-    const parsed = StrategySchema.safeParse(JSON.parse(json));
+    const parsed = schema.safeParse(JSON.parse(json));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
