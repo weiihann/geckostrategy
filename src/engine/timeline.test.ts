@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle } from "../core/result";
 import type { Strategy } from "../core/strategy";
-import type { Intent, Zoom, ZoomRequest } from "./api";
+import type { Intent, Market, Zoom, ZoomRequest } from "./api";
 import { HOUR, T0, at, candle, flat, hourOf, hours, market, minutes, run, sparse, strategy } from "./fixtures";
 import { timeline } from "./timeline";
 
@@ -325,6 +325,29 @@ describe("timeline", () => {
     expect(r.intents.map((i) => i.text)).toEqual(texts);
   });
 
+  // CoinGecko leaves out minutes with no trade, so the spacing of what came back says nothing about a candle's width.
+  const quietMinutes = [at(hourAt(0), candle(1, 1, 1, 1)), at(hourAt(0) + 20 * 60, candle(1.2, 1.25, 1.2, 1.2))];
+  const loneSecond = at(hourAt(0), candle(1, 1.1, 0.9, 1.05));
+  test.each<{ name: string; s: Strategy; m: Market; intents: ReturnType<typeof brief> }>([
+    {
+      name: "a quiet pool skips minutes 1 to 19, so the buy and a 15-minute exit keep their own minutes at $1",
+      s: strategy({ type: "at_start" }, [{ type: "after_hours", hours: 0.25 }]),
+      m: { ...market([hourOf(quietMinutes)], zoomed(0, quietMinutes)), to: hourAt(1) },
+      intents: [
+        ["buy", atMinute(0, 1), 1, "entry", false, false],
+        ["sell", atMinute(0, 16), 1, "time", false, false],
+      ],
+    },
+    {
+      name: "a lone second candle covers 15 seconds",
+      s: strategy({ type: "at_start" }, []),
+      m: { ...market([loneSecond], zoomed(0, [], [loneSecond])), to: hourAt(1) },
+      intents: [["buy", 15 / HOUR, 1.05, "entry", false, false]],
+    },
+  ])("a fine candle covers the width it was fetched at: $name", ({ s, m, intents }) => {
+    expect(brief(run(s, m).intents)).toEqual(intents);
+  });
+
   test("scheduled buys keep the clock in a pool that stopped trading, at the last traded price", () => {
     const s = strategy({ type: "schedule", every_hours: 2 }, []);
     const r = run(s, { ...market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.1, 1, 1.04)])), to: hourAt(6) });
@@ -334,6 +357,33 @@ describe("timeline", () => {
       ["buy", 4, 1.04, "schedule", false, false],
     ]);
     expect(r.intents[1]?.text).toBe("The scheduled buy, every 2 hours. No trade in that hour, so it bought at the last traded price.");
+  });
+
+  // Rules that would make more buys and sells than a run can show stop at a cap, in well under a second.
+  const oscillating = hours(Array.from({ length: 4400 }, (_, k) => (k % 2 === 0 ? candle(1.15, 1.15, 0.95, 1.1) : candle(1.1, 1.25, 1.05, 1.2))));
+  test.each([
+    {
+      name: "a schedule every minute over 2 days, in a pool that traded one hour, stops at 1,000 buys",
+      s: strategy({ type: "schedule", every_hours: 1 / 60 }, []),
+      m: { ...market(hours([candle(1, 1, 1, 1)])), to: hourAt(48) },
+      intents: 1000,
+      code: "schedule_capped",
+      text: "The schedule stopped after 1,000 buys, the most one run makes.",
+    },
+    {
+      name: "every_time on a price that swings through both levels every two hours stops at 2,000 intents",
+      s: strategy({ type: "price", op: "touch", usd: 1 }, [{ type: "price", op: "touch", usd: 1.2, portion: "rest" }], { repeat: "every_time" }),
+      m: market(oscillating),
+      intents: 2000,
+      code: "intents_capped",
+      text: "The run stopped after 2,000 buys and sells, the most one run makes.",
+    },
+  ])("$name", ({ s, m, intents, code, text }) => {
+    const started = performance.now();
+    const r = run(s, m);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(r.intents).toHaveLength(intents);
+    expect(r.notes.filter((n) => n.code === code).map((n) => n.text)).toEqual([text]);
   });
 
   const reentry = strategy(

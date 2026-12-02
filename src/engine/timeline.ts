@@ -14,7 +14,7 @@
  */
 import { compactUsd, priceText } from "../core/format";
 import type { Candle, FillReason, Note } from "../core/result";
-import type { Portion, Strategy } from "../core/strategy";
+import { MAX_INTENTS, MAX_SCHEDULED_BUYS, type Portion, type Strategy } from "../core/strategy";
 import type { Intent, Market, Timeline, TimelineFn, Zoom, ZoomRequest } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 
@@ -23,6 +23,9 @@ const HOUR = 3600;
 const CLOSED = 1 - 1e-9;
 /** Finer candles must reproduce the hour's range before the engine trusts them over the hour. */
 const RANGE_TOLERANCE = 1e-6;
+/** Seconds one fine candle covers: CoinGecko's minute candles, and its second candles aggregated to 15 seconds. */
+const MINUTE_WIDTH = 60;
+const SECOND_WIDTH = 15;
 
 type Timing = Intent["timing"];
 type Direction = "up" | "down";
@@ -91,11 +94,16 @@ interface State {
   positions: number;
   /** Opening second of the candle that closed the last position. A re-entry waits for a later candle. */
   closedAt: number;
-  /** Next schedule time, unix seconds. */
+  /** Next schedule time, unix seconds: grid point `scheduleIndex` from the start. Infinite once the schedule stops. */
   scheduleAt: number;
+  scheduleIndex: number;
+  scheduleBuys: number;
   done: boolean;
   readonly intents: Intent[];
   ambiguous: boolean;
+  /** Which cap ended the asking, so the result can say so. */
+  scheduleCapped: boolean;
+  intentsCapped: boolean;
 }
 
 /** One candle as the engine sees it, with what it needs to look back. */
@@ -116,6 +124,8 @@ interface Context {
   /** Tokens behind a market cap level. 1 when the strategy has none. */
   readonly supplyTokens: number;
   readonly strategy: Strategy;
+  /** Unix seconds the schedule's grid counts from: the period's first candle. */
+  readonly scheduleFrom: number;
 }
 
 /** Levels the engine computes (a trailing stop, a gain on an average) are floats, so prices from a cent up keep four decimals. */
@@ -402,7 +412,7 @@ function rank(s: Sell): number {
 
 function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, ts: number, timing: Timing): void {
   pos.fired[sell.index] = true;
-  st.intents.push({
+  record(st, {
     position: pos.n,
     side: "sell",
     ts: ts * 1000,
@@ -430,7 +440,7 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
   pos.invSum += 1 / buy.price;
   pos.buys += 1;
   pos.high = Math.max(pos.high, buy.price);
-  st.intents.push({
+  record(st, {
     position: pos.n,
     side: "buy",
     ts: ts * 1000,
@@ -444,18 +454,42 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
   });
 }
 
+/** Records one intent, and ends the run at the most intents one run makes, so no rule can run without end. */
+function record(st: State, intent: Intent): void {
+  st.intents.push(intent);
+  if (st.intents.length < MAX_INTENTS) return;
+  st.done = true;
+  st.intentsCapped = true;
+}
+
+/**
+ * Moves the schedule to its first grid time after `ts` and after the one it held, by grid index from the start rather
+ * than by adding steps, because a step far below float precision at unix-second magnitudes would never move it. After
+ * the most buys one run makes, the schedule stops.
+ */
+function nextSchedule(ctx: Context, st: State, everyHours: number, ts: number): void {
+  st.scheduleBuys += 1;
+  if (st.scheduleBuys >= MAX_SCHEDULED_BUYS) {
+    st.scheduleAt = Number.POSITIVE_INFINITY;
+    st.scheduleCapped = true;
+    return;
+  }
+  const step = everyHours * HOUR;
+  st.scheduleIndex = Math.max(st.scheduleIndex + 1, Math.floor((ts - ctx.scheduleFrom) / step) + 1);
+  st.scheduleAt = ctx.scheduleFrom + st.scheduleIndex * step;
+}
+
 function apply(ctx: Context, st: State, plan: Plan, v: View): void {
   const [ts, , high] = v.candle;
   for (const sell of plan.sells) {
-    if (st.pos === null) break;
+    if (st.pos === null || st.done) break;
     fireSell(ctx, st, st.pos, sell, ts, v.timing);
   }
-  if (plan.buy !== null) {
+  if (plan.buy !== null && !st.done) {
     fireBuy(ctx, st, plan.buy, plan.buy.kind === "start" ? v.end : ts, v.timing);
     if (plan.buy.kind === "schedule" && ctx.strategy.entry.type === "schedule") {
       // The next grid time after this fill's candle, so a late buy never makes up a missed one.
-      do st.scheduleAt += ctx.strategy.entry.every_hours * HOUR;
-      while (st.scheduleAt <= ts);
+      nextSchedule(ctx, st, ctx.strategy.entry.every_hours, ts);
     } else {
       st.armed = false;
     }
@@ -492,8 +526,7 @@ function clock(ctx: Context, st: State, from: number, until: number, close: numb
       const ts = Math.max(buyAt, from);
       const text = `The scheduled buy, every ${e.every_hours} hours. No trade in that ${timing}, so it bought at the last traded price.`;
       fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text }, ts, timing);
-      do st.scheduleAt += e.every_hours * HOUR;
-      while (st.scheduleAt <= ts);
+      nextSchedule(ctx, st, e.every_hours, ts);
     } else return;
   }
 }
@@ -548,14 +581,9 @@ function walkFine(
 ): "second" | undefined {
   const { candles, timing } = fine;
   const end = hour[0] + HOUR;
-  // A fine candle holds only its own width, the spacing of the fetch, so a pool that stops printing them mid-hour leaves
-  // the rest of the hour to the clock.
-  let width = Number.POSITIVE_INFINITY;
-  for (let j = 1; j < candles.length; j++) {
-    const gap = candles[j]![0] - candles[j - 1]![0];
-    if (gap > 0) width = Math.min(width, gap);
-  }
-  if (width === Number.POSITIVE_INFINITY) width = timing === "minute" ? 60 : 1;
+  // A fine candle holds only its own width, which the fetch sets, so minutes with no trade and a pool that stops printing
+  // mid-hour leave that time to the clock. Spacing between candles cannot say it: a quiet pool skips minutes.
+  const width = timing === "minute" ? MINUTE_WIDTH : SECOND_WIDTH;
   let high: number | null = null;
   let low: number | null = null;
   for (let j = 0; j < candles.length; j++) {
@@ -617,16 +645,21 @@ export const timeline: TimelineFn = (strategy, market) => {
   const start = Math.max(0, hourly.findIndex((c) => c[0] + HOUR > market.from));
   const endIndex = hourly.findIndex((c) => c[0] >= market.to);
   const end = endIndex === -1 ? hourly.length : endIndex;
-  const ctx: Context = { startPrice: hourly[start]?.[1] ?? 0, supplyTokens: market.supply?.tokens ?? 1, strategy };
+  const scheduleFrom = hourly[start]?.[0] ?? 0;
+  const ctx: Context = { startPrice: hourly[start]?.[1] ?? 0, supplyTokens: market.supply?.tokens ?? 1, strategy, scheduleFrom };
   const st: State = {
     pos: null,
     armed: true,
     positions: 0,
     closedAt: Number.NEGATIVE_INFINITY,
-    scheduleAt: hourly[start]?.[0] ?? 0,
+    scheduleAt: scheduleFrom,
+    scheduleIndex: 0,
+    scheduleBuys: 0,
     done: false,
     intents: [],
     ambiguous: false,
+    scheduleCapped: false,
+    intentsCapped: false,
   };
   const requests: ZoomRequest[] = [];
 
@@ -686,5 +719,11 @@ export const timeline: TimelineFn = (strategy, market) => {
     });
   }
   if (st.pos !== null) notes.push(STILL_HOLDING, MARKED_AT_EXIT);
+  if (st.scheduleCapped) {
+    notes.push({ level: "warn", code: "schedule_capped", text: `The schedule stopped after ${MAX_SCHEDULED_BUYS.toLocaleString("en-US")} buys, the most one run makes.` });
+  }
+  if (st.intentsCapped) {
+    notes.push({ level: "warn", code: "intents_capped", text: `The run stopped after ${MAX_INTENTS.toLocaleString("en-US")} buys and sells, the most one run makes.` });
+  }
   return { kind: "done", intents: st.intents, notes };
 };

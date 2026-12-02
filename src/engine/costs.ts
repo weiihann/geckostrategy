@@ -170,14 +170,11 @@ export function fitPoolDepth(trades: readonly PoolTrade[], usdPerSol: number): P
 
 /** The depth the pool's trades near an intent give, in USD at the SOL price the intent's market price implies. */
 function tradeDepth(intent: Intent, feeRate: number, trades: readonly PoolTrade[]): PoolDepth {
-  // The window can reach past the fill, so the price anchor is the newest trade at or before it, else the earliest
-  // after it. Callers pass at least one trade.
-  const anchor = trades.reduce((a, b) => {
-    const aBefore = a.ts <= intent.ts;
-    if (aBefore !== b.ts <= intent.ts) return aBefore ? a : b;
-    if (aBefore) return b.ts >= a.ts ? b : a;
-    return b.ts < a.ts ? b : a;
-  });
+  // The window can reach past the fill, but a price after it, a pump for one, would misstate the SOL price at the fill.
+  // So the anchor is the newest trade at or before it, and with none the trades cannot price the order.
+  let anchor: PoolTrade | null = null;
+  for (const t of trades) if (t.ts <= intent.ts && (anchor === null || t.ts >= anchor.ts)) anchor = t;
+  if (anchor === null) return { ok: false, reason: "No pool trade came before the order to price it from." };
   // The anchor's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
   const midSol = execPrice(anchor) / (1 + feeRate * side(anchor));
   return fitPoolDepth(trades, intent.marketPrice / midSol);

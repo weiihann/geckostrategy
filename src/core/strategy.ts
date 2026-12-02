@@ -34,8 +34,11 @@ export const EntrySchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("drop_from_high"), pct: belowHundred, lookback_hours: hours }),
   /** The price rises `pct` percent above the lowest low of the trailing `within_hours`. */
   z.strictObject({ type: z.literal("rise_within"), pct: z.number().positive().max(100_000), within_hours: hours }),
-  /** Buy `size` every `every_hours` from the period start, whatever the position holds. `repeat` does not apply. */
-  z.strictObject({ type: z.literal("schedule"), every_hours: hours }),
+  /**
+   * Buy `size` every `every_hours` from the period start, whatever the position holds. `repeat` does not apply.
+   * At least one minute apart, Jupiter's shortest DCA interval. The server also caps how many buys one run makes.
+   */
+  z.strictObject({ type: z.literal("schedule"), every_hours: z.number().min(1 / 60).max(24 * 730) }),
 ]);
 
 export const ExitSchema = z.discriminatedUnion("type", [
@@ -63,6 +66,13 @@ export const SizeSchema = z.strictObject({ amount: z.number().positive(), curren
 
 /** `once` ends the run when the first position is fully sold. `every_time` arms the entry again after each full exit. */
 export const RepeatSchema = z.enum(["once", "every_time"]);
+
+/**
+ * The most scheduled buys, and the most buys and sells of any rule, one run makes. The engine stops there with a note,
+ * because the demo runs in a browser tab, and the parser asks before a run that would pass the schedule cap.
+ */
+export const MAX_SCHEDULED_BUYS = 1_000;
+export const MAX_INTENTS = 2_000;
 
 /**
  * A complete strategy. Exits fire at most once per position, the first to trigger wins, and when several land in

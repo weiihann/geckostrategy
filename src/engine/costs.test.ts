@@ -114,6 +114,8 @@ describe("makeQuote on the pool's trades", () => {
     { name: "two sellers", rows: trades(1000, 30, 2).rows, reason: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order." },
     { name: "ten trades", rows: trades(1000, 10, 4).rows, reason: "Too few pool trades to fit the pool's depth." },
     { name: "a price that falls on buys", rows: trades(-1000, 30, 4).rows, reason: "The pool's recent trades did not fit a usable depth." },
+    // A full fit, but every trade came after the fill, when a pump may already have moved the price.
+    { name: "trades only after the fill", rows: rows.map((r) => ({ ...r, ts: ts + 1 + r.ts })), reason: "No pool trade came before the order to price it from." },
   ])("a failed fit on $name falls back to liquidity, and refuses with its reason without it", ({ rows, reason }) => {
     const near = new Map([[ts, rows]]);
     const withLiquidity = makeQuote({ feeBps: 0, liquidityUsd: 52_000, trades: near })(intent("buy", marketPrice, ts), { usd: 1000 });
