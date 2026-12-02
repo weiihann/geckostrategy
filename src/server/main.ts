@@ -9,6 +9,9 @@ import { z } from "zod";
 
 const port = Number(process.env.PORT ?? 8787);
 /** Links the connector hands a trader open the web app here. */
+if (!process.env.PUBLIC_URL && process.env.NODE_ENV === "production") {
+  throw new Error("Set PUBLIC_URL to the app's public address, or connector links point at localhost.");
+}
 const publicUrl = z.url().parse(process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
 const dbPath = "data/coingecko.sqlite";
 mkdirSync(dirname(dbPath), { recursive: true });
