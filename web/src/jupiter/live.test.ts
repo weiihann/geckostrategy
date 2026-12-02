@@ -122,13 +122,14 @@ describe("ticketFor", () => {
 
 describe("triggerText, crossedLevels and ticketCautions", () => {
   test("triggerText states whether a buy rises to a level, drops to a level, or buys now at market", () => {
-    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.1358)).toBe("Buys when WIF rises to $0.20");
-    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.25)).toBe("Buys when WIF drops to $0.20");
-    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.2)).toBe("Buys now at market. Exits count from $0.20");
-    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.1358)).toBe("Buys now at market. Exits count from $0.20");
-    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.25)).toBe("Buys now at market. Exits count from $0.20");
-    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.25)).toBe("Buys when WIF drops to $0.20");
-    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.1358)).toBe("Buys when WIF rises to $0.20");
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.1358, true)).toBe("Buys when WIF rises to $0.20");
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.25, true)).toBe("Buys when WIF drops to $0.20");
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.2, true)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.1358, true)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.25, true)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.1358, false)).toBe("Buys now at market");
+    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.25, false)).toBe("Buys when WIF drops to $0.20");
+    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.1358, false)).toBe("Buys when WIF rises to $0.20");
   });
 
   test("crossedLevels blocks immediate fills with crossed stops or take profits, and tight TPs inside above slippage", () => {

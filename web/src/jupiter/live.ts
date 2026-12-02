@@ -216,9 +216,9 @@ export function entryFillsNow(entry: EntryLevel, nowUsd: number): boolean {
   return side === "below" ? nowUsd <= entry.usd : nowUsd >= entry.usd;
 }
 
-/** Plain words for which way a buy entry triggers against `nowUsd`. */
-export function triggerText(entry: EntryLevel, symbol: string, nowUsd: number): string {
-  if (entryFillsNow(entry, nowUsd)) return `Buys now at market. Exits count from ${dollars(entry.usd)}`;
+/** Plain words for which way a buy entry triggers against `nowUsd`. `withExits` is true when a take profit and stop ride the buy. */
+export function triggerText(entry: EntryLevel, symbol: string, nowUsd: number, withExits: boolean): string {
+  if (entryFillsNow(entry, nowUsd)) return withExits ? `Buys now at market. Exits count from ${dollars(entry.usd)}` : "Buys now at market";
   return sideOf(entry, nowUsd) === "above"
     ? `Buys when ${symbol} rises to ${dollars(entry.usd)}`
     : `Buys when ${symbol} drops to ${dollars(entry.usd)}`;

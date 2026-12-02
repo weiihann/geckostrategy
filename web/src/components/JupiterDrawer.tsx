@@ -70,7 +70,7 @@ function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrd
   return (
     <dl className="jrows">
       <div><dt>Buy</dt><dd>{amount} of {symbol}</dd></div>
-      <div><dt>Trigger</dt><dd>{nowUsd === null ? dollars(order.entry.usd) : triggerText(order.entry, symbol, nowUsd)}</dd></div>
+      <div><dt>Trigger</dt><dd>{nowUsd === null ? dollars(order.entry.usd) : triggerText(order.entry, symbol, nowUsd, order.kind === "otoco")}</dd></div>
       {order.kind === "otoco" && <div><dt>Take profit</dt><dd>{levelText(order.takeProfit, order.entry.usd)}</dd></div>}
       {order.kind === "otoco" && <div><dt>Stop</dt><dd>{levelText(order.stop, order.entry.usd)}</dd></div>}
       {nowUsd !== null && <div><dt>{symbol} now</dt><dd>{dollars(nowUsd)}</dd></div>}
