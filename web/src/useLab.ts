@@ -122,7 +122,7 @@ export function useLab(source: DataSource, restored: Restored | null): Lab {
       if (!chosen) {
         setVersions((vs) => vs.filter((v) => v.n !== n));
         setCurrentN(parent);
-        setRun({ status: "error", error: { code: "token_not_found", message: `${c.strategy.token} isn't in this demo.` } });
+        setRun({ status: "error", error: { code: "token_not_found", message: source.kind === "demo" ? `${c.strategy.token} isn't in this demo. The card lists the tokens it ships with.` : `CoinGecko has no Solana pool for ${c.strategy.token}.` } });
         return;
       }
       const outcome = await source.run({ strategy: c.strategy, defaulted: c.defaulted, pool: chosen.pool.address }, (progress) => {

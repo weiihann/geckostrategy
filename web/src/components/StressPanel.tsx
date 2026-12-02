@@ -64,7 +64,9 @@ function Done({ r }: { r: StressResult }) {
           {typicalLostAll && `${fillLine} `}
           {r.summary.tested === 0
             ? "None could be tested at this size. Try a smaller one."
-            : `Of the ${int(r.summary.tested)} it could fill, ${int(r.summary.profitable)} made money, ${share(r.summary.profitable, r.summary.tested)}.`}
+            : r.summary.profitable === 0
+              ? `Of the ${int(r.summary.tested)} it could fill, none made money.`
+              : `Of the ${int(r.summary.tested)} it could fill, ${int(r.summary.profitable)} made money, ${share(r.summary.profitable, r.summary.tested)}.`}
         </p>
         <p>One token flatters a rule, because people test tokens they know survived. Here is the same rule on {u.selection === undefined ? "every PumpSwap token" : "PumpSwap tokens"} launched {edge(u.from)} to {edge(u.to)}, dead ones included.{u.selection !== undefined && ` ${u.selection}`}</p>
       </div>

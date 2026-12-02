@@ -27,7 +27,7 @@ import { Credit } from "./components/Credit";
 type Phase = "empty" | "typing" | "running" | "result" | "error";
 
 const ERROR_COPY: Record<string, (e: { readonly message: string }) => string> = {
-  token_not_found: () => "That token isn't in this demo's set. The card lists the tokens it ships with.",
+  token_not_found: (e) => e.message,
   no_data: (e) => e.message,
   pool_mismatch: () => "That pool doesn't trade the token. Pick another pool on the card.",
   invalid_strategy: (e) => e.message,
@@ -41,7 +41,7 @@ export function Header({ kind }: { kind: "demo" | "live" }) {
         <Gecko size={22} />
         GeckoStrategy
       </a>
-      <span className={kind === "demo" ? "badge demo" : "badge"}>{kind === "demo" ? "Demo data" : "Live"}</span>
+      {kind === "demo" && <span className="badge demo">Demo data</span>}
     </header>
   );
 }
@@ -78,7 +78,7 @@ export function App({ source, restored }: Props) {
   const notDrawn = useMemo(() => undrawn(draft, { entryPrice, supply }), [draft, entryPrice, supply]);
   const blocked = parsed.refusals.length > 0 ? "Run waits until the part marked in red is reworded." : parsed.questions.length > 0 || !completion.ok ? "Run waits for the question on the card." : null;
   const unknown = token !== null && candidates.status === "ready" && candidates.data.length === 0;
-  const unknownNote = unknown && token !== null ? `${token} isn't in this demo. Pick a token it ships with.` : null;
+  const unknownNote = unknown && token !== null ? (source.kind === "demo" ? `${token} isn't in this demo. Pick a token it ships with.` : `CoinGecko has no Solana pool for ${token}. Check the symbol or paste the mint address.`) : null;
 
   const running = lab.versions.find((v) => v.result === null) ?? null;
   const phase: Phase = lab.run.status === "error" ? "error" : running ? "running" : lab.current?.result ? "result" : lab.text.trim() === "" && lab.versions.length === 0 ? "empty" : "typing";
@@ -140,6 +140,7 @@ export function App({ source, restored }: Props) {
                 pool={pool}
                 pickerOpen={lab.pickerOpen}
                 examples={source.examples}
+                kind={source.kind}
                 compact={phase === "result"}
                 tested={lab.current?.result && lab.current.text === lab.text ? lab.current.n : null}
                 now={lab.now}
@@ -166,7 +167,9 @@ export function App({ source, restored }: Props) {
                   levels={levels}
                   undrawn={notDrawn}
                   blocked={blocked}
-                  note={unknown ? { title: `${token} isn't in this demo`, body: "The demo ships a fixed set of tokens, so there is no history to draw. Swap in one from the card and your levels appear here." } : null}
+                  note={unknown ? (source.kind === "demo"
+                    ? { title: `${token} isn't in this demo`, body: "The demo ships a fixed set of tokens, so there is no history to draw. Swap in one from the card and your levels appear here." }
+                    : { title: `No Solana pool for ${token}`, body: "CoinGecko found no pool for that symbol or address, so there is no history to draw. Check the spelling, or paste the mint address." }) : null}
                   canRun={lab.canRun && pool !== null}
                 />
               )}

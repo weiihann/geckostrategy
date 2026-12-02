@@ -1,6 +1,7 @@
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { demoSource } from "./data/demo";
+import type { DataSource } from "./data/source";
+import { createLiveSource, openEventSource } from "./data/live";
 import { App } from "./App";
 import { ShareView } from "./components/ShareView";
 import { readLabUrl } from "./labUrl";
@@ -33,11 +34,17 @@ class ErrorBoundary extends Component<{ readonly children: ReactNode }, { readon
   }
 }
 
+/** "demo" runs the bundled engine in the browser; anything else talks to the server. The demo bundle loads only when chosen. */
+async function pickSource(): Promise<DataSource> {
+  if (import.meta.env.VITE_DATA_SOURCE === "demo") return (await import("./data/demo")).demoSource;
+  return createLiveSource({ fetch: (url) => fetch(url), openStream: openEventSource });
+}
+
 /** The lab reopens on `/?run=…&say=…` when the run is still stored; an unknown run opens a fresh lab at /. */
-async function restore(): Promise<Restored | null> {
+async function restore(source: DataSource): Promise<Restored | null> {
   const link = readLabUrl(location.search);
   if (!link) return null;
-  const result = await demoSource.getRun(link.runId).catch(() => null);
+  const result = await source.getRun(link.runId).catch(() => null);
   if (result) return { text: link.sentence, result };
   history.replaceState(null, "", "/");
   return null;
@@ -50,12 +57,13 @@ if (container) {
   // module; unmounting first keeps one root on the container instead of stacking a second.
   import.meta.hot?.dispose(() => root.unmount());
   const shared = /^\/r\/([^/]+)\/?$/.exec(location.pathname);
-  if (shared) {
-    const id = decodeURIComponent(shared[1] ?? "");
-    root.render(<StrictMode><ErrorBoundary><ShareView source={demoSource} id={id} onHome={() => location.assign("/")} /></ErrorBoundary></StrictMode>);
-  } else {
-    void restore().then((restored) => {
-      root.render(<StrictMode><ErrorBoundary><App source={demoSource} restored={restored} /></ErrorBoundary></StrictMode>);
-    });
-  }
+  void pickSource().then(async (source) => {
+    if (shared) {
+      const id = decodeURIComponent(shared[1] ?? "");
+      root.render(<StrictMode><ErrorBoundary><ShareView source={source} id={id} onHome={() => location.assign("/")} /></ErrorBoundary></StrictMode>);
+      return;
+    }
+    const restored = await restore(source);
+    root.render(<StrictMode><ErrorBoundary><App source={source} restored={restored} /></ErrorBoundary></StrictMode>);
+  });
 }

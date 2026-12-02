@@ -49,7 +49,7 @@ export function PreviewStage({ symbol, periodLabel, candles, levels, undrawn, bl
   } else if (candles.status === "error") {
     body = message(`Couldn't load ${symbol}'s history`, candles.error.message);
   } else if (!series || series.close.length === 0) {
-    body = message(`No candles for ${symbol} in ${periodLabel}`, "The pool may be newer than the period, or it isn't bundled in this demo.");
+    body = message(`No candles for ${symbol} in ${periodLabel}`, "The pool may be newer than the period. Try a shorter period or since launch.");
   } else {
     const n = series.close.length;
     const from = series.ts[0]!;

@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "dev:web": "vite",
+    "dev:web": "VITE_DATA_SOURCE=demo vite",
+    "dev:web:live": "VITE_DATA_SOURCE=live vite",
     "build:web": "vite build",
     "serve": "bun run src/server/main.ts",
     "ingest": "bun run src/ingest/cli.ts",

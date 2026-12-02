@@ -32,7 +32,7 @@ export function ShareView({ source, id, onHome }: Props) {
         {run.status === "ready" && run.data === null && (
           <section className="card missing">
             <h2 className="eyebrow">No run at this link</h2>
-            <p>The demo keeps runs in the browser that made them, so a link opens only there. Type the idea again to rerun it here.</p>
+            <p>{source.kind === "demo" ? "The demo keeps runs in the browser that made them, so a link opens only there. Type the idea again to rerun it here." : "The server has no run with this id. The link may be mistyped."}</p>
           </section>
         )}
         {run.status === "ready" && run.data !== null && (

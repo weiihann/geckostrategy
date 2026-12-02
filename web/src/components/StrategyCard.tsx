@@ -106,6 +106,7 @@ interface Props {
   readonly pool: string | null;
   readonly pickerOpen: boolean;
   readonly examples: readonly string[];
+  readonly kind: "demo" | "live";
   readonly compact: boolean;
   /** The version whose sentence the card shows, or null when the sentence has changed since the last run. */
   readonly tested: number | null;
@@ -115,7 +116,7 @@ interface Props {
   readonly onEditValue: (path: string, value: string) => void;
 }
 
-export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, compact, tested, now, onPool, onPicker, onEditValue }: Props) {
+export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue }: Props) {
   const token = parsed.draft.token;
   const provisional = { ...parsed.draft, token: token ?? "?", entry: parsed.draft.entry ?? { type: "at_start" as const } };
   const c = complete(provisional);
@@ -159,8 +160,8 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, c
           <div className="tokrow">
             <Disc image={null} symbol={token} size="lg" />
             <div>
-              <div className="tname">{token} isn't in this demo.</div>
-              <div className="tmeta">The demo ships a fixed set of tokens. Keep your rule and swap in one of these:</div>
+              <div className="tname">{kind === "demo" ? `${token} isn't in this demo.` : `No Solana pool for ${token}.`}</div>
+              <div className="tmeta">{kind === "demo" ? "The demo ships a fixed set of tokens. Keep your rule and swap in one of these:" : "CoinGecko found nothing under that name. Check it, paste the mint, or keep your rule and swap in one of these:"}</div>
             </div>
           </div>
           <div className="chips small">
