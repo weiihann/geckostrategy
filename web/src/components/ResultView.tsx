@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Orbit } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
@@ -74,15 +75,20 @@ interface Props {
   readonly result: RunResult;
   readonly playKey: string;
   readonly whatIf?: ReactNode;
+  /** Opens the Jupiter drawer. Null when the plan rests no order, so no action shows. */
+  readonly onJupiter: (() => void) | null;
 }
 
-export function ResultView({ result, playKey, whatIf }: Props) {
+export function ResultView({ result, playKey, whatIf, onJupiter }: Props) {
   const { t, playing, play, scrub } = usePlayhead(playKey);
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
   return (
     <div className="result">
       <div className="rhead">
         <span className="eyebrow">Tested · {result.token.symbol} · {result.token.pool.name}</span>
+        {onJupiter !== null && (
+          <button type="button" className="btn quiet" onClick={onJupiter}><Orbit size={14} aria-hidden="true" />Trade on Jupiter</button>
+        )}
       </div>
       <Verdict r={result} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onPlay={play} />

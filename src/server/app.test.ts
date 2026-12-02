@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Hono } from "hono";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +25,13 @@ const strategy: Strategy = {
 };
 const runPath = `/api/run?s=${encodeParam(strategy)}&pool=${POOL}`;
 
+/** A Jupiter proxy stand-in: every route answers, so the app's own checks around it are what the tests see. */
+const jupiter = new Hono()
+  .get("/price", (c) => c.json({}))
+  .post("/auth/challenge", (c) => c.json({ challenge: "sign me" }))
+  .post("/orders/price", (c) => c.json({ id: "o1", txSignature: "s1" }));
+const PUBLIC_ORIGIN = "https://site.test";
+
 /** An app whose CoinGecko answers wait for `open()`, counting every call that reaches the network, on a clock tests move. */
 function harness(options: { limits?: Partial<LimitOptions>; held?: HeldOptions; heartbeatMs?: number } = {}) {
   const gate = Promise.withResolvers<void>();
@@ -40,7 +48,7 @@ function harness(options: { limits?: Partial<LimitOptions>; held?: HeldOptions; 
   }, NOW);
   const app = createApp(
     { ...fixture, now: () => clock },
-    { trustFlyClientIp: false, limits: { ...DEFAULT_LIMITS, ...options.limits }, heartbeatMs: options.heartbeatMs ?? 15_000, ...(options.held === undefined ? {} : { held: options.held }) },
+    { trustFlyClientIp: false, jupiter, publicOrigin: PUBLIC_ORIGIN, limits: { ...DEFAULT_LIMITS, ...options.limits }, heartbeatMs: options.heartbeatMs ?? 15_000, ...(options.held === undefined ? {} : { held: options.held }) },
   );
   const request = (path: string, init: RequestInit = {}, ip = "10.0.0.1") => app.request(path, init, { ip });
   return { request, open: () => gate.resolve(), firstCall: reached.promise, calls, advance: (ms: number) => (clock += ms) };
@@ -77,6 +85,37 @@ describe("per-client limits", () => {
     expect(again.status).toBe(429);
     expect((await again.json()).error).toContain("used its 1 CoinGecko credits for this hour");
     expect(calls.length).toBe(spent);
+  });
+});
+
+describe("the Jupiter routes", () => {
+  test("order routes need the wallet's access token; prices and sign-in do not", async () => {
+    const { request } = harness();
+    expect((await request("/api/jupiter/orders/price", { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await request("/api/jupiter/orders/price", { method: "POST", body: "{}", headers: { Authorization: "Bearer t" } })).status).toBe(200);
+    expect((await request("/api/jupiter/price?ids=x")).status).toBe(200);
+    expect((await request("/api/jupiter/auth/challenge", { method: "POST", body: "{}" })).status).toBe(200);
+  });
+
+  test("only the site's own pages may read Jupiter answers in a browser, while the CoinGecko routes stay open", async () => {
+    const { request } = harness();
+    const evil = await request("/api/jupiter/price?ids=x", { headers: { Origin: "https://evil.test" } });
+    expect(evil.headers.get("access-control-allow-origin")).toBeNull();
+    const own = await request("/api/jupiter/price?ids=x", { headers: { Origin: PUBLIC_ORIGIN } });
+    expect(own.headers.get("access-control-allow-origin")).toBe(PUBLIC_ORIGIN);
+    const health = await request("/api/health", { headers: { Origin: "https://evil.test" } });
+    expect(health.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  test("the address's Jupiter calls past its minute's pace are refused, and the pace returns next minute", async () => {
+    const { request, advance } = harness({ limits: { jupiterPerMinute: 3 } });
+    for (let i = 0; i < 3; i++) expect((await request("/api/jupiter/price?ids=x")).status).toBe(200);
+    const fourth = await request("/api/jupiter/price?ids=x");
+    expect(fourth.status).toBe(429);
+    expect((await fourth.json()).message).toContain("more than 3 Jupiter calls this minute");
+    expect((await request("/api/jupiter/price?ids=x", {}, "10.0.0.2")).status).toBe(200);
+    advance(60_000);
+    expect((await request("/api/jupiter/price?ids=x")).status).toBe(200);
   });
 });
 
@@ -167,7 +206,7 @@ describe("GET /api/run?script=", () => {
       if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
       return null;
     }, NOW);
-    const app = createApp(store === undefined ? deps : { ...deps, store }, { trustFlyClientIp: false });
+    const app = createApp(store === undefined ? deps : { ...deps, store }, { trustFlyClientIp: false, jupiter, publicOrigin: PUBLIC_ORIGIN });
     return (path: string, init: RequestInit = {}) => app.request(path, init, { ip: "10.0.0.9" });
   }
 

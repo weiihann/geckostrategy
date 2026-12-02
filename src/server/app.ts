@@ -1,4 +1,4 @@
-/** The HTTP routes in src/core/api.ts. */
+/** The HTTP routes in src/core/api.ts, plus /mcp and the Jupiter proxy. */
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -22,8 +22,12 @@ import { whatIf } from "./whatif";
 export interface AppOptions {
   /** Read the client IP from `fly-client-ip`. Only Fly's proxy sets it; anywhere else a client could forge it. */
   readonly trustFlyClientIp: boolean;
-  readonly limits?: LimitOptions;
+  /** Mounted at /api/jupiter. */
+  readonly jupiter: Hono;
+  /** The site's own origin. When set, only it may read /api/jupiter answers in a browser. */
+  readonly publicOrigin: string | null;
   readonly held?: HeldOptions;
+  readonly limits?: LimitOptions;
   /** Quiet time after which a stream sends a comment, so proxies and Bun keep it open. */
   readonly heartbeatMs?: number;
 }
@@ -99,7 +103,13 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   };
   const tooMany = (c: AppContext, message: string) => c.json({ error: message }, 429);
 
-  app.use("/api/*", cors({ origin: "*" }));
+  app.use(
+    "/api/*",
+    cors({
+      // Any page may read the CoinGecko routes. The Jupiter key is the site's, so only the site's own pages may use it.
+      origin: (origin, c) => (c.req.path.startsWith("/api/jupiter") && options.publicOrigin !== null ? (origin === options.publicOrigin ? origin : null) : "*"),
+    }),
+  );
 
   app.get("/api/health", (c) => c.json({ ok: true, engine, creditsUsed: deps.api.credits } satisfies Health));
 
@@ -181,6 +191,18 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     const ip = ipOf(c);
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
+
+  // The server's Jupiter key: a pace per client, and a signed-in wallet for everything but prices and signing in.
+  app.use("/api/jupiter/*", async (c, next) => {
+    const paced = limits.jupiter(ipOf(c));
+    if (paced !== null) return c.json({ code: "invalid_request", message: paced }, 429);
+    const route = c.req.path.slice("/api/jupiter".length);
+    if (route !== "/price" && !route.startsWith("/auth/") && !c.req.header("Authorization")) {
+      return c.json({ code: "invalid_request", message: "Sign in with your wallet first: this call needs the access token from /auth/verify." }, 401);
+    }
+    await next();
+  });
+  app.route("/api/jupiter", options.jupiter);
 
   app.get("/api/whatif", async (c) => {
     const id = c.req.query("run") ?? "";

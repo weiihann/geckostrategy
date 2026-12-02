@@ -1,7 +1,7 @@
 /**
  * What one client may ask of the server: a few runs at once, a share of CoinGecko credits an hour, and a few script
- * posts a minute. Keyed by client IP and kept in memory: a restart forgets them, and the month's cap in the client's
- * SQLite is what survives it.
+ * posts or Jupiter calls a minute. Keyed by client IP and kept in memory: a restart forgets them, and the month's
+ * cap in the client's SQLite is what survives it.
  */
 import { meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 
@@ -12,9 +12,11 @@ export interface LimitOptions {
   readonly creditsPerHour: number;
   /** Scripts one client may post in a clock minute. The browser posts one before each script run. */
   readonly scriptPostsPerMinute: number;
+  /** Calls one client may make to /api/jupiter in a clock minute. Placing one order makes about seven. */
+  readonly jupiterPerMinute: number;
 }
 
-export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30 };
+export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60 };
 
 export type Slot = { readonly ok: true; release(): void } | { readonly ok: false; readonly message: string };
 
@@ -29,6 +31,8 @@ export interface ClientLimits {
   admit(ip: string): Slot;
   /** Counts one script post toward the client's minute: why it may not post, or null when it may. */
   post(ip: string): string | null;
+  /** Counts one Jupiter call toward the client's minute: why it may not call, or null when it may. */
+  jupiter(ip: string): string | null;
 }
 
 const MINUTE_MS = 60_000;
@@ -48,7 +52,7 @@ function prune<T extends { readonly window: number }>(map: Map<string, T>, windo
 export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () => number): ClientLimits {
   const running = new Map<string, number>();
   const hours = new Map<string, { window: number; meter: Meter }>();
-  const minutes = new Map<string, { window: number; posts: number }>();
+  const minutes = new Map<string, { window: number; posts: number; calls: number }>();
   const hourMessage = () =>
     `This address has used its ${n(options.creditsPerHour)} CoinGecko credits for this hour. Stored runs still load; new ones can start again at ${nextWindow(now(), HOUR_MS)} UTC.`;
 
@@ -59,6 +63,17 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     prune(hours, window);
     const fresh = meter(api, options.creditsPerHour, { message: hourMessage(), rateLimit: true });
     hours.set(ip, { window, meter: fresh });
+    return fresh;
+  }
+
+  /** The client's counters for the minute holding now, in a fresh entry when that minute changed. */
+  function thisMinute(ip: string): { window: number; posts: number; calls: number } {
+    const window = Math.floor(now() / MINUTE_MS);
+    const kept = minutes.get(ip);
+    if (kept !== undefined && kept.window === window) return kept;
+    if (kept === undefined) prune(minutes, window);
+    const fresh = { window, posts: 0, calls: 0 };
+    minutes.set(ip, fresh);
     return fresh;
   }
 
@@ -91,14 +106,19 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
       return this.start(ip);
     },
     post(ip) {
-      const window = Math.floor(now() / MINUTE_MS);
-      const kept = minutes.get(ip);
-      const posts = kept !== undefined && kept.window === window ? kept.posts : 0;
-      if (posts >= options.scriptPostsPerMinute) {
+      const m = thisMinute(ip);
+      if (m.posts >= options.scriptPostsPerMinute) {
         return `This address has posted ${n(options.scriptPostsPerMinute)} scripts this minute. It can post again at ${nextWindow(now(), MINUTE_MS)} UTC.`;
       }
-      if (kept === undefined) prune(minutes, window);
-      minutes.set(ip, { window, posts: posts + 1 });
+      m.posts += 1;
+      return null;
+    },
+    jupiter(ip) {
+      const m = thisMinute(ip);
+      if (m.calls >= options.jupiterPerMinute) {
+        return `This address made more than ${n(options.jupiterPerMinute)} Jupiter calls this minute. It can call again at ${nextWindow(now(), MINUTE_MS)} UTC.`;
+      }
+      m.calls += 1;
       return null;
     },
   };

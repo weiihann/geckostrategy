@@ -4,6 +4,7 @@ import { openClient } from "../ingest/client";
 import { readApiKey } from "../ingest/config";
 import { log } from "../ingest/log";
 import { createApp } from "./app";
+import { jupiterRoutes } from "./jupiter";
 import { openSavedStore } from "./store";
 import { z } from "zod";
 
@@ -25,8 +26,13 @@ const api = openClient({
 const store = openSavedStore(dbPath);
 const app = createApp(
   { api, store, now: Date.now, publicUrl },
-  // Fly sets FLY_APP_NAME on its machines, and only behind Fly's proxy is fly-client-ip the caller's address.
-  { trustFlyClientIp: Boolean(process.env.FLY_APP_NAME) },
+  {
+    // Without a Jupiter key every proxy route answers `no_key`, and the web app places its orders on a mock instead.
+    jupiter: jupiterRoutes({ apiKey: process.env.JUPITER_API_KEY || null }),
+    publicOrigin: process.env.PUBLIC_URL ? new URL(publicUrl).origin : null,
+    // Fly sets FLY_APP_NAME on its machines, and only behind Fly's proxy is fly-client-ip the caller's address.
+    trustFlyClientIp: Boolean(process.env.FLY_APP_NAME),
+  },
 );
 
 const index = "dist/web/index.html";
@@ -58,4 +64,4 @@ Bun.serve({
     "/*": spa,
   },
 });
-log("server.listening", { port, dbPath });
+log("server.listening", { port, dbPath, jupiter: Boolean(process.env.JUPITER_API_KEY) });

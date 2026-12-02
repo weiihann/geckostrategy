@@ -12,6 +12,7 @@ import { labUrl } from "./labUrl";
 import { useResource, type Resource } from "./useResource";
 import { levelsOf, undrawn } from "./levels";
 import { periodShort } from "./describe";
+import { planContextOf, planJupiter } from "./jupiter/plan";
 import { Logo } from "./Logo";
 import { Composer } from "./components/Composer";
 import { StrategyCard } from "./components/StrategyCard";
@@ -23,6 +24,7 @@ import { ResultView } from "./components/ResultView";
 import { WhatIfGrid } from "./components/WhatIfGrid";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
+import { JupiterDrawer } from "./components/JupiterDrawer";
 
 type Phase = "empty" | "typing" | "running" | "result" | "problem";
 
@@ -99,6 +101,7 @@ export function App({ source, restored }: Props) {
   const lab = useLab(source, restored);
   const agent = useAgentSettings();
   const [dialog, setDialog] = useState<"settings" | "needed" | null>(null);
+  const [drawer, setDrawer] = useState(false);
   const { parsed, completion } = lab;
   const shown = lab.script;
   const token = shown ? shown.script.token : parsed.draft.token;
@@ -199,6 +202,10 @@ export function App({ source, restored }: Props) {
     const url = labUrl(tested.result.id, tested.text);
     if (`${location.pathname}${location.search}` !== url) history.replaceState(null, "", url);
   }, [phase, lab.current]);
+
+  // The orders the shown run's rule becomes on Jupiter, or null when it rests none and the action stays hidden.
+  const jupiter = useMemo(() => (lab.current ? planJupiter(lab.current.result.plan, planContextOf(lab.current.result)) : null), [lab.current]);
+  const closeDrawer = useCallback(() => setDrawer(false), []);
 
   const tested = lab.current !== null && lab.current.text === lab.text;
   const empty = phase === "empty";
@@ -301,13 +308,17 @@ export function App({ source, restored }: Props) {
                   result={lab.current.result}
                   playKey={lab.current.result.id}
                   whatIf={<WhatIfGrid source={source} result={lab.current.result} sentence={lab.current.text} onPick={(sentence) => void lab.runSentence(sentence, pool)} />}
+                  onJupiter={jupiter === null ? null : () => setDrawer(true)}
                 />
               )}
             </div>
           </div>
         )}
       </main>
-      <footer className="foot"><Credit /></footer>
+      <footer className="foot"><Credit /><a className="credit" href="https://developers.jup.ag" target="_blank" rel="noreferrer">Powered by Jupiter</a></footer>
+      {drawer && jupiter !== null && lab.current && (
+        <JupiterDrawer result={lab.current.result} jupiter={jupiter} sourceKind={source.kind} onClose={closeDrawer} />
+      )}
     </div>
   );
 }

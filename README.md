@@ -26,10 +26,11 @@ The full app, with any Solana token and any period, needs a CoinGecko Pro API ke
 5. **Compare.** The headline compares the result with buying the token and holding it over the same period, after the same costs.
 6. **Check the nearby values.** A 5 by 5 grid runs the same sentence with its two main settings moved, such as the RSI buy and sell levels, and outlines yours. When your result is far better than its neighbours, the grid says it may be luck. Click a cell to run it in full.
 7. **Change.** Click a number on the card, or edit the sentence, and run again. Changing a Claude program's size, period or pool reruns it without asking Claude again.
+8. **Trade it on Jupiter.** A price rule can rest as real orders. "Trade on Jupiter" turns its entry level into a Jupiter limit buy, with its take profit and stop attached as one order, and a repeating buy into a Jupiter recurring order. Phantom signs, and the Jupiter API key stays on the server. Indicator ideas and Claude programs decide on closed bars, so they can't rest as orders and get no button. Without a Jupiter key the drawer uses a mock and nothing is sent.
 
 The address bar keeps the run and its sentence, so a reload reopens the same result. An identical run returns the stored result and spends no credits.
 
-The stress test on fresh PumpSwap launches and Jupiter orders from Phantom live in tag `full-v1`, to be added back.
+The stress test on fresh PumpSwap launches lives in tag `full-v1`, to be added back.
 
 ## Connect your AI agent
 
@@ -61,6 +62,10 @@ The same idea at nearby values. Yours is outlined, and a click runs a cell in fu
 A program Claude wrote through the MCP connector: what it does, the choices it made, and its fills on JUP.
 
 ![A program run on JUP](docs/screenshots/script.png)
+
+A price rule's orders on Jupiter, in mock mode.
+
+![Trade on Jupiter](docs/screenshots/jupiter.png)
 
 ## How CoinGecko API is used
 

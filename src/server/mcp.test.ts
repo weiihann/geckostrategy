@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Hono } from "hono";
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -39,7 +40,7 @@ async function connect() {
     if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
     return null;
   }, NOW);
-  const app = createApp(deps, { trustFlyClientIp: false });
+  const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null });
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL("https://gecko.test/mcp"), { fetch: async (url, init) => app.request(url, init, { ip: "10.0.0.7" }) }));
   const call = async (name: string, args: Record<string, unknown>) => CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));

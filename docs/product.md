@@ -13,7 +13,7 @@ A Solana trader who sets entries, take-profits and stops by feel. They want to k
 3. **See it.** A verdict line with profit or loss in dollars and percent next to buy-and-hold. A price chart with the levels drawn and every buy and sell marked. A trade list with the fee and price impact of each fill. Risk numbers: worst drawdown, time in the market, stops hit.
 4. **Change it.** The trader edits a value on the card or the sentence and runs again. The new result replaces the last one. A reload of the page reopens the current result.
 
-The stress test on fresh PumpSwap launches, Jupiter orders from Phantom and the MCP server for agents live in tag `full-v1`, to be added back.
+The stress test on fresh PumpSwap launches lives in tag `full-v1`, to be added back. Jupiter orders and the MCP server for agents are back in the product.
 
 ## What the engine understands
 
