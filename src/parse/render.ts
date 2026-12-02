@@ -2,7 +2,7 @@
  * The strategy card: one plain sentence per rule, with every value editable. A value part carries the JSON pointer
  * it sets, so the card edits it through `setValue` and the sentence stays the single source of truth.
  */
-import type { Defaulted, Draft, Exit, LevelOp, Portion } from "../core/strategy";
+import { DEFAULT_PERIOD, type Defaulted, type Draft, type Exit, type LevelOp, type Portion } from "../core/strategy";
 import type { CardLine, CardPart } from "../core/parse";
 import { compactUsd, priceText, usdAmount, usdWholeAmount } from "../core/format";
 
@@ -41,6 +41,23 @@ export function scheduleText(hours: number): string {
   if (hours % 24 === 0) return unit(hours / 24, "day");
   if (hours >= 1) return unit(hours, "hour");
   return unit(Math.round(hours * 60), "minute");
+}
+
+/**
+ * How many buys a schedule makes over its period, or over the default period `complete` fills in when none was
+ * typed. Null for any other entry or `since_launch`, which has no fixed length.
+ */
+export function scheduledBuys(draft: Pick<Draft, "entry" | "period">): { readonly buys: number; readonly days: number } | null {
+  const entry = draft.entry;
+  const period = draft.period ?? DEFAULT_PERIOD;
+  if (entry?.type !== "schedule" || period.type === "since_launch") return null;
+  // A range includes both of its days.
+  const days = period.type === "last_days" ? period.days : (Date.parse(period.to) - Date.parse(period.from)) / 86_400_000 + 1;
+  return { buys: Math.floor((days * 24) / entry.every_hours + 1e-9), days };
+}
+
+export function buysText(plan: { readonly buys: number; readonly days: number }): string {
+  return `${plan.buys.toLocaleString("en-US")} buys over ${plan.days} day${plan.days === 1 ? "" : "s"}`;
 }
 
 /**
@@ -116,9 +133,14 @@ export function cardLines(draft: Draft, defaulted: readonly Defaulted[] = [], as
           value(durationText(entry.within_hours), "/entry/within_hours", isAssumed("/entry/within_hours")),
         ];
         break;
-      case "schedule":
-        entryParts = [...start, text(" every "), value(scheduleText(entry.every_hours), "/entry/every_hours", false)];
+      case "schedule": {
+        const plan = scheduledBuys(draft);
+        entryParts = [
+          ...start, text(" every "), value(scheduleText(entry.every_hours), "/entry/every_hours", false),
+          ...(plan === null ? [] : [text(` · ${buysText(plan)}`)]),
+        ];
         break;
+      }
     }
   }
   lines.push({ role: "entry", parts: entryParts });

@@ -18,12 +18,14 @@ import {
   PRICE_SUBJECTS, PRONOUNS, REPEAT_EVERY, REPEAT_ONCE, SELL_VERBS, SHORT_VERBS, STOP_VERBS, SUBORDINATORS,
   TOUCH_PHRASES, TRAIL_VERBS, UP_PHRASES, VOLUME_WORDS, WINDOW_PREFIXES,
 } from "./lexicon";
+import { MAX_SCHEDULED_BUYS } from "../core/strategy";
+import { buysText, scheduledBuys } from "./render";
 
 type Role = "entry" | "exit";
 /** How a plain percent reads: a gain in "sell at 30%", a loss in "stop loss 10%", nothing in a buy. */
 type Bias = "up" | "down" | null;
 type Group = "touch" | "below" | "above" | "down" | "up";
-type RefusalKind = "indicator" | "volume" | "holders" | "news" | "short" | "leverage" | "other" | "multi" | "ath";
+type RefusalKind = "indicator" | "volume" | "holders" | "news" | "short" | "leverage" | "other" | "multi" | "ath" | "interval";
 type PieceKey = "op" | "level" | "pct" | "lookback" | "within" | "hours" | "portion" | "days" | "from" | "to";
 
 /** A token range that set one value of the draft. An empty range is a value the parser assumed at that spot. */
@@ -113,7 +115,7 @@ const LOWS = new Set(["low", "lows", "bottom", "floor"]);
 /** Words after a gain or loss percent that only say what it is measured from: "below my entry". */
 const ENTRY_WORDS = new Set(["from", "below", "under", "above", "over", "my", "the", "entry", "buy", "bought", "price", "average", "where", "i", "in", "of", "cost", "basis"]);
 /** Time units never name a token. Money units such as SOL can, when no number precedes them. */
-const TIME_WORDS = new Set(["minutes", "minute", "min", "mins", "hours", "hour", "hr", "hrs", "days", "day", "weeks", "week", "months", "month", "years", "year"]);
+const TIME_WORDS = new Set(["seconds", "second", "sec", "secs", "minutes", "minute", "min", "mins", "hours", "hour", "hr", "hrs", "days", "day", "weeks", "week", "months", "month", "years", "year"]);
 /** Prepositions that open a time exit or a window: "after 6 hours", "in an hour". */
 const PREPS = new Set(["after", "in", "for", "within", "by", "over", "inside"]);
 const SIZE_LEADS = new Set(["size", "position", "using", "use", "with"]);
@@ -148,6 +150,7 @@ function reasonFor(kind: RefusalKind, text: string, name = "", token: string | n
     case "other": return `${spot}: a condition on ${name}, which is another token. The rule must be about ${token ?? "the token"} itself.`;
     case "multi": return `${spot}: one strategy trades one token, and this names ${name}.`;
     case "ath": return `${spot}: the engine looks back at most two years for a high. Say the 24h high or the 7-day high.`;
+    case "interval": return `${spot} is too often. The engine buys at most once a minute.`;
   }
   const _exhaustive: never = kind;
   return _exhaustive;
@@ -386,8 +389,16 @@ function setStart(s: State, clauseFrom: number, phraseFrom: number, to: number, 
 }
 
 function setSchedule(s: State, clauseFrom: number, every: number, d: Duration): void {
+  const minutes = d.hours * 60;
+  if (minutes < 1 - 1e-9) {
+    refuse(s, every, d.to, "interval");
+    s.entryRefused = true;
+    return;
+  }
   if (s.entry !== null) retire(s, "/entry");
-  s.entry = { type: "schedule", every_hours: d.hours };
+  // A whole number of minutes stays exact, so 60 seconds meets the one-minute floor instead of missing it by a rounding.
+  const whole = Math.round(minutes);
+  s.entry = { type: "schedule", every_hours: Math.abs(minutes - whole) < 1e-9 ? whole / 60 : d.hours };
   pushSpan(s, clauseFrom, d.to, "entry", "/entry");
   pushSpan(s, every, d.to, "entry", "/entry/every_hours");
 }
@@ -1352,6 +1363,10 @@ function finish(s: State): ParseResult {
           ? `Shorting is not supported. Test buying ${token} instead? If so, say when it should buy and sell.`
           : `Leverage and perpetuals are not supported. Test buying ${token} with cash instead? If so, say when it should buy and sell.`
         : `When should it buy? For example "buy when it hits $0.12", "buy at launch" or "buy when it drops 20% from its 24h high".`);
+    }
+    const plan = scheduledBuys({ entry: s.entry, period: s.period });
+    if (plan !== null && plan.buys > MAX_SCHEDULED_BUYS) {
+      questions.push(`That makes ${buysText(plan)}. A run makes at most ${MAX_SCHEDULED_BUYS.toLocaleString("en-US")}. Make the interval longer or the period shorter.`);
     }
     if (s.exits.length === 0 && s.exitRefused) {
       questions.push(`How should it sell instead? For example "sell at 2x", "sell at $0.18" or "trailing stop 15%".`);

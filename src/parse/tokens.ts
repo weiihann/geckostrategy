@@ -101,11 +101,12 @@ export function multiplier(suffix: Suffix | null): number {
   return suffix === "k" ? 1e3 : suffix === "m" ? 1e6 : suffix === "b" ? 1e9 : 1;
 }
 
-export type Unit = "sol" | "usd" | "cents" | "pct" | "x" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
+export type Unit = "sol" | "usd" | "cents" | "pct" | "x" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
 
 const UNITS: Record<string, Unit> = {
   sol: "sol", usdc: "usd", usd: "usd", dollars: "usd", dollar: "usd", bucks: "usd", buck: "usd",
   cents: "cents", cent: "cents", percent: "pct", pct: "pct", x: "x", times: "x",
+  second: "seconds", seconds: "seconds", sec: "seconds", secs: "seconds",
   minute: "minutes", minutes: "minutes", min: "minutes", mins: "minutes",
   hour: "hours", hours: "hours", hr: "hours", hrs: "hours", h: "hours",
   day: "days", days: "days", week: "weeks", weeks: "weeks", month: "months", months: "months",
@@ -118,7 +119,7 @@ export function unitOf(w: string): Unit | null {
 
 const HOURS_PER: Record<Unit, number> = {
   sol: 0, usd: 0, cents: 0, pct: 0, x: 0,
-  minutes: 1 / 60, hours: 1, days: 24, weeks: 168, months: 30 * 24, years: 365 * 24,
+  seconds: 1 / 3600, minutes: 1 / 60, hours: 1, days: 24, weeks: 168, months: 30 * 24, years: 365 * 24,
 };
 
 /** Hours in one of a time unit. Money and percent units are not time, so they give 0. */

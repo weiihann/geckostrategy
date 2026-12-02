@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { complete, type Draft, type Entry, type Exit, type LevelOp, type Period, type Portion, type Size } from "../core/strategy";
+import { complete, StrategySchema, type Draft, type Entry, type Exit, type LevelOp, type Period, type Portion, type Size } from "../core/strategy";
 import {
   applyEdit, cardLines, EXAMPLES, parseStrategy, setValue, suggest,
   type CardLine, type ParseResult,
@@ -119,7 +119,8 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF every day", draft: { entry: schedule(24) } },
   { text: "Buy WIF every 4 hours", draft: { entry: schedule(4) } },
   { text: "DCA into WIF weekly", draft: { entry: schedule(168) } },
-  { text: "Buy WIF every 15 minutes", draft: { entry: schedule(0.25) } },
+  // With no period typed, the buys count over the default 90 days, so a schedule that would stop early asks first.
+  { text: "Buy WIF every 15 minutes", draft: { entry: schedule(0.25), period: null }, questions: 1 },
   { text: "Buy WIF every 2 days, last 30 days", draft: { entry: schedule(48), period: days(30) } },
 
   // Period.
@@ -181,6 +182,14 @@ const TABLE: readonly Row[] = [
   { text: "Buy the dip on WIF when it drops 20% from its 7-day high", draft: { token: "WIF", entry: drop(20, 168) } },
   { text: "buy WIF when it's 20% below its high", draft: { token: "WIF", entry: drop(20, 24) }, assumed: ["/entry/lookback_hours"] },
   { text: "Buy WIF every 2 weeks", draft: { entry: schedule(336) } },
+  // The engine buys at most once a minute and at most 1,000 times a run; the parser says so before the run.
+  { text: "Buy WIF every 30 seconds", draft: { token: "WIF", entry: null }, refusals: ["every 30 seconds"], questions: 1 },
+  { text: "Buy WIF every 30 sec, last 30 days", draft: { entry: null, period: days(30) }, refusals: ["every 30 sec"], questions: 1 },
+  { text: "Buy WIF every 60 seconds for the last 7 days", draft: { entry: schedule(1 / 60), period: days(7) }, questions: 1 },
+  { text: "Buy WIF every 15 minutes for the last 90 days", draft: { entry: schedule(0.25), period: days(90) }, questions: 1 },
+  { text: "Buy WIF every hour from 2025-03-01 to 2025-04-30", draft: { entry: schedule(1), period: range("2025-03-01", "2025-04-30") }, questions: 1 },
+  { text: "Buy WIF every 15 minutes since launch", draft: { entry: schedule(0.25), period: launch } },
+  { text: "Buy WIF every day for the last 90 days", draft: { entry: schedule(24), period: days(90) } },
   // A rule that a later rule replaces goes back to unread, so the input shows which one won.
   { text: "Buy WIF at $0.12, buy at $0.20", draft: { entry: price(0.2) }, unread: ["at $0.12"] },
   { text: "Buy WIF at $0.12 with $500 and $600", draft: { entry: price(0.12), size: usd(600) }, unread: ["$500"] },
@@ -293,11 +302,16 @@ describe("the strategy card", () => {
     expect(card("Buy WIF at $0.12 with $1,000 per trade")).toContain("Buy $1,000 when the price touches $0.12");
     expect(card("Buy 2 SOL of WIF at $0.12")).toContain("Buy 2 SOL when the price touches $0.12");
     for (const [text, want] of [
-      ["Buy WIF every day", "every day"], ["DCA into WIF weekly", "every week"], ["Buy WIF every 4 hours", "every 4 hours"],
-      ["Buy WIF hourly", "every hour"], ["Buy WIF every 2 weeks", "every 2 weeks"], ["Buy WIF every 15 minutes", "every 15 minutes"],
+      ["Buy WIF every day", "every day · 90 buys over 90 days"], ["DCA into WIF weekly", "every week · 12 buys over 90 days"],
+      ["Buy WIF every 4 hours", "every 4 hours · 540 buys over 90 days"], ["Buy WIF hourly", "every hour · 2,160 buys over 90 days"],
+      ["Buy WIF every 2 weeks", "every 2 weeks · 6 buys over 90 days"], ["Buy WIF every 15 minutes", "every 15 minutes · 8,640 buys over 90 days"],
     ] as const) {
       expect(card(text)).toContain(`Buy $1,000 ${want}`);
     }
+    expect(card("Buy WIF every 15 minutes for the last 90 days")).toContain("Buy $1,000 every 15 minutes · 8,640 buys over 90 days");
+    expect(card("Buy WIF every hour from 2025-03-01 to 2025-04-30")).toContain("Buy $1,000 every hour · 1,464 buys over 61 days");
+    expect(card("Buy WIF every day for the last 90 days")).toContain("Buy $1,000 every day · 90 buys over 90 days");
+    expect(card("Buy WIF every 4 hours since launch")).toContain("Buy $1,000 every 4 hours");
     for (const [text, want] of [
       [`${WIF}, sell after 3 days`, "Sell everything after 3 days"],
       [`${WIF}, sell after 48 hours`, "Sell everything after 2 days"],
@@ -480,6 +494,22 @@ describe("questions", () => {
   test("a short refusal asks about shorting", () => {
     const [question] = parse("Short JUP if it goes above $1").questions;
     expect(question).toContain("hort");
+  });
+
+  test("a schedule faster than a minute is refused for the engine's floor, and a minute passes the schema", () => {
+    expect(parse("Buy WIF every 30 seconds").refusals[0]?.reason).toContain("The engine buys at most once a minute.");
+    const minute = parse("Buy WIF every 60 seconds, sell at 2x");
+    expect(minute.refusals).toEqual([]);
+    const c = complete(minute.draft);
+    if (!c.ok) throw new Error("expected a complete draft");
+    expect(StrategySchema.safeParse(c.strategy).success).toBe(true);
+  });
+
+  test("a schedule that makes more than 1,000 buys says how many, over the typed or the default period", () => {
+    const want = "That makes 8,640 buys over 90 days. A run makes at most 1,000. Make the interval longer or the period shorter.";
+    expect(parse("Buy WIF every 15 minutes for the last 90 days").questions).toEqual([want]);
+    expect(parse("Buy WIF every 15 minutes").questions).toEqual([want]);
+    expect(parse("Buy WIF every 15 minutes since launch").questions).toEqual([]);
   });
 });
 
