@@ -6,7 +6,9 @@
  *   fit of depth and fee from consecutive trades, fills against 0.85 of the fitted depth, and refusals when the fit is
  *   unusable or when fewer than 3 sellers traded.
  * - `liquidity`: constant-product impact on half the pool's liquidity per side.
- * Both refuse an order over 5% of the depth they price against.
+ * Both refuse an order over 5% of the depth they price against, except the `period_end` mark of a position still
+ * held, and every order when the depth is under $1. With `end`, orders after trading stopped price on the pool's
+ * liquidity at that point instead.
  *
  * Both share the swap arithmetic, in USD per token:
  * - A buy of N USD pays feeUsd and swaps the rest at avgPrice, so tokens = (N - feeUsd) / avgPrice and
@@ -35,19 +37,26 @@ export interface PoolTrade {
  * `fitPoolDepth`, for callers that bundle it. Otherwise each intent uses the pool's trades near it when there are any,
  * and the pool's liquidity when there are none.
  */
-export type QuoteInput =
+export type QuoteInput = {
+  /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
+  readonly feeBps: number | null;
+  /**
+   * The pool after trading stopped: its liquidity in USD, and the unix ms the last candle ended. Every intent after
+   * `fromMs` (a time exit or a scheduled buy on the clock) and the period-end mark at it prices on half that
+   * liquidity, and under $1 of depth it refuses. A buy at the last candle's close traded while the pool did and keeps
+   * the launch pricing. A rug pulls the liquidity but leaves the last close at the old price, so depth from launch
+   * trades would sell into a pool that is gone.
+   */
+  readonly end?: { readonly liquidityUsd: number; readonly fromMs: number };
+} & (
   | {
-      /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
-      readonly feeBps: number | null;
       /** The pool's trades in the 15 minutes before an intent, keyed by the intent's ts. Absent or empty means liquidity. */
       readonly trades?: ReadonlyMap<number, readonly PoolTrade[]>;
       /** The pool's reserves in USD. Null when the pool is dead, and every order is then refused. */
       readonly liquidityUsd: number | null;
     }
-  | {
-      readonly feeBps: number | null;
-      readonly fitted: { readonly depthUsd: number; readonly trades: number };
-    };
+  | { readonly fitted: { readonly depthUsd: number; readonly trades: number } }
+);
 
 /** The depth orders fill against, fitted from a pool's trades, or why those trades cannot price an order. */
 export type PoolDepth =
@@ -120,10 +129,11 @@ function swap(
 ): Quote {
   const market = intent.marketPrice;
   const sizeUsd = "usd" in amount ? amount.usd : amount.tokens * market;
-  if (sizeUsd > MAX_ORDER_SHARE * depthUsd) {
-    // Below a dollar the amount rounds to "$0.00", which reads like a bug rather than a dead pool.
-    const text = depthUsd < 1 ? "The pool has less than $1 of depth, so no order can fill." : `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).`;
-    return { kind: "refused", text };
+  // A pool under $1 is empty, and printing its depth would read "$0.00", which looks like a bug rather than a dead pool.
+  if (depthUsd < 1) return { kind: "refused", text: "The pool has less than $1 of depth, so no order can fill." };
+  // The period-end mark prices dumping everything, which a pool with depth always pays something for.
+  if (sizeUsd > MAX_ORDER_SHARE * depthUsd && intent.reason !== "period_end") {
+    return { kind: "refused", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
   }
   if ("usd" in amount) {
     const feeUsd = amount.usd * feeRate;
@@ -175,6 +185,18 @@ function fromTrades(
 /** Builds the quote function for one pool. Pure: the same intents and amounts always quote the same. */
 export function makeQuote(input: QuoteInput): QuoteFn {
   const feeRate = (input.feeBps ?? DEFAULT_FEE_BPS) / 10_000;
+  const pool = poolQuote(input, feeRate);
+  const end = input.end;
+  if (end === undefined) return pool;
+  const impact: ImpactMethod = { method: "liquidity", liquidityUsd: end.liquidityUsd };
+  // A fill at the last candle's close shares `fromMs` but traded while the pool still did; the period-end mark did not.
+  return (intent, amount) =>
+    intent.ts > end.fromMs || (intent.ts === end.fromMs && intent.reason === "period_end")
+      ? swap(intent, amount, feeRate, end.liquidityUsd / 2, impact)
+      : pool(intent, amount);
+}
+
+function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
   if ("fitted" in input) {
     const { depthUsd, trades } = input.fitted;
     return (intent, amount) => swap(intent, amount, feeRate, depthUsd, { method: "pool_trades", trades });

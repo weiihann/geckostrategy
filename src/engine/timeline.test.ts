@@ -85,7 +85,7 @@ describe("timeline", () => {
     const r = run(strategy({ type: "at_start" }, []), market(hourly, zoom));
     expect(brief(r.intents)).toEqual([["buy", hour, price, "entry", false, false]]);
     expect(r.intents[0]?.timing).toBe(timing);
-    expect(r.notes.map((n) => n.code)).toEqual(["start_after_first_candle", "still_holding"]);
+    expect(r.notes.map((n) => n.code)).toEqual(["start_after_first_candle", "still_holding", "marked_at_exit"]);
   });
 
   const conflict = strategy({ type: "at_start" }, [
@@ -218,6 +218,12 @@ describe("timeline", () => {
     ]);
   });
 
+  test("a computed level reads to four decimals in the fill text", () => {
+    const s = strategy({ type: "at_start" }, [{ type: "trailing_pct", pct: 25 }]);
+    const m = market(hours([candle(0.3, 0.31, 0.29, 0.3), candle(0.3, 0.38759000000000005, 0.3, 0.35), candle(0.35, 0.36, 0.28, 0.29)]));
+    expect(run(s, m).intents[1]?.text).toBe("The price fell 25% from the high of $0.3876 to $0.2907");
+  });
+
   test("a trailing stop gaps at the open when the price opens below the old level", () => {
     const s = strategy({ type: "at_start" }, [{ type: "trailing_pct", pct: 20 }]);
     const m = market(hours([candle(1, 1.1, 0.95, 1), candle(1.3, 1.5, 1.25, 1.45), candle(1.1, 1.45, 1.0, 1.2)]));
@@ -250,6 +256,34 @@ describe("timeline", () => {
     const hourly = run(s, market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.05, 1, 1.02), candle(1.02, 1.1, 1, 1.06)])));
     expect(brief(hourly.intents)[1]).toEqual(["sell", 2, 1.02, "time", false, false]);
     expect(hourly.rounds).toEqual([[{ hour: hourAt(0), timing: "minute" }], [{ hour: hourAt(2), timing: "minute" }]]);
+  });
+
+  // Bought at $1 when hour 0 closes, so a 6-hour exit is due at hour 7. The pool's last trade before then closed at $1.04.
+  const deadText = "6 hours after the first buy. No trade in that hour, so it sold at the last traded price.";
+  test.each([
+    { name: "the pool stops trading after hour 1", candles: [0, 1], sell: [7, 1.04], text: deadText },
+    { name: "no candle holds hour 7 before trading resumes at hour 9", candles: [0, 1, 9], sell: [7, 1.04], text: deadText },
+    { name: "a candle holds hour 7, so it opens the sell", candles: [0, 1, 7, 9], sell: [7, 1.1], text: "6 hours after the first buy" },
+  ])("a time exit fires on the clock: $name", ({ candles, sell, text }) => {
+    const prices: ReadonlyMap<number, Candle> = new Map([[0, candle(1, 1.1, 0.95, 1)], [1, candle(1, 1.1, 1, 1.04)], [7, candle(1.1, 1.2, 1.05, 1.15)], [9, candle(1.2, 1.2, 1.1, 1.15)]]);
+    const hourly = candles.map((k) => at(hourAt(k), prices.get(k) ?? candle(1, 1, 1, 1)));
+    const r = run(strategy({ type: "at_start" }, [{ type: "after_hours", hours: 6 }]), { ...market(hourly), to: hourAt(10) });
+    expect(brief(r.intents)).toEqual([
+      ["buy", 1, 1, "entry", false, false],
+      ["sell", sell[0], sell[1], "time", false, false],
+    ]);
+    expect(r.intents[1]?.text).toBe(text);
+  });
+
+  test("scheduled buys keep the clock in a pool that stopped trading, at the last traded price", () => {
+    const s = strategy({ type: "schedule", every_hours: 2 }, []);
+    const r = run(s, { ...market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.1, 1, 1.04)])), to: hourAt(6) });
+    expect(brief(r.intents)).toEqual([
+      ["buy", 0, 1, "schedule", false, false],
+      ["buy", 2, 1.04, "schedule", false, false],
+      ["buy", 4, 1.04, "schedule", false, false],
+    ]);
+    expect(r.intents[1]?.text).toBe("The scheduled buy, every 2 hours. No trade in that hour, so it bought at the last traded price.");
   });
 
   const reentry = strategy(
@@ -325,7 +359,7 @@ describe("timeline", () => {
       ["buy", 48, 1.5, "schedule", false, false],
     ]);
     expect(r.intents.map((i) => i.position)).toEqual([1, 1, 1, 2]);
-    expect(r.notes.map((n) => n.code)).toEqual(["still_holding"]);
+    expect(r.notes.map((n) => n.code)).toEqual(["still_holding", "marked_at_exit"]);
   });
 
   test("a market cap entry converts through supply", () => {

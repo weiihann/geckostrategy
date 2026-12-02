@@ -192,6 +192,8 @@ export interface StressResult {
     readonly p90Pct: number | null;
   };
   readonly credits: number;
+  /** How the numbers were made where that changes how to read them, such as when a held position was valued. */
+  readonly notes?: readonly Note[];
 }
 
 export type StressErrorCode = "not_transferable" | "no_universe" | "invalid_strategy" | "upstream";

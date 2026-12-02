@@ -74,6 +74,7 @@ const StressPoolSchema = CandleFileSchema.extend({
   dex: z.string(),
   createdAt: num,
   depth: DepthSchema,
+  endLiquidityUsd: nullableNum,
   supply: SupplySchema,
   dead: z.boolean(),
 });
@@ -96,6 +97,7 @@ const ManifestSchema = z.object({
     pools: num,
     dead: num,
     deadHours: num,
+    endLiquidityAt: num,
     selection: z.string(),
   }),
   credits: num,

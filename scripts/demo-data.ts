@@ -5,7 +5,7 @@
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { openClient } from "../src/ingest/client";
 import { readApiKey } from "../src/ingest/config";
-import { allTrades, poolComposition, poolOhlcvBetween, searchPools, tokenDetail, tokenDetails, tokenPools, TOKENS_PER_MULTI } from "../src/ingest/coingecko";
+import { allTrades, poolComposition, poolOhlcvBetween, poolReserves, POOLS_PER_MULTI, searchPools, tokenDetail, tokenDetails, tokenPools, TOKENS_PER_MULTI } from "../src/ingest/coingecko";
 import type { Candle, SearchPool, TokenAddress, TokenDetail, Trade } from "../src/ingest/coingecko";
 import { fitPoolDepth } from "../src/engine";
 import { log } from "../src/ingest/log";
@@ -106,6 +106,12 @@ interface StressPoolFile extends CandleFile {
   dex: string;
   createdAt: number;
   depth: DepthFile;
+  /**
+   * The pool's reserve when the script ran, a few hours after the bundle's cut-off: what a position still held could
+   * be sold into. A rug that pulled liquidity leaves the last close at the old price, so only this shows it. Null when
+   * the API did not answer for the pool.
+   */
+  endLiquidityUsd: number | null;
   supply: SupplyFile;
   dead: boolean;
 }
@@ -357,6 +363,15 @@ for (let i = 0; i < missing.length; i += TOKENS_PER_MULTI) {
   for (const token of r.data) details.set(token.token, token);
 }
 
+const endLiquidity = new Map<string, number | null>();
+let endLiquidityAt = 0;
+for (let i = 0; i < chosen.length; i += POOLS_PER_MULTI) {
+  const r = await poolReserves(client, { pools: chosen.slice(i, i + POOLS_PER_MULTI).map((p) => p.pool) });
+  if (r.kind === "error") throw new Error(`Pool batch failed with status ${r.status}`);
+  for (const row of r.data.reserves) endLiquidity.set(row.pool, row.reserveUsd);
+  endLiquidityAt = Math.max(endLiquidityAt, r.data.fetchedAt);
+}
+
 const stressPools: StressPoolFile[] = [];
 for (const [i, pool] of chosen.entries()) {
   const token = details.get(pool.token);
@@ -371,6 +386,7 @@ for (const [i, pool] of chosen.entries()) {
     dex: pool.dex,
     createdAt: pool.createdAt,
     depth: await launchDepth(pool.pool, pool.createdAt),
+    endLiquidityUsd: endLiquidity.get(pool.pool) ?? null,
     supply: { circulating: null, total: token?.totalSupply ?? null },
     dead: !candles.some((c) => c[0] >= asOf - DEAD_HOURS * HOUR),
   });
@@ -459,6 +475,7 @@ await writeJson("manifest", {
     dead,
     selection: `${stressPools.length} pools picked at random of ${recorded.length.toLocaleString("en-US")} recorded, seeded by pool address.`,
     deadHours: DEAD_HOURS,
+    endLiquidityAt,
   },
   credits: client.credits,
 });

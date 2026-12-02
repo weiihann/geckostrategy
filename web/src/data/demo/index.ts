@@ -324,7 +324,11 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         } else if (!pool.depth.ok) {
           rows.push({ ...base, kind: "skipped", text: pool.depth.reason });
         } else {
-          const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, fitted: pool.depth }), solUsd);
+          // A rug that pulls liquidity leaves the last close at the old price. From the end of the pool's last candle,
+          // when trading stopped, a sale prices against the reserve left.
+          const lastHour = hourly.at(-1)?.[0];
+          const end = pool.endLiquidityUsd === null || lastHour === undefined ? {} : { end: { liquidityUsd: pool.endLiquidityUsd, fromMs: (lastHour + HOUR) * 1000 } };
+          const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, fitted: pool.depth, ...end }), solUsd);
           const last = sim.books.trades.at(-1);
           if (last) {
             const exit = last.open ? "open" : (last.sells.at(-1)?.reason ?? "open");
@@ -366,6 +370,13 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
             p90Pct: quantile(pnl, 0.9),
           },
           credits: 0,
+          notes: [
+            {
+              level: "info",
+              code: "end_liquidity",
+              text: `A position still held at the end is valued by selling it into the pool's reserve as read at ${utc(manifest.stress.endLiquidityAt)}, a few hours after the data ends. Pools drain over time, so this is slightly pessimistic.`,
+            },
+          ],
         },
       };
     },

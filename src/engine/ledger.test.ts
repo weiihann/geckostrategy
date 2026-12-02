@@ -85,11 +85,72 @@ describe("ledger", () => {
     expect(l.metrics.pnlPct).toBeCloseTo(105, 9);
   });
 
-  test("a position still held at the end is marked at the last close and its trade is open", () => {
+  test("with no fee or impact, a position still held is worth its tokens at the last close, and its trade is open", () => {
     const s = strategy({ type: "at_start" }, []);
     const l = books(s, market(hours([candle(1, 1.1, 0.95, 1), candle(1.05, 1.6, 1, 1.5)])));
     expect(l.trades.map((t) => [t.open, t.sells.length, t.valueUsd, t.heldMs])).toEqual([[true, 0, 1500, HOUR * 1000]]);
     expect(l.metrics).toMatchObject({ realizedUsd: 0, unrealizedUsd: 500, pnlUsd: 500, holdPct: 50, timeInMarketPct: 50 });
+  });
+
+  // 1,000 tokens bought at $1 for $1,000 and still held when the period closes at $1.04, which is $1,040 at the close.
+  // The mark sells them all at 100 bps: against $26,000 a side that is $1 each, $1,000 less $10. Against $1,040 a side
+  // it is $0.52 each, $520 less $5.20, though a real sell that size would be refused. A drained pool pays nothing.
+  test.each([
+    { name: "a deep pool", liquidityUsd: 52_000, mark: 990 },
+    { name: "a thin pool, past the 5% limit", liquidityUsd: 2_080, mark: 514.8 },
+    { name: "a drained pool", liquidityUsd: 0.5, mark: 0 },
+  ])("a position still held in $name is marked at what selling it would return", ({ liquidityUsd, mark }) => {
+    const exit = makeQuote({ feeBps: 100, liquidityUsd });
+    const quote: QuoteFn = (intent, amount) => (intent.side === "sell" ? exit : free)(intent, amount);
+    const l = books(strategy({ type: "at_start" }, []), market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.1, 1, 1.04)])), quote);
+    const [t] = l.trades;
+    expect(t?.open).toBe(true);
+    expect(t?.sells).toEqual([]);
+    expect(t?.valueUsd).toBeCloseTo(mark, 9);
+    expect(l.metrics.unrealizedUsd).toBeCloseTo(mark - 1000, 9);
+    expect(l.equity.at(-1)?.[1]).toBeCloseTo(mark - 1000, 9);
+  });
+
+  // A pool that stops trading after hour 1 at $1.04. The 6-hour exit of a buy at $1 when hour 0 closes falls at hour 7,
+  // on the clock, at the last close. Depth fitted from launch trades is deep, but after trading stops the end decides.
+  const dead = { ...market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.1, 1, 1.04)])), to: T0 + 10 * HOUR };
+  const launch = { feeBps: 0, fitted: { depthUsd: 1e12, trades: 40 } } as const;
+  const stopped = (T0 + 2 * HOUR) * 1000;
+  test.each<{ name: string; liquidityUsd: number; skips: string[]; open: boolean; valueUsd: number; impactUsd: number }>([
+    {
+      name: "drained: the 6-hour sell is refused, the tokens are stuck, and they value at $0",
+      liquidityUsd: 0,
+      skips: ["The sell at Nov 15, 07:00 UTC could not fill, so the tokens are still held. The pool has less than $1 of depth, so no order can fill."],
+      open: true,
+      valueUsd: 0,
+      impactUsd: 0,
+    },
+    {
+      // 1,000 tokens at $1.04 into $26,000 a side get $1 each.
+      name: "still liquid: the 6-hour sell fills at the last close with impact",
+      liquidityUsd: 52_000,
+      skips: [],
+      open: false,
+      valueUsd: 1000,
+      impactUsd: 40,
+    },
+  ])("a dead pool's time exit, $name", ({ liquidityUsd, skips, open, valueUsd, impactUsd }) => {
+    const s = strategy({ type: "at_start" }, [{ type: "after_hours", hours: 6 }]);
+    const l = books(s, dead, makeQuote({ ...launch, end: { liquidityUsd, fromMs: stopped } }));
+    expect(l.skips.map((x) => x.text)).toEqual(skips);
+    const [t] = l.trades;
+    expect(t?.open).toBe(open);
+    expect(t?.valueUsd).toBeCloseTo(valueUsd, 3);
+    expect(t?.sells.map((f) => [(f.ts / 1000 - T0) / HOUR, f.reason, f.marketPrice])).toEqual(open ? [] : [[7, "time", 1.04]]);
+    expect(l.metrics.impactUsd).toBeCloseTo(impactUsd, 3);
+    expect(l.equity.at(-1)?.[1]).toBeCloseTo(valueUsd - 1000, 3);
+  });
+
+  test("a pool that traded one hour: the start buy at its close keeps launch pricing, and the drained end values it at $0", () => {
+    const oneHour = { ...market(hours([candle(1, 1.1, 0.95, 1)])), to: T0 + 10 * HOUR };
+    const l = books(strategy({ type: "at_start" }, []), oneHour, makeQuote({ ...launch, end: { liquidityUsd: 0, fromMs: (T0 + HOUR) * 1000 } }));
+    expect(l.skips).toEqual([]);
+    expect(l.trades.map((t) => [t.open, t.buys.length, t.valueUsd])).toEqual([[true, 1, 0]]);
   });
 
   // A rugged pool: bought at $1 when hour 0 closes, then the price opens hour 1 at a tenth of a cent with $0.50 left in it.
@@ -104,12 +165,12 @@ describe("ledger", () => {
       metrics: { pnlUsd: 0, pnlPct: 0, maxInvestedUsd: 0, trades: 0, wins: 0, losses: 0 },
     },
     {
-      name: "a refused sell after a rug is stuck: open, marked near zero, and a losing trade",
+      name: "a refused sell after a rug is stuck: open, marked at zero, and a losing trade",
       quote: (intent, amount) => (intent.side === "sell" ? drained : free)(intent, amount),
       skip: { ts: (T0 + HOUR) * 1000, side: "sell", text: `The sell at Nov 15, 01:00 UTC could not fill, so the tokens are still held. ${thin}` },
-      // 1,000 tokens marked at $0.001 are worth $1 of the $1,000 spent.
-      trades: [[true, 1, -999]],
-      metrics: { pnlUsd: -999, pnlPct: -99.9, realizedUsd: 0, unrealizedUsd: -999, maxInvestedUsd: 1000, trades: 1, wins: 0, losses: 1 },
+      // The pool has under $1 left, so even the period-end mark gets nothing for the 1,000 tokens.
+      trades: [[true, 0, -1000]],
+      metrics: { pnlUsd: -1000, pnlPct: -100, realizedUsd: 0, unrealizedUsd: -1000, maxInvestedUsd: 1000, trades: 1, wins: 0, losses: 1 },
     },
   ])("$name", ({ quote, skip, trades, metrics }) => {
     const s = strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]);
@@ -143,7 +204,8 @@ describe("ledger", () => {
     const l = books(s, market(hours([candle(1, 1.1, 1, 1), candle(1, 1.1, 1, 1.04)])), makeQuote({ feeBps: 0, liquidityUsd: 52_000 }));
     expect(l.metrics.holdPct).toBeCloseTo((-40 / 1040) * 100, 9);
     expect(l.metrics.impactUsd).toBeCloseTo(40, 9);
-    // The strategy holds the same 1,000 tokens and marks them at $1.04 without selling.
-    expect(l.trades[0]?.valueUsd).toBeCloseTo(1040, 9);
+    // The strategy holds the same 1,000 tokens, valued at the same $1,000 selling them would return.
+    expect(l.trades[0]?.valueUsd).toBeCloseTo(1000, 9);
+    expect(l.metrics.pnlUsd).toBeCloseTo(-40, 9);
   });
 });

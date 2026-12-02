@@ -116,7 +116,8 @@ interface Context {
   readonly strategy: Strategy;
 }
 
-const usd = (x: number): string => `$${priceText(x)}`;
+/** Levels the engine computes (a trailing stop, a gain on an average) are floats, so prices from a cent up keep four decimals. */
+const usd = (x: number): string => `$${priceText(Math.abs(x) >= 0.01 ? Math.round(x * 1e4) / 1e4 : x)}`;
 const multiple = (pct: number): string => String(Math.round((1 + pct / 100) * 1e4) / 1e4);
 
 /** The fill a level gets when the candle reaches it: the level, or the open when the price had already passed it. */
@@ -397,8 +398,7 @@ function rank(s: Sell): number {
   return s.cls === "stop" ? 0 : s.cls === "tp" ? 1 : 2;
 }
 
-function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, v: View): void {
-  const [ts] = v.candle;
+function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, ts: number, timing: Timing): void {
   pos.fired[sell.index] = true;
   st.intents.push({
     position: pos.n,
@@ -408,7 +408,7 @@ function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, v: View): 
     text: sell.text,
     marketPrice: sell.price,
     portion: sell.portion,
-    timing: v.timing,
+    timing,
     gap: sell.gap,
     ambiguous: sell.ambiguous,
   });
@@ -422,8 +422,7 @@ function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, v: View): 
   else st.armed = true;
 }
 
-function fireBuy(ctx: Context, st: State, buy: Buy, v: View): void {
-  const ts = buy.kind === "start" ? v.end : v.candle[0];
+function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing): void {
   st.pos ??= { n: ++st.positions, firstTs: ts, invSum: 0, buys: 0, high: buy.price, fired: ctx.strategy.exits.map(() => false), sold: 0 };
   const pos = st.pos;
   pos.invSum += 1 / buy.price;
@@ -437,7 +436,7 @@ function fireBuy(ctx: Context, st: State, buy: Buy, v: View): void {
     text: buy.text,
     marketPrice: buy.price,
     portion: null,
-    timing: v.timing,
+    timing,
     gap: buy.gap,
     ambiguous: false,
   });
@@ -447,10 +446,10 @@ function apply(ctx: Context, st: State, plan: Plan, v: View): void {
   const [ts, , high] = v.candle;
   for (const sell of plan.sells) {
     if (st.pos === null) break;
-    fireSell(ctx, st, st.pos, sell, v);
+    fireSell(ctx, st, st.pos, sell, ts, v.timing);
   }
   if (plan.buy !== null) {
-    fireBuy(ctx, st, plan.buy, v);
+    fireBuy(ctx, st, plan.buy, plan.buy.kind === "start" ? v.end : ts, v.timing);
     if (plan.buy.kind === "schedule" && ctx.strategy.entry.type === "schedule") {
       // The next grid time after this fill's candle, so a late buy never makes up a missed one.
       do st.scheduleAt += ctx.strategy.entry.every_hours * HOUR;
@@ -461,6 +460,40 @@ function apply(ctx: Context, st: State, plan: Plan, v: View): void {
   }
   // A buy inside the candle may have come after the high, so that high does not count for a trailing stop.
   if (st.pos !== null && (plan.buy === null || plan.buy.atOpen)) st.pos.high = Math.max(st.pos.high, high);
+}
+
+/**
+ * Fires the time exits and scheduled buys that fall in a stretch with no candle, from `from` up to `until`, in time
+ * order. A dead pool stops printing candles, but the clock keeps running: each fires at its own time, or at `from`
+ * when it was already due, at `close`, the last traded price before it.
+ */
+function clock(ctx: Context, st: State, from: number, until: number, close: number): void {
+  if (until <= from) return;
+  const e = ctx.strategy.entry;
+  while (!st.done) {
+    const pos = st.pos;
+    let exit: { readonly index: number; readonly at: number; readonly hours: number } | null = null;
+    if (pos !== null) {
+      for (const [index, x] of ctx.strategy.exits.entries()) {
+        if (x.type !== "after_hours" || pos.fired[index]) continue;
+        const at = pos.firstTs + x.hours * HOUR;
+        if (exit === null || at < exit.at) exit = { index, at, hours: x.hours };
+      }
+    }
+    const buyAt = e.type === "schedule" ? st.scheduleAt : Number.POSITIVE_INFINITY;
+    // A sell and a buy at one time go in the order an open takes them: the sell first.
+    if (pos !== null && exit !== null && exit.at < until && exit.at <= buyAt) {
+      const text = `${exit.hours} hours after the first buy. No trade in that hour, so it sold at the last traded price.`;
+      const sell: Sell = { price: close, gap: false, atOpen: true, index: exit.index, reason: "time", cls: "time", level: close, portion: "rest", text, undecided: false, ambiguous: false };
+      fireSell(ctx, st, pos, sell, Math.max(exit.at, from), "hour");
+    } else if (e.type === "schedule" && buyAt < until) {
+      const ts = Math.max(buyAt, from);
+      const text = `The scheduled buy, every ${e.every_hours} hours. No trade in that hour, so it bought at the last traded price.`;
+      fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text }, ts, "hour");
+      do st.scheduleAt += e.every_hours * HOUR;
+      while (st.scheduleAt <= ts);
+    } else return;
+  }
 }
 
 /** The extreme over the `hours - 1` hourly candles before index `i`, which with the current hour make the window. */
@@ -574,6 +607,9 @@ export const timeline: TimelineFn = (strategy, market) => {
 
   for (let i = start; i < end; i++) {
     const hour = hourly[i]!;
+    const prev = hourly[i - 1];
+    if (i > start && prev !== undefined) clock(ctx, st, prev[0] + HOUR, hour[0], prev[4]);
+    if (st.done) break;
     const zoom = market.zoom.get(hour[0]);
     const fine = zoom === undefined ? null : fineCandles(zoom, hour);
     if (fine !== null) {
@@ -603,6 +639,8 @@ export const timeline: TimelineFn = (strategy, market) => {
     }
     if (st.done) break;
   }
+  const last = hourly[end - 1];
+  if (end > start && last !== undefined) clock(ctx, st, last[0] + HOUR, market.to, last[4]);
 
   // The walk reached the end but asked for minutes along the way; those come back before the final answer.
   if (requests.length > 0) return { kind: "zoom", requests };
@@ -623,7 +661,12 @@ export const timeline: TimelineFn = (strategy, market) => {
     });
   }
   if (st.pos !== null) {
-    notes.push({ level: "info", code: "still_holding", text: "The last position was still held at the end of the period. It is marked at the last close, not sold." });
+    notes.push({ level: "info", code: "still_holding", text: "The last position was still held at the end of the period, so it is valued, not sold." });
+    notes.push({
+      level: "info",
+      code: "marked_at_exit",
+      text: "Positions still held are valued at what selling them at the last close would return, after fee and impact.",
+    });
   }
   return { kind: "done", intents: st.intents, notes };
 };

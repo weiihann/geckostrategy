@@ -66,7 +66,8 @@ export const RepeatSchema = z.enum(["once", "every_time"]);
 
 /**
  * A complete strategy. Exits fire at most once per position, the first to trigger wins, and when several land in
- * the same finest candle the engine takes the stop. A position with no exit left is marked at the period end.
+ * the same finest candle the engine takes the stop. A position still held at the period end is valued at what selling
+ * it at the last close would return, after fee and impact.
  */
 export const StrategySchema = z.strictObject({
   /** The token as the trader named it: a symbol, a name, or a mint address. The run request pins the pool. */

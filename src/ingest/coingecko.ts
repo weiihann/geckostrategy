@@ -648,6 +648,30 @@ export function tokenDetails(client: CoinGeckoClient, args: { tokens: readonly T
   return call(client, `${SOL}/tokens/multi/${args.tokens.join(",")}`, {}, page);
 }
 
+/** Most pools one multi request may name. */
+export const POOLS_PER_MULTI = 30;
+
+/** What a pool holds at the moment the page was fetched. */
+export interface PoolReserves {
+  /** Unix ms when CoinGecko answered, so a reserve is never mistaken for one read at another time. */
+  fetchedAt: number;
+  reserves: { pool: PoolAddress; reserveUsd: number | null }[];
+}
+
+/** `/onchain/networks/solana/pools/multi/{addresses}`: the current reserve of up to 30 pools for one credit. */
+export async function poolReserves(client: CoinGeckoClient, args: { pools: readonly PoolAddress[] }): Promise<ApiResult<PoolReserves>> {
+  if (args.pools.length > POOLS_PER_MULTI) throw new Error(`At most ${POOLS_PER_MULTI} pools per request, got ${args.pools.length}`);
+  const page = await client.get(`${SOL}/pools/multi/${args.pools.join(",")}`, {});
+  if (page.status !== 200) return { kind: "error", status: page.status, body: page.body };
+  const rows = z
+    .looseObject({ data: z.array(z.looseObject({ attributes: z.looseObject({ address: poolId, reserve_in_usd: optNum }) })) })
+    .parse(page.body);
+  return {
+    kind: "ok",
+    data: { fetchedAt: page.fetchedAt, reserves: rows.data.map((r) => ({ pool: r.attributes.address, reserveUsd: r.attributes.reserve_in_usd })) },
+  };
+}
+
 /** One pool from the pool search. The base token's symbol and name are not in the answer; `tokenDetail` has them. */
 export interface SearchPool {
   pool: PoolAddress;

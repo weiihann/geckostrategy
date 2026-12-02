@@ -5,7 +5,8 @@
  * offers `portion` of everything its position bought, or what is left for `rest`, and receives tokens * avgPrice -
  * feeUsd. A refused buy is a skip and its position never opens. A refused sell is a skip and the tokens are stuck:
  * the trade stays open and counts in every metric at its marked value, which after a rug is the loss it is.
- * Whatever is still held at the last close is marked there, never sold.
+ * Whatever is still held at the period end is never sold. It is marked at what selling all of it at the last close
+ * would return, through the same quote with reason `period_end`: a gain nobody could collect is not counted.
  */
 import { utc } from "../core/format";
 import type { Candle, Fill, Metrics, Skip, Trade } from "../core/result";
@@ -61,14 +62,17 @@ function hold(strategy: Strategy, candles: readonly Candle[], quote: QuoteFn, so
   const usd = strategy.size.amount * (strategy.size.currency === "SOL" ? solUsd(startMs) : 1);
   const buy: Intent = { position: 0, side: "buy", ts: startMs, reason: "entry", text: "", marketPrice: first[4], portion: null, timing: "hour", gap: false, ambiguous: false };
   const q = quote(buy, { usd });
-  if (q.kind === "filled") {
-    const tokens = (usd - q.feeUsd) / q.avgPrice;
-    const sell: Intent = { ...buy, side: "sell", ts: (last[0] + HOUR) * 1000, marketPrice: last[4] };
-    const s = quote(sell, { tokens });
-    if (s.kind === "filled") return ((tokens * s.avgPrice - s.feeUsd - usd) / usd) * 100;
-  }
   // A pool that refuses the size still has a price history, so the raw move stands in.
-  return (last[4] / first[4] - 1) * 100;
+  if (q.kind === "refused") return (last[4] / first[4] - 1) * 100;
+  const tokens = (usd - q.feeUsd) / q.avgPrice;
+  return ((exitValue(quote, 0, tokens, (last[0] + HOUR) * 1000, last[4]) - usd) / usd) * 100;
+}
+
+/** What selling `tokens` at the period end returns after fee and impact. A pool with no depth left pays nothing. */
+function exitValue(quote: QuoteFn, position: number, tokens: number, ts: number, close: number): number {
+  const intent: Intent = { position, side: "sell", ts, reason: "period_end", text: "The period ended", marketPrice: close, portion: "rest", timing: "hour", gap: false, ambiguous: false };
+  const q = quote(intent, { tokens });
+  return q.kind === "filled" ? tokens * q.avgPrice - q.feeUsd : 0;
 }
 
 export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
@@ -142,11 +146,14 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
   }
 
   const trades: Trade[] = [];
-  for (const book of books.values()) {
+  /** The exit value of everything still held, which is also the last equity point's held value. */
+  let markedUsd = 0;
+  for (const [n, book] of books) {
     if (book.firstTs === null) continue;
     const open = book.tokens > EMPTY;
     if (open) {
-      const marked = book.tokens * lastClose;
+      const marked = exitValue(quote, n, book.tokens, periodEndMs, lastClose);
+      markedUsd += marked;
       book.valueUsd += marked;
       book.unrealizedUsd = marked - book.heldBasis;
     }
@@ -164,16 +171,17 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     });
   }
 
-  // Equity at every hourly close, cash plus the held tokens at that close, starting at 0 at the first open.
+  // Equity at every hourly close, cash plus the held tokens at that close, starting at 0 at the first open. The last
+  // point holds the exit value instead, so the curve ends where the trades do.
   const equity: (readonly [number, number])[] = [];
   let cash = 0;
   let held = 0;
   let peak = 0;
   let drawdownUsd = 0;
   let k = 0;
-  for (const c of candles) {
+  for (const [i, c] of candles.entries()) {
     const closeMs = (c[0] + HOUR) * 1000;
-    while (k < fills.length && fills[k]!.ts < closeMs) {
+    while (k < fills.length && (fills[k]!.ts < closeMs || i === candles.length - 1)) {
       const f = fills[k]!;
       if (f.side === "buy") {
         cash -= f.tokens * f.avgPrice + f.feeUsd;
@@ -185,7 +193,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
       k++;
     }
     if (equity.length === 0) equity.push([c[0] * 1000, 0]);
-    const value = cash + held * c[4];
+    const value = cash + (i === candles.length - 1 ? markedUsd : held * c[4]);
     equity.push([closeMs, value]);
     peak = Math.max(peak, value);
     drawdownUsd = Math.min(drawdownUsd, value - peak);
