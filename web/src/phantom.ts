@@ -1,5 +1,7 @@
-// Phantom's injected provider, as documented at docs.phantom.app. No adapter library: the app calls
-// connect and disconnect and reads publicKey, nothing else.
+// Phantom's injected provider, as documented at docs.phantom.app. No adapter library: the app connects, reads the
+// public key, and signs Jupiter's sign-in message and its deposit and withdrawal transactions.
+import type { VersionedTransaction } from "@solana/web3.js";
+
 export interface PublicKeyLike {
   toString(): string;
 }
@@ -8,6 +10,9 @@ export interface PhantomProvider {
   readonly publicKey: PublicKeyLike | null;
   connect(options?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: PublicKeyLike }>;
   disconnect(): Promise<void>;
+  signMessage(message: Uint8Array): Promise<{ readonly signature: Uint8Array }>;
+  /** Phantom answers the transaction signed, as its own copy of the class. */
+  signTransaction(transaction: VersionedTransaction): Promise<{ serialize(): Uint8Array }>;
 }
 
 declare global {
@@ -24,7 +29,8 @@ function isPhantomProvider(value: unknown): value is PhantomProvider {
   if (typeof value !== "object" || value === null) return false;
   if (!("isPhantom" in value) || value.isPhantom !== true) return false;
   if (!("publicKey" in value) || !(value.publicKey === null || isPublicKeyLike(value.publicKey))) return false;
-  return "connect" in value && typeof value.connect === "function" && "disconnect" in value && typeof value.disconnect === "function";
+  const has = (name: string) => name in value && typeof Reflect.get(value, name) === "function";
+  return has("connect") && has("disconnect") && has("signMessage") && has("signTransaction");
 }
 
 /** Null when Phantom is not installed in this browser. */

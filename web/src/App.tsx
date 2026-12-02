@@ -210,7 +210,7 @@ export function App({ source, restored }: Props) {
           </footer>
         )}
       </main>
-      {lab.drawer && lab.current?.result && <JupiterDrawer version={lab.current} onClose={() => lab.setDrawer(false)} />}
+      {lab.drawer && lab.current?.result && <JupiterDrawer version={lab.current} sourceKind={source.kind} onClose={() => lab.setDrawer(false)} />}
     </div>
   );
 }
