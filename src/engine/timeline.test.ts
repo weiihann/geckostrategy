@@ -542,6 +542,45 @@ describe("timeline", () => {
     expect(r.intents.map((i) => i.position)).toEqual([1, 1, 2, 2, 3]);
   });
 
+  // Hour 1's minute candles hold what the hour alone hides: a fill at its open frees or moves a trigger later in it.
+  test.each<{ name: string; s: Strategy; ms: readonly Candle[]; hour0: Candle; intents: ReturnType<typeof brief>; rounds: ZoomRequest[][] }>([
+    {
+      name: "a stop that gaps at the open frees every_time to re-enter later in the hour",
+      s: strategy({ type: "price", op: "touch", usd: 1 }, [{ type: "loss_pct", pct: 10 }], { repeat: "every_time" }),
+      hour0: candle(1, 1.05, 0.95, 1),
+      ms: minutes(1, 0.85, [[0, 0.85, 1.1, 0.85, 1.1], [20, 1.1, 1.1, 0.98, 1]]),
+      intents: [
+        // Hour 0 opens at the $1 level, so the touch entry fills at that open.
+        ["buy", 0, 1, "entry", false, false],
+        // Hour 1 opens at $0.85, below the 10% stop at $0.90, so the stop fills at that open.
+        ["sell", 1, 0.85, "stop", true, false],
+        // A re-entry waits for a minute after the exit; minutes 1 to 19 hold at $1.10, and minute 20 falls to $1.
+        ["buy", atMinute(1, 20), 1, "entry", false, false],
+      ],
+      // Minute 0 holds the exit and a touch of the entry, so it asks for seconds; none come back, so the minute decides.
+      rounds: [[{ hour: hourAt(1), timing: "minute" }], [{ hour: hourAt(1), timing: "second" }]],
+    },
+    {
+      name: "a scheduled buy at the open lowers the average and brings the take profit into the hour",
+      s: strategy({ type: "schedule", every_hours: 1 }, [{ type: "gain_pct", pct: 20, portion: "rest" }]),
+      hour0: candle(1, 1, 1, 1),
+      ms: minutes(1, 0.5, [[40, 0.5, 0.85, 0.5, 0.85]]),
+      intents: [
+        // The schedule's first buy fills at hour 0's open.
+        ["buy", 0, 1, "schedule", false, false],
+        // Its next buy fills an hour later, at hour 1's open.
+        ["buy", 1, 0.5, "schedule", false, false],
+        // Equal spends at $1 and $0.50 average 2 / (1 + 2) = $0.6667, so 20% up is $0.80, first reached in minute 40.
+        ["sell", atMinute(1, 40), 0.8, "take_profit", false, false],
+      ],
+      rounds: [[{ hour: hourAt(1), timing: "minute" }]],
+    },
+  ])("$name", ({ s, hour0, ms, intents, rounds }) => {
+    const r = run(s, market([at(hourAt(0), hour0), hourOf(ms)]), (q) => (q.timing === "minute" && q.hour === hourAt(1) ? ms : []));
+    expect(brief(r.intents)).toEqual(intents);
+    expect(r.rounds).toEqual(rounds);
+  });
+
   test("no candle in the period means no intent", () => {
     const t = timeline(strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]), market([]));
     if (t.kind !== "done") throw new Error("expected done");

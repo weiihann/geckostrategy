@@ -4,13 +4,13 @@
  *
  * The zoom loop. The engine walks hourly candles. When a level or a time lands inside an hour that has no zoom yet, it
  * asks for that hour's minute candles and keeps walking, since the hour's outcome holds whichever minute the fill
- * lands on. When the outcome depends on the order of two events inside the hour (a take profit and a stop, an entry
- * and an exit, a new high and a trailing stop, the start buy and anything after it), the walk stops there and answers
- * every hour asked so far. The caller adds them to `market.zoom` and calls again; the walk restarts on the finer
- * candles and asks for second candles when two triggers still share a minute. An empty fetch, or two triggers inside
- * one second, ends the asking: the engine decides on the finest candle it has (an empty second fetch leaves the
- * minute), takes the stop, and flags the fill ambiguous. Each round asks only for a timing not yet fetched, so the
- * loop always ends.
+ * lands on. When the outcome depends on the order of two events inside the hour (a take profit and a stop, a buy and
+ * an exit, an exit and a re-entry, a new high and a trailing stop, the start buy and anything after it), the walk stops
+ * there and answers every hour asked so far. The caller adds them to `market.zoom` and calls again; the walk restarts
+ * on the finer candles and asks for second candles when two triggers still share a minute. An empty fetch, or two
+ * triggers inside one second, ends the asking: the engine decides on the finest candle it has (an empty second fetch
+ * leaves the minute), takes the stop, and flags the fill ambiguous. Each round asks only for a timing not yet fetched,
+ * so the loop always ends.
  */
 import { compactUsd, priceText } from "../core/format";
 import type { Candle, FillReason, Note } from "../core/result";
@@ -315,31 +315,46 @@ function entryHit(ctx: Context, v: View): Entry | null {
   }
 }
 
-/** Whether any exit of a position bought at `price` in this candle could fire later in the same candle. */
-function exitsInside(ctx: Context, price: number, v: View): boolean {
+/**
+ * Whether an exit of the position a buy at `price` opens or grows could fire later in this candle. `held` is the
+ * position the sells at the open leave, null when there is none, and `gone` those sells.
+ */
+function exitsInside(ctx: Context, held: Position | null, gone: readonly Sell[], price: number, v: View): boolean {
   const candle = v.candle;
-  for (const e of ctx.strategy.exits) {
+  const avg = held === null ? price : (held.buys + 1) / (held.invSum + 1 / price);
+  const high = held === null ? price : Math.max(held.high, price);
+  const from = held === null ? candle[0] : held.firstTs;
+  for (const [index, e] of ctx.strategy.exits.entries()) {
+    if (held !== null && (held.fired[index] || gone.some((s) => s.index === index))) continue;
     switch (e.type) {
       case "price":
       case "market_cap": {
         const level = e.type === "market_cap" ? e.usd / ctx.supplyTokens : e.usd;
-        const dir: Direction = e.op === ">=" ? "up" : e.op === "<=" ? "down" : level > price ? "up" : "down";
+        const dir: Direction = e.op === ">=" ? "up" : e.op === "<=" ? "down" : level > avg ? "up" : "down";
         if (reach(dir, level, candle) !== null) return true;
         break;
       }
       case "gain_pct":
-        if (reach("up", price * (1 + e.pct / 100), candle) !== null) return true;
+        if (reach("up", avg * (1 + e.pct / 100), candle) !== null) return true;
         break;
       case "loss_pct":
+        if (reach("down", avg * (1 - e.pct / 100), candle) !== null) return true;
+        break;
       case "trailing_pct":
-        if (reach("down", price * (1 - e.pct / 100), candle) !== null) return true;
+        if (reach("down", high * (1 - e.pct / 100), candle) !== null) return true;
         break;
       case "after_hours":
-        if (candle[0] + e.hours * HOUR < v.end) return true;
+        if (from + e.hours * HOUR < v.end) return true;
         break;
     }
   }
   return false;
+}
+
+/** What a position that had sold `sold` has sold once these sells fire. */
+function soldAfter(sold: number, sells: readonly Sell[]): number {
+  for (const s of sells) sold = s.portion === "rest" ? 1 : sold + s.portion;
+  return sold;
 }
 
 function evaluate(ctx: Context, st: State, v: View): Plan {
@@ -366,25 +381,30 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   if (classes.has("tp")) inner.sort((a, b) => a.level - b.level);
   const hadInner = inner.length > 0;
   if (inner.some((c) => c.undecided)) critical = true;
+  const soldAtOpen = st.pos === null ? 1 : soldAfter(st.pos.sold, sells);
+  const held = soldAtOpen < CLOSED ? st.pos : null;
   const e = ctx.strategy.entry;
-  // Under every_time, an exit inside the candle may free the entry to fire again later in it, and only finer candles tell.
-  if (hadInner && ctx.strategy.repeat === "every_time" && e.type !== "schedule" && entryHit(ctx, v) !== null) critical = true;
+  // Under every_time, sells that close the position, at the open or inside, may free the entry to fire again later in
+  // the candle, and only finer candles tell.
+  if (ctx.strategy.repeat === "every_time" && e.type !== "schedule" && st.pos !== null && soldAfter(soldAtOpen, inner) >= CLOSED && entryHit(ctx, v) !== null) {
+    critical = true;
+  }
 
   let buy: Buy | null = null;
   if (e.type === "schedule" && st.scheduleAt < v.end) {
     const text = `The scheduled buy, every ${e.every_hours} hours`;
-    if (st.scheduleAt <= ts) {
-      buy = { kind: "schedule", price: open, gap: false, atOpen: true, text };
-      // The buy is at the open and so comes first; an exit that lands later in the candle waits for the next one.
-      if (hadInner) {
-        inner = [];
-        critical = true;
-      }
-    } else if (hadInner) {
-      // The exit goes first and the buy waits for the next candle.
+    if (hadInner) {
       critical = true;
+      // A buy at the open comes first, and the exit that lands later in the candle waits for the next one. A buy due
+      // inside the candle waits for the next one after the exit.
+      if (st.scheduleAt <= ts) {
+        buy = { kind: "schedule", price: open, gap: false, atOpen: true, text };
+        inner = [];
+      }
     } else {
-      buy = { kind: "schedule", price: open, gap: false, atOpen: false, text };
+      buy = { kind: "schedule", price: open, gap: false, atOpen: st.scheduleAt <= ts, text };
+      // The buy moves the average, which may bring an exit into reach later in the candle.
+      if (exitsInside(ctx, held, sells, open, v)) critical = true;
     }
   } else if (e.type === "at_start") {
     if (v.first) {
@@ -395,13 +415,13 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   } else if (e.type !== "schedule" && st.pos === null && st.armed && ts > st.closedAt) {
     const hit = entryHit(ctx, v);
     if (hit !== null) {
-      if (hit.undecided || exitsInside(ctx, hit.price, v)) critical = true;
+      if (hit.undecided || exitsInside(ctx, null, [], hit.price, v)) critical = true;
       buy = hit;
     }
   }
 
   sells.push(...inner);
-  const inside = hadInner || (buy !== null && (!buy.atOpen || critical));
+  const inside = critical || hadInner || (buy !== null && !buy.atOpen);
   return { sells, buy, inside, critical };
 }
 
