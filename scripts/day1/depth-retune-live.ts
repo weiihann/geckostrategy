@@ -5,7 +5,8 @@ import { HOUR, openStudyClient, quantile, save } from "./lib";
 
 const client = openStudyClient(30);
 const to = Date.now();
-const listed = await listPoolsByCreation(client, { createdHourMin: 24, createdHourMax: 24 * 14, reserveUsdMin: 10_000, h24VolumeUsdMin: 50_000 });
+// The volume floor this run meant to ask for was never sent, so the listing it cached is filtered on reserve only.
+const listed = await listPoolsByCreation(client, { createdHourMin: 24, createdHourMax: 24 * 14, reserveUsdMin: 10_000 });
 if (listed.kind === "error") throw new Error(`megafilter ${listed.status}`);
 
 const rows = [];

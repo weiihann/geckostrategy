@@ -1,22 +1,25 @@
 # CoinGecko Onchain API reference for GeckoStrategy
 
-Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages); all other timestamps below are ISO 8601 strings, per the response examples. All numeric prices/volumes/amounts in responses are JSON **strings**, per the examples and schemas. Per-call credit cost is **not documented** on any of the nine pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). Nothing on any page addresses dead/delisted pools retaining data, except where noted per endpoint.
+Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages, and `last_trade_timestamp`, which is a string). All other timestamps below are ISO 8601 strings, per the response examples. Prices, volumes, amounts and balances in responses are JSON **strings**, per the examples and schemas. OHLCV lists, counts and decimals are numbers. Per-call credit cost is **not documented** on any of the eleven pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). No page says how long dead or delisted pools keep their data, except where noted per endpoint. The repo's own dead-pool test is in [Observed while building](#observed-while-building).
+
+Each section names the code that calls it. These eleven endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
 
 ---
 
 ## 1. Pool OHLCV
 
 Docs: https://docs.coingecko.com/reference/pool-ohlcv-contract-address.md, Analyst tier: all paid plans (unmarked in endpoint overview); history depth is plan-gated (below).
+Called by: `poolOhlcv` and `poolOhlcvBetween`, from `src/server/market.ts` (hourly candles over a run's period, then 60 minute or 240 fifteen-second candles inside one hour), `src/ingest/launches.ts` (stress-test launches), `scripts/demo-data.ts` and `scripts/day1/dead-pools.ts`. The client sends `limit=1000` and `currency=token` unless the caller overrides them. The server asks for `currency=usd`.
 
 `GET /onchain/networks/{network}/pools/{pool_address}/ohlcv/{timeframe}`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | network ID, `solana` |
-| `pool_address` | path | string | yes |, | pool contract address |
+| `network` | path | string | yes | | network ID, `solana` |
+| `pool_address` | path | string | yes | | pool contract address |
 | `timeframe` | path | string | yes | `day` | `day` \| `hour` \| `minute` \| `second` |
 | `aggregate` | query | string | no | `1` | day: `1`; hour: `1`,`4`,`12`; minute: `1`,`5`,`15`; second: `1`,`15`,`30` |
-| `before_timestamp` | query | integer | no |, | epoch seconds; returns candles up to and including the candle containing it; that candle may include trades after it |
+| `before_timestamp` | query | integer | no | | epoch seconds; returns candles up to and including the candle containing it; that candle may include trades after it |
 | `limit` | query | integer | no | `100` | max `1000` |
 | `currency` | query | string | no | `usd` | `usd` \| `token` (quote token) |
 | `token` | query | string | no | `base` | `base` \| `quote` \| a token address (inverts the chart) |
@@ -28,24 +31,25 @@ Response: `data{id, type:"ohlcv_request_response", attributes{ohlcv_list: number
 - Nullable: `meta.base.coingecko_coin_id`, `meta.quote.coingecko_coin_id`.
 
 Pagination: no cursor. Page back in time with `before_timestamp` = oldest `ohlcv_list` timestamp of the previous call minus 1 (page's stated recipe).
-History/retention: max **6-month range per call**; Basic plan: past 6 months; **Analyst and above: September 2021 to present** ("depending on pool tracking start"). Dead-pool retention: not documented. DEX/network support: all GeckoTerminal networks (refers to `/onchain/networks`); no per-DEX restriction documented.
+History/retention: max **6-month range per call**; Basic plan: past 6 months; **Analyst and above: September 2021 to present** ("depending on pool tracking start"). How far back minute and second candles go is not documented; see [Observed while building](#observed-while-building). Dead-pool retention: not documented. DEX/network support: all GeckoTerminal networks (refers to `/onchain/networks`); no per-DEX restriction documented.
 
 ## 2. Token OHLCV
 
 Docs: https://docs.coingecko.com/reference/token-ohlcv-token-address.md, **Analyst+** (Analyst, Lite, Pro, Enterprise).
+Called by: `tokenOhlcv`, from `scripts/day1/dead-pools.ts` only. The live server does not call it.
 
 `GET /onchain/networks/{network}/tokens/{token_address}/ohlcv/{timeframe}`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | `solana` |
-| `token_address` | path | string | yes |, | token contract address |
+| `network` | path | string | yes | | `solana` |
+| `token_address` | path | string | yes | | token contract address |
 | `timeframe` | path | string | yes | `day` | `day` \| `hour` \| `minute` \| `second` |
 | `aggregate` | query | string | no | `1` | same per-timeframe values as pool OHLCV |
-| `before_timestamp` | query | integer | no |, | epoch seconds, same semantics as pool OHLCV |
+| `before_timestamp` | query | integer | no | | epoch seconds, same semantics as pool OHLCV |
 | `limit` | query | integer | no | `100` | max `1000` |
 | `currency` | query | string | no | `usd` | `usd` \| `token` |
-| `include_empty_intervals` | query | boolean | no | `false` |, |
+| `include_empty_intervals` | query | boolean | no | `false` | |
 | `include_inactive_source` | query | boolean | no | `false` | include data from inactive pools, using the most recent swap |
 
 Response: identical shape to Pool OHLCV (`data.attributes.ohlcv_list`, `meta.base`/`meta.quote` with nullable `coingecko_coin_id`). No `token` invert param on this endpoint.
@@ -55,19 +59,20 @@ Pagination/history: same `before_timestamp` paging recipe; Analyst+ sees Septemb
 ## 3. Trades within Time Range by Pool Address
 
 Docs: https://docs.coingecko.com/reference/pool-trades-contract-address-range.md, **Analyst+**. Exact path is `trades/range` (not `trades/time_range`).
+Called by: `tradesRange` and `allTrades`, from `src/server/run.ts` (the pool's trades near each fill, which set its price impact), `src/ingest/launches.ts` (each launch's first hours, for its depth) and `scripts/day1/`. The client sends `from` and `to` as `YYYY-MM-DDTHH:MM` in UTC and `per_page=300`.
 
 `GET /onchain/networks/{network}/pools/{pool_address}/trades/range`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | `solana` |
-| `pool_address` | path | string | yes |, |, |
-| `from` | query | string | **yes** |, | ISO date `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM`, or UNIX timestamp; page recommends ISO |
-| `to` | query | string | **yes** |, | same formats; **window `from`→`to` ≤ 30 days**, both ends inclusive, neither later than current server time |
-| `trade_volume_in_usd_greater_than` | query | number | no | `0` |, |
+| `network` | path | string | yes | | `solana` |
+| `pool_address` | path | string | yes | | |
+| `from` | query | string | **yes** | | ISO date `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM`, or UNIX timestamp; page recommends ISO |
+| `to` | query | string | **yes** | | same formats; **window `from`→`to` ≤ 30 days**, both ends inclusive, neither later than current server time |
+| `trade_volume_in_usd_greater_than` | query | number | no | `0` | |
 | `token` | query | string | no | `base` | `base` \| `quote` \| token address |
-| `include_anomalous` | query | boolean | no | `false` |, |
-| `cursor` | query | string | no |, | pass `meta.next_cursor` back unchanged |
+| `include_anomalous` | query | boolean | no | `false` | |
+| `cursor` | query | string | no | | pass `meta.next_cursor` back unchanged |
 | `per_page` | query | integer | no | `100` | valid `1...300` |
 
 Response: `data[]` (type `"trade"`), `meta{next_cursor}`. One trade row `attributes` (all present, all required in schema):
@@ -83,21 +88,22 @@ Response: `data[]` (type `"trade"`), `meta{next_cursor}`. One trade row `attribu
 - `is_anomalous`: boolean
 
 Fee, gas, and total-amount fields: **not documented**, the schema has no such fields. Nullable row fields: none declared.
-Pagination: cursor on `meta.next_cursor` (string, `null` on last page) → pass as `cursor`. History depth: earliest covered trades not documented; max 30-day window per call. Network/DEX support: not restricted on this page.
+Pagination: cursor on `meta.next_cursor` (string, `null` on last page) → pass as `cursor`. History depth: earliest covered trades not documented; see [Observed while building](#observed-while-building) for what the repo found. Max 30-day window per call. Network/DEX support: not restricted on this page.
 
 ## 4. Liquidity Events by Pool Address
 
 Docs: https://docs.coingecko.com/reference/pool-liquidity-events-contract-address.md, **Analyst+**. Exact path is `liquidity_events` (not `liquidity_time_range`).
+Called by: `liquidityEvents` and `allLiquidityEvents`, from `scripts/day1/dead-pools.ts` and `scripts/day1/reserve-rebuild.ts` only. The client sends `per_page=50`. The live server does not call it.
 
 `GET /onchain/networks/{network}/pools/{pool_address}/liquidity_events`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | **`solana` only** (see below) |
-| `pool_address` | path | string | yes |, |, |
+| `network` | path | string | yes | | **`solana` only** (see below) |
+| `pool_address` | path | string | yes | | |
 | `kind` | query | string | no | both | `add` \| `remove` |
-| `volume_in_usd_greater_than` | query | number | no |, | must be a positive number |
-| `cursor` | query | string | no |, | invalid/expired cursor → `400`; restart without `cursor` |
+| `volume_in_usd_greater_than` | query | number | no | | must be a positive number |
+| `cursor` | query | string | no | | invalid/expired cursor → `400`; restart without `cursor` |
 | `per_page` | query | integer | no | `20` | valid `1...50` |
 
 Response: `data[]` (type `"liquidity_event"`), `meta{next_cursor}` (string, nullable, required). One event row `attributes`:
@@ -114,19 +120,20 @@ History depth: **event history available from May 2026 onwards**. Supported netw
 ## 5. Specific Pool Data by Pool Address
 
 Docs: https://docs.coingecko.com/reference/pool-address.md, all paid plans incl. Basic (unmarked in endpoint overview).
+Called by: `poolComposition`, always with `include_composition=true`. `poolDetail` in `src/ingest/pool.ts` wraps it for `src/server/run.ts` (the run's pool name, creation time, fee and reserve) and `scripts/demo-data.ts`. `scripts/day1/` calls it directly.
 
 `GET /onchain/networks/{network}/pools/{address}` (path param is named `address` in the OpenAPI)
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | `solana` |
-| `address` | path | string | yes |, | pool address |
-| `include` | query | string | no |, | csv of `base_token`, `quote_token`, `dex` → top-level `included[]` |
+| `network` | path | string | yes | | `solana` |
+| `address` | path | string | yes | | pool address |
+| `include` | query | string | no | | csv of `base_token`, `quote_token`, `dex` → top-level `included[]` |
 | `include_volume_breakdown` | query | boolean | no | `false` | adds the three volume-breakdown objects |
 | `include_composition` | query | boolean | no | `false` | surfaces base/quote balance and liquidity value |
 
 Response: `data{id, type:"pool", attributes, relationships}` + `included[]` when `include` is set.
-Core `attributes` (required set): `base_token_price_usd`, `base_token_price_native_currency`, `quote_token_price_usd`, `quote_token_price_native_currency`, `base_token_price_quote_token`, `quote_token_price_base_token` (all string; native-currency field = network native currency, SOL for `solana` [from the example, where the SOL quote shows `quote_token_price_native_currency: '1.0']`); `address`, `name` (with fee tier), `pool_name` (without fee tier), `pool_fee_percentage` (nullable string), `pool_created_at` (ISO string), `fdv_usd` (nullable), `market_cap_usd` (**null for unverified tokens**), `price_change_percentage{m5,m15,m30,h1,h6,h24}` (strings), `transactions{m5…h24 → {buys, sells, buyers, sellers}}` (integers), `volume_usd{m5…h24}` (strings), `reserve_in_usd` (string), `locked_liquidity_percentage` (nullable string, **updated daily**), optional `launchpad_details` for bonding-curve pools: `{graduation_percentage: number, completed: boolean, completed_at: string|null, migrated_destination_pool_address: string|null}`.
+Core `attributes` (required set): `base_token_price_usd`, `base_token_price_native_currency`, `quote_token_price_usd`, `quote_token_price_native_currency`, `base_token_price_quote_token`, `quote_token_price_base_token` (all string; native-currency field = network native currency, SOL for `solana` [from the example, where the SOL quote shows `quote_token_price_native_currency: '1.0'`]); `address`, `name` (with fee tier), `pool_name` (without fee tier), `pool_fee_percentage` (nullable string), `pool_created_at` (ISO string), `fdv_usd` (nullable), `market_cap_usd` (**null for unverified tokens**), `price_change_percentage{m5,m15,m30,h1,h6,h24}` (strings), `transactions{m5…h24 → {buys, sells, buyers, sellers}}` (integers), `volume_usd{m5…h24}` (strings), `reserve_in_usd` (string), `locked_liquidity_percentage` (nullable string, **updated daily**), optional `launchpad_details` for bonding-curve pools: `{graduation_percentage: number, completed: boolean, completed_at: string|null, migrated_destination_pool_address: string|null}`.
 **Composition fields** (with `include_composition=true`, per the page Notes; they sit at the top level of `attributes`, not in a nested object):
 - `base_token_balance`, string, "Base token balance in pool"
 - `base_token_liquidity_usd`, string, "Base token liquidity in USD"
@@ -140,104 +147,171 @@ Unknown addresses "not found in GeckoTerminal will be ignored" (page Note). Dead
 ## 6. Megafilter for Pools
 
 Docs: https://docs.coingecko.com/reference/pools-megafilter.md, **Analyst+**.
+Called by: `listPoolsByCreation` and `allPoolsInWindow`, from `scripts/record-pools.ts` (the hourly recorder whose pools feed the stress test) and `scripts/day1/`. The client sends `networks=solana`, `dexes=pumpswap`, `pool_created_hour_min`, `pool_created_hour_max`, optional `reserve_in_usd_min` and `reserve_in_usd_max`, `sort=pool_created_at_desc` and `page`.
 
 `GET /onchain/pools/megafilter`, up to **20 pools per page**; `dexes` usable only with a single `networks` value.
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `networks` | query | string | no |, | csv of network IDs, e.g. `solana` |
-| `dexes` | query | string | no |, | csv of DEX IDs; only when one `networks` value |
-| `quote_token_addresses` | query | string | no |, | csv, **max 50 addresses** |
-| `quote_token_preset` | query | string | no |, | enum: `rwa_stock` |
-| `include` | query | string | no |, | csv of `base_token`, `quote_token`, `dex`, `network` |
-| `page` | query | integer | no | `1` |, |
+| `networks` | query | string | no | | csv of network IDs, e.g. `solana` |
+| `dexes` | query | string | no | | csv of DEX IDs; only when one `networks` value |
+| `quote_token_addresses` | query | string | no | | csv, **max 50 addresses** |
+| `quote_token_preset` | query | string | no | | enum: `rwa_stock` |
+| `include` | query | string | no | | csv of `base_token`, `quote_token`, `dex`, `network` |
+| `page` | query | integer | no | `1` | |
 | `sort` | query | string | no | `h6_trending` | see list below |
-| `fdv_usd_min` / `fdv_usd_max` | query | number | no |, |, |
-| `reserve_in_usd_min` / `reserve_in_usd_max` | query | number | no |, |, |
-| `h24_volume_usd_min` / `h24_volume_usd_max` | query | number | no |, |, |
-| `pool_created_hour_min` / `pool_created_hour_max` | query | number | no |, | **creation window: pool age in hours** (units: hours, not timestamps) |
-| `tx_count_min` / `tx_count_max` | query | integer | no |, |, |
+| `fdv_usd_min` / `fdv_usd_max` | query | number | no | | |
+| `reserve_in_usd_min` / `reserve_in_usd_max` | query | number | no | | |
+| `h24_volume_usd_min` / `h24_volume_usd_max` | query | number | no | | |
+| `pool_created_hour_min` / `pool_created_hour_max` | query | number | no | | **creation window: pool age in hours** (units: hours, not timestamps) |
+| `tx_count_min` / `tx_count_max` | query | integer | no | | |
 | `tx_count_duration` | query | string | no | `24h` | `5m` \| `1h` \| `6h` \| `24h` |
 | `buys_min` / `buys_max`, `buys_duration` | query | int / string | no | dur `24h` | duration enum as above |
 | `sells_min` / `sells_max`, `sells_duration` | query | int / string | no | dur `24h` | duration enum as above |
 | `price_change_percentage_min` / `_max`, `price_change_percentage_duration` | query | number / string | no | dur `24h` | duration enum as above |
-| `buy_tax_percentage_min` / `_max`, `sell_tax_percentage_min` / `_max` | query | number | no |, |, |
-| `holder_count_min` / `_max` | query | integer | no |, |, |
-| `top_10_holders_percentage_min` / `_max` | query | number | no |, |, |
-| `checks` | query | string | no |, | csv of `no_honeypot`, `good_gt_score`, `on_coingecko`, `has_social` |
+| `buy_tax_percentage_min` / `_max`, `sell_tax_percentage_min` / `_max` | query | number | no | | |
+| `holder_count_min` / `_max` | query | integer | no | | |
+| `top_10_holders_percentage_min` / `_max` | query | number | no | | |
+| `checks` | query | string | no | | csv of `no_honeypot`, `good_gt_score`, `on_coingecko`, `has_social` |
 | `include_unknown_honeypot_tokens` | query | boolean | no | `false` | only with `checks` containing `no_honeypot`; **not supported for Solana** |
 
 `sort` values (full enum): `m5_trending`, `h1_trending`, `h6_trending`, `h24_trending`, `h24_tx_count_desc`, `h24_tx_count_asc`, `h24_volume_usd_desc`, `h24_volume_usd_asc`, `m5_price_change_percentage_asc`, `h1_price_change_percentage_asc`, `h6_price_change_percentage_asc`, `h24_price_change_percentage_asc`, `m5_price_change_percentage_desc`, `h1_price_change_percentage_desc`, `h6_price_change_percentage_desc`, `h24_price_change_percentage_desc`, `fdv_usd_asc`, `fdv_usd_desc`, `reserve_in_usd_asc`, `reserve_in_usd_desc`, `price_asc`, `price_desc`, `pool_created_at_desc`.
 
-Response row shape (shared `Pool` schema): `data[]` items `{id, type:"pool", attributes, relationships}` with `relationships{base_token, quote_token, network, dex}` each `data{id,type}`; optional top-level `included[]` of token/dex/network objects (`attributes{address, name, symbol, decimals, image_url (nullable), coingecko_coin_id (nullable), coingecko_asset_platform_id}`). `attributes` carries the same pool fields as endpoint 7 below (`reserve_in_usd` nullable here; `token_price_usd` appears in the shared schema but is documented as "present when querying pools by token address"). `market_cap_usd` null for unverified tokens. Pagination: `page` only; no cursor documented. History: not a historical endpoint; DEX/network support: all networks, any DEX filter combination within one network.
+Response row shape (shared `Pool` schema): `data[]` items `{id, type:"pool", attributes, relationships}` with `relationships{base_token, quote_token, network, dex}` each `data{id,type}`; optional top-level `included[]` of token/dex/network objects (`attributes{address, name, symbol, decimals, image_url (nullable), coingecko_coin_id (nullable), coingecko_asset_platform_id}`). `attributes` carries the shared pool fields listed in section 7 (`reserve_in_usd` nullable here; `token_price_usd` appears in the shared schema but is documented as "present when querying pools by token address"). `market_cap_usd` null for unverified tokens. Pagination: `page` only; no cursor documented. History: not a historical endpoint; DEX/network support: all networks, any DEX filter combination within one network.
 
-## 7. New Pools by Network
+## 7. Search Pools & Tokens
 
-Docs: https://docs.coingecko.com/reference/latest-pools-network.md, all paid plans; **pagination beyond 10 pages requires Analyst+**.
+Docs: https://docs.coingecko.com/reference/search-pools.md, all paid plans incl. Basic (unmarked in endpoint overview); **pages beyond 10 need Analyst+**.
+Called by: `searchPools`, from `src/server/tokens.ts` (the token picker, for a typed symbol or name) and `scripts/demo-data.ts`. The client sends `network=solana` and `query`, with a leading `$` stripped, and reads page 1 only.
 
-`GET /onchain/networks/{network}/new_pools`
+`GET /onchain/search/pools`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `network` | path | string | yes |, | `solana` |
-| `include` | query | string | no |, | csv of `base_token`, `quote_token`, `dex` |
+| `query` | query | string | no | | pool address, token name, token symbol, or token contract address |
+| `network` | query | string | no | | network ID, `solana` |
+| `include` | query | string | no | | csv of `base_token`, `quote_token`, `dex` → top-level `included[]` |
 | `page` | query | integer | no | `1` | pages beyond 10 need Analyst+ |
-| `include_gt_community_data` | query | boolean | no | `false` | adds sentiment votes + suspicious-report data |
 
-Response: `data[]` of `{id, type:"pool", attributes, relationships}` (relationships: `base_token`, `quote_token`, `dex`). `attributes`: `base_token_price_usd`, `base_token_price_native_currency` (nullable), `quote_token_price_usd`, `quote_token_price_native_currency` (nullable), `base_token_price_quote_token` (nullable), `quote_token_price_base_token` (nullable), `address`, `name`, `pool_created_at` (ISO string), `fdv_usd` (nullable), `market_cap_usd` (nullable), `price_change_percentage{m5…h24}` (strings), `transactions{m5…h24 → {buys, sells, buyers, sellers}}` (integers), `volume_usd{m5…h24}` (strings), `reserve_in_usd` (nullable string; example shows a negative value), plus with `include_gt_community_data=true`: `sentiment_vote_positive_percentage` (number), `sentiment_vote_negative_percentage` (number), `community_sus_report` (integer). `included[]`: token objects `{address, name, symbol, decimals, image_url (nullable), coingecko_coin_id (nullable)}` and dex objects `{name}`.
-Coverage: **pools created within the past 48 hours only**; up to **20 pools per page**. Pagination: `page` param; no cursor field documented on this page. Dead-pool retention: not documented.
+Response: `data[]` of `{id, type:"pool", attributes, relationships}` + `included[]` when `include` is set. This is the shared pool row that sections 6 and 8 also return. Required `attributes`:
+- `base_token_price_usd`, `quote_token_price_usd`: string
+- `base_token_price_native_currency`, `quote_token_price_native_currency`, `base_token_price_quote_token`, `quote_token_price_base_token`: nullable string
+- `address`, `name` (with fee tier, e.g. `WETH / USDC 0.05%`), `pool_created_at` (ISO string)
+- `fdv_usd`, `market_cap_usd`: nullable string; market cap is null for unverified tokens
+- `price_change_percentage{m5,m15,m30,h1,h6,h24}`: strings
+- `transactions{m5…h24 → {buys, sells, buyers, sellers}}`: integers
+- `volume_usd{m5…h24}`: strings
+- `reserve_in_usd`: nullable string
 
-## 8. Trades by Wallet Address
+No `pool_fee_percentage`, `pool_name` or composition fields. `relationships`: `base_token`, `quote_token`, `network`, `dex`, each `data{id, type}`. Ids carry a network prefix, `solana_<address>` on Solana [from the example's `eth_0x…` ids and the client's parser]. `included[]` item: `{id, type, attributes{address, name, symbol, decimals, image_url (nullable), coingecko_coin_id (nullable), coingecko_asset_platform_id}}`.
+The client reads `address`, `name`, `pool_created_at`, `reserve_in_usd`, `volume_usd.h24`, `base_token_price_usd` and the `base_token` and `dex` relationships. It sends no `include`, so the base token's symbol is absent and the picker reads it from section 10.
+Pagination: `page`, up to **20 pools per page**. History: not a historical endpoint.
 
-Docs: https://docs.coingecko.com/reference/wallet-trades.md, **Analyst+**.
+## 8. Top Pools by Token Address
 
-`GET /onchain/networks/{network}/wallets/{address}/trades` (path param named `address`)
+Docs: https://docs.coingecko.com/reference/top-pools-contract-address.md, all paid plans incl. Basic (unmarked in endpoint overview); **pages beyond 10 need Analyst+**.
+Called by: `tokenPools`, from `src/server/tokens.ts` (each candidate token's deepest pool), `src/server/market.ts` (the deepest wSOL pool, whose candles price SOL-sized rules) and `scripts/demo-data.ts`. The client sends no query params, so it reads page 1 in the default sort.
 
-| Param | In | Type | Req | Default | Allowed / limits |
-|---|---|---|---|---|---|
-| `network` | path | string | yes |, | `solana` |
-| `address` | path | string | yes |, | wallet address |
-| `token` | query | string | no |, | token contract address; only trades involving it |
-| `from` | query | string | no |, | with `to` only; ISO `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM`, or UNIX timestamp |
-| `to` | query | string | no |, | **must be provided together with `from`**; window ≤ 30 days; omit both → most recent 7 days; providing only one → `400` |
-| `include_anomalous` | query | boolean | no | `false` |, |
-| `cursor` | query | string | no |, | invalid/expired cursor → `400`; restart without `cursor` |
-| `per_page` | query | integer | no | `100` | valid `1...300` |
-
-Response: `data[]` (type `"trade"`), `meta{next_cursor}` (string, nullable, required in schema). Row `attributes`:
-- `pool_address` (string), `pool_dex` (DEX id string), `block_number` (integer), `block_timestamp` (string, date-time, ISO)
-- `tx_hash`, `tx_from_address` (strings)
-- `kind`: `buy` \| `sell`
-- `from_token_address`, `to_token_address`, `from_token_amount`, `to_token_amount` (strings; amounts in token units)
-- `price_from_in_usd`, `price_to_in_usd` (USD), `price_from_in_currency_token`, `price_to_in_currency_token` (pool currency token), `volume_in_usd` (USD), all strings
-- `is_anomalous` (boolean)
-
-Fee/gas/total fields: **not documented**. Nullable row fields: none declared. Pagination: cursor on `meta.next_cursor` → `cursor` param. Default lookback 7 days, max window 30 days per call. Earliest covered history: not documented.
-
-## 9. PnL by Wallet Address
-
-Docs: https://docs.coingecko.com/reference/wallet-pnl.md, **Analyst+**.
-
-`GET /onchain/wallets/{address}/pnl`
+`GET /onchain/networks/{network}/tokens/{token_address}/pools`
 
 | Param | In | Type | Req | Default | Allowed / limits |
 |---|---|---|---|---|---|
-| `address` | path | string | yes |, | wallet address |
-| `networks` | query | string | **yes** |, | csv of network IDs; **all networks in one request must share the same VM family**, else `400` (`solana` alone is valid) |
-| `sort` | query | string | no | `realized_pnl_usd_desc` | `realized_pnl_usd_desc` \| `unrealized_pnl_usd_desc` \| `total_buy_usd_desc` \| `total_sell_usd_desc` |
-| `page` | query | integer | no | `1` |, |
-| `per_page` | query | integer | no | `100` | valid `1...300` |
+| `network` | path | string | yes | | `solana` |
+| `token_address` | path | string | yes | | token contract address |
+| `include` | query | string | no | | csv of `base_token`, `quote_token`, `dex` → top-level `included[]` |
+| `include_inactive_source` | query | boolean | no | `false` | include tokens from inactive pools, using the most recent swap |
+| `page` | query | integer | no | `1` | pages beyond 10 need Analyst+ |
+| `sort` | query | string | no | `h24_volume_usd_liquidity_desc` | `h24_volume_usd_liquidity_desc` \| `h24_tx_count_desc` \| `h24_volume_usd_desc` |
+| `include_gt_community_data` | query | boolean | no | `false` | adds sentiment votes and the suspicious-report count |
 
-Response: `data{id (wallet address), type:"wallet_pnl", attributes}`, no `meta`; page-based pagination only. `attributes`:
-- `wallet_address`: string
-- `total_realized_pnl_usd`: string (USD, all-time, requested networks only)
-- `total_unrealized_pnl_usd`: string (USD, same scope)
-- `total_tokens`: integer (tokens traded across requested networks)
-- `networks[]`: `{network: string, realized_pnl_usd: string, unrealized_pnl_usd: string, tokens: integer}`, only networks where the wallet traded
-- `token_stats[]`, one per token: `network` (string), `address` (token contract), `name`, `symbol` (strings), `decimals` (integer), `realized_pnl_usd` (string), `unrealized_pnl_usd` (**string, nullable**, null with no open position, per example), `average_buy_price_usd`, `average_sell_price_usd` (strings, USD), `total_buy_count`, `total_sell_count` (integers), `total_buy_token_amount`, `total_sell_token_amount` (strings, token units), `total_buy_usd`, `total_sell_usd` (strings, USD)
+Response: `data[]` of the shared pool row in section 7, plus `token_price_usd` (string, "Price of the queried token in USD"). With `include_gt_community_data=true` each row adds `sentiment_vote_positive_percentage`, `sentiment_vote_negative_percentage` (numbers) and `community_sus_report` (integer). `relationships`: `base_token`, `quote_token`, `network`, `dex`. `included[]` as in section 7.
+Ranking: liquidity (`reserve_in_usd`) combined with 24-hour volume (`volume_usd`), per the page. The client keeps only rows whose `base_token` is the queried token, since a pool where it is the quote prices the other token, and re-sorts them by `reserve_in_usd` (`src/server/tokens.ts`, `src/server/market.ts`).
+Pagination: `page`, up to **20 pools per page**. History: not a historical endpoint.
 
-Lookback: all-time PnL; no time-range parameters documented. Timestamps: none in the response.
+## 9. Token Data by Token Address
+
+Docs: https://docs.coingecko.com/reference/token-data-contract-address.md, all paid plans incl. Basic (unmarked in endpoint overview).
+Called by: `tokenDetail`, from `src/server/tokens.ts` (a pasted mint address), `src/server/run.ts` (the run's token symbol, name, image, price, market cap and supply) and `scripts/demo-data.ts`. The client sends no query params.
+
+`GET /onchain/networks/{network}/tokens/{address}` (path param is named `address` in the OpenAPI)
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `network` | path | string | yes | | `solana` |
+| `address` | path | string | yes | | token contract address |
+| `include` | query | string | no | | enum: `top_pools` → pool rows in `included[]` |
+| `include_composition` | query | boolean | no | `false` | pool balances and liquidity in `included[]`; needs `include=top_pools` |
+| `include_inactive_source` | query | boolean | no | `false` | token data from inactive pools, using the most recent swap |
+
+Response: `data{id, type:"token", attributes, relationships{top_pools{data[]{id, type:"pool"}}}}`, plus `included[]` pool rows with `include=top_pools`. `attributes` (required unless marked optional):
+- `address`, `name`, `symbol`: string
+- `decimals`: integer [from the example]
+- `image_url`, `coingecko_coin_id`: nullable string
+- `total_supply`, `normalized_total_supply`: string; the normalized figure is in whole tokens [from the example, `999846202.569505` next to `999846202569505.0` at 6 decimals]
+- `price_usd`, `fdv_usd`, `market_cap_usd`: nullable string; market cap is null for unverified tokens and may exceed FDV for a verified token on several networks
+- `total_reserve_in_usd`: string, the reserve of the requested token's side only, across all its pools
+- `volume_usd{h24}`: string
+- optional `last_trade_timestamp`: string, "Last trade timestamp in UNIX", seconds [from the example]
+- optional `launchpad_details` for bonding-curve tokens: `{graduation_percentage: number, completed: boolean, completed_at: string|null, migrated_destination_pool_address: string|null}`
+
+The page says the token's top pool is "the top most liquid pool per token, ranked by liquidity (`reserve_in_usd`) and 24-hour volume (`volume_usd`)". The client reads `address`, `name`, `symbol`, `image_url`, `coingecko_coin_id`, `price_usd`, `market_cap_usd`, `normalized_total_supply` and `relationships.top_pools` when present. It treats a `404` as an unknown token (`src/server/tokens.ts`). Which status the API gives for an unknown address is not recorded in the repo. Pagination: none (single object).
+
+## 10. Tokens Data by Token Addresses
+
+Docs: https://docs.coingecko.com/reference/tokens-data-contract-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
+Called by: `tokenDetails` and `allTokenDetails`, from `src/server/tokens.ts` (every base token a search returned), `src/server/stress.ts` (each launch's symbol and supply) and `scripts/demo-data.ts`. The client sends no query params.
+
+`GET /onchain/networks/{network}/tokens/multi/{addresses}`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `network` | path | string | yes | | `solana` |
+| `addresses` | path | string | yes | | csv of token contract addresses; **max 50 on Analyst+** |
+| `include` | query | string | no | | enum: `top_pools` → pool rows in `included[]` |
+| `include_composition` | query | boolean | no | `false` | needs `include=top_pools` |
+| `include_inactive_source` | query | boolean | no | `false` | tokens from inactive pools, using the most recent swap |
+
+Response: `data[]` of the token object in section 9, plus `included[]` pool rows with `include=top_pools`. Addresses "not found in GeckoTerminal will be ignored" (page Note), so `data` can be shorter than the request. Row order: not documented. The client maps rows by `address` and drops a row that does not parse rather than failing the batch.
+Limits: the Pro page allows **50 addresses per request on Analyst+**. The [Demo page](https://docs.coingecko.com/demo/reference/tokens-data-contract-addresses.md) allows 30. The client sends at most 30 per request (`TOKENS_PER_MULTI` in `src/ingest/coingecko.ts`) and splits longer lists. Pagination: none.
+
+## 11. Multiple Pools Data by Pool Addresses
+
+Docs: https://docs.coingecko.com/reference/pools-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
+Called by: `poolReserves` and `allPoolReserves`, from `src/server/stress.ts` (each launch's reserve at the end of the stress test) and `scripts/demo-data.ts`. The client sends no query params and reads only `address` and `reserve_in_usd`. It stamps each answer with the time it was fetched, since a reserve is a live figure.
+
+`GET /onchain/networks/{network}/pools/multi/{addresses}`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `network` | path | string | yes | | `solana` |
+| `addresses` | path | string | yes | | csv of pool addresses; **max 50 on Analyst+** |
+| `include` | query | string | no | | csv of `base_token`, `quote_token`, `dex` → top-level `included[]` |
+| `include_volume_breakdown` | query | boolean | no | `false` | adds the three volume-breakdown objects |
+| `include_composition` | query | boolean | no | `false` | surfaces base/quote balance and liquidity value |
+
+Response: `data[]` of the pool object in section 5, with the same required set (`pool_name`, nullable `pool_fee_percentage`, nullable `locked_liquidity_percentage` updated daily), the same composition and volume-breakdown fields behind their flags, and optional `launchpad_details`. `reserve_in_usd` is not marked nullable in this schema. The client accepts null anyway. `relationships`: `base_token`, `quote_token`, `dex`. Addresses "not found in GeckoTerminal will be ignored" (page Note). Row order: not documented. The client maps rows by `address`.
+Limits: the Pro page allows **50 addresses per request on Analyst+**. The [Demo page](https://docs.coingecko.com/demo/reference/pools-addresses.md) allows 30. The client sends at most 30 per request (`POOLS_PER_MULTI` in `src/ingest/coingecko.ts`) and splits longer lists. Pagination: none.
 
 ---
 
-Open questions (all "not documented" on the cited pages): per-endpoint credit costs; earliest trade/wallet-trade history dates; dead/delisted-pool data retention beyond OHLCV's "pool tracking start" and token-OHLCV's `include_inactive_source`; whether `trades/range` history depth differs by plan.
+## Observed while building
+
+These come from the repo's own runs and code, not from the docs pages. Each cites the file that records it.
+
+- **Minute and 15-second depth.** On 2 Dec 2026 pool OHLCV returned WIF minute candles back to May 2024 and 15-second candles back to May 2025 ([product.md](product.md), Prices). Only WIF is recorded, so other pools may differ.
+- **Trades start in April 2025.** Three PumpSwap pools created 12, 17 and 20 months earlier returned trades from their first hour. The oldest, created 10 Apr 2025, had its first trade 12 minutes after creation ([data-tests.md §2](data-tests.md#2-trade-history-reaches-back-to-pumpswaps-launch)). `src/server/run.ts` treats April 2025 as the start of trade data and prices older fills on liquidity.
+- **No future window.** `trades/range` refuses a range that ends in the future (`src/ingest/launches.ts`), so callers cap `to` at the current time (`src/server/run.ts`). The page says the same of server time. The status code is not recorded in the repo.
+- **Newest first.** `trades/range` returns the newest trades first. A page holds at most 300, so the first page of a long window never reaches its oldest trade (`allTrades` in `src/ingest/coingecko.ts`, `scripts/day1/trade-depth.ts`).
+- **Unknown query params are ignored.** A camelCase `beforeTimestamp` was dropped without an error, and bounded candle calls returned the newest candles ([data-tests.md](data-tests.md), opening section). `src/ingest/coingecko.test.ts` fails if a camelCase name comes back.
+- **Dead pools keep their data.** Seven PumpSwap pools under $100 of reserve, 60 days old, all returned hourly candles and trades. Token OHLCV without `include_inactive_source` returned `404` on 2 of 5 of them ([data-tests.md §1](data-tests.md#1-dead-pools-keep-their-data-and-megafilter-thins-out-as-windows-age)).
+- **`pool_fee_percentage` is null on PumpSwap.** It was null on every PumpSwap pool checked ([data-tests.md §3](data-tests.md#3-the-composition-is-not-the-curve-so-the-exact-tier-stays-off)). A run then charges 25 bps and says so in a note (`src/server/run.ts`).
+- **The composition is not the curve.** The `include_composition` balances sit 0.9% to 15% off the ratio the pool prices at, and the gap varies by pool. So the balances cannot stand in for the constant-product reserves ([data-tests.md §3](data-tests.md#3-the-composition-is-not-the-curve-so-the-exact-tier-stays-off)).
+- **Search is cut to name matches.** A search answer holds only the pools whose names match the query, so a token's deepest pool can be missing from it. The picker reads each token's own pool list (section 8) for that reason (`tokenPools` in `src/ingest/coingecko.ts`, `src/server/tokens.ts`).
+
+---
+
+Open questions (not documented on the cited pages, and not settled by the repo):
+- Per-endpoint credit cost, and whether error responses are billed. The client counts one credit per HTTP call, retries and error statuses included (`src/ingest/client.ts`). No page confirms that count.
+- How far back minute and second candles go for pools other than WIF.
+- Whether `trades/range` history depth differs by plan. Only the Analyst plan was tested.
+- Dead-pool retention past about 60 days. The repo shows data kept at 60 days, and the pages say only "depending on pool tracking start" (OHLCV) and `include_inactive_source` (token pages).

@@ -361,8 +361,6 @@ export interface MegafilterParams {
   /** Optional current-state reserve band in USD. Leave unset to list every pool, dead or alive. */
   reserveUsdMin?: number;
   reserveUsdMax?: number;
-  /** Optional 24h volume floor in USD, for picking actively traded pools. */
-  h24VolumeUsdMin?: number;
   /** Bypass the page cache. The window is relative to now, so the same URL means a different hour on every run. */
   fresh?: boolean;
 }
@@ -372,7 +370,7 @@ export function listPoolsByCreation(
   client: CoinGeckoGet,
   args: MegafilterParams & { page?: number },
 ): Promise<ApiResult<PoolRow[]>> {
-  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, h24VolumeUsdMin, fresh, page = 1 } = args;
+  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, fresh, page = 1 } = args;
   return call(
     client,
     "/onchain/pools/megafilter",

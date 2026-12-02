@@ -61,8 +61,29 @@ Decisions:
 - Fill depth is 0.85 × the fitted Q. This is a margin for the disagreement between the two estimators, not a measured correction. The recorder's data can re-tune it.
 - The fee is 25 bps per side.
 
-Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago with a volume filter and got one page of 18 pools, all created inside one two-hour slice about 24 hours earlier. Fifteen were quiet. Only three pools had dense trading, so the 20 pool re-tune could not run. An on-chain check of the vault balances, which would separate a stale composition from a vault that is not the curve, did not succeed: the public RPC returned null for `getAccountInfo` on every account including the Memo program. It needs a real RPC provider.
+Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago and got one page of 18 pools, all created inside one two-hour slice about 24 hours earlier. It meant to filter on 24-hour volume too, but the wrapper never sent that parameter, which the endpoint audit on 2 Dec found. Fifteen were quiet. Only three pools had dense trading, so the 20 pool re-tune could not run. An on-chain check of the vault balances, which would separate a stale composition from a vault that is not the curve, did not succeed: the public RPC returned null for `getAccountInfo` on every account including the Memo program. It needs a real RPC provider.
 
 ## 4. Recorder runs hourly
 
 `scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing. For five hours the timer did record nothing: the listing URL carries a relative hour window, so it repeats while the hour it means moves on, and the page cache served the first listing. The recorder now bypasses the read cache for those calls, and a backfill over six hours found 694 pools the stale pages had hidden.
+
+## 5. Launches, 2 Dec
+
+The stress test moves a rule onto 120 PumpSwap launches picked from the recorder's pools by the lowest sha256 of their address. Picking by liquidity measured after launch had favoured tokens that pumped early. Four findings decided how a launch is simulated.
+
+**The recorded reserve of a fresh pool is unusable.** 74 of the 120 pools had a recorded reserve under $1 while trading a median $42,150 in their first hour. Launch depth is fitted from each pool's own early trades instead, with the same regression as single-token runs.
+
+**A new pool's first print is a seed trade.** ABR's first hourly candle opened at 0.0000305 and closed at 8.2. Nobody could buy at that open, so a buy at launch fills at the close of the first candle.
+
+**At minute resolution, the first minute decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100:
+
+| Buy at | Tested | Made money | Median |
+|---|---|---|---|
+| Close of the first minute, a median 32 s after creation | 79 | 56 | +25.0% |
+| Close of the first hour | 39 | 19 | −1.8% |
+
+The close of a launch's first minute sits a median 21% below the typical close of minutes 2 to 10. Only 5 of 56 such entries sat below half of it, so this is real early trading, not a lone seed print. 42 of the 56 take profits fired within 5 minutes of the buy. The stress panel therefore shows both passes for a rule that buys at launch, and a note gives the entry's speed.
+
+**A pool that stops trading has usually been drained.** In the first-hour pass, 45 of the 120 launches had stopped trading and ended with under $1 of reserve before the buy. Those buys used to fill on launch depth and be marked at −100%. They are now refused, because the order would meet an empty pool. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise.
+
+Each launch is cached once its window closes at the end of a UTC day, so a repeated stress test spends nothing. The window is short so far, because the recorder started on 1 Dec.
