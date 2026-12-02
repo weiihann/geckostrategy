@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { Metrics, Skip } from "../core/result";
 import type { Strategy } from "../core/strategy";
 import type { Market, QuoteFn } from "./api";
 import { makeQuote } from "./costs";
-import { HOUR, T0, candle, free, hours, market, refuseAll, run, solAt20, sparse, strategy } from "./fixtures";
+import { HOUR, T0, candle, free, hours, market, run, solAt20, sparse, strategy } from "./fixtures";
 import { ledger } from "./ledger";
 
 /** The timeline's intents on hourly candles alone, then the books under `quote`. */
@@ -91,14 +92,32 @@ describe("ledger", () => {
     expect(l.metrics).toMatchObject({ realizedUsd: 0, unrealizedUsd: 500, pnlUsd: 500, holdPct: 50, timeInMarketPct: 50 });
   });
 
-  test("a refused buy becomes a skip and its position never opens", () => {
+  // A rugged pool: bought at $1 when hour 0 closes, then the price opens hour 1 at a tenth of a cent with $0.50 left in it.
+  const drained = makeQuote({ feeBps: 0, liquidityUsd: 0.5 });
+  const thin = "The pool has less than $1 of depth, so no order can fill.";
+  test.each<{ name: string; quote: QuoteFn; skip: Skip; trades: [boolean, number, number][]; metrics: Partial<Metrics> }>([
+    {
+      name: "a refused buy is a skip and opens no position",
+      quote: drained,
+      skip: { ts: (T0 + HOUR) * 1000, side: "buy", text: thin },
+      trades: [],
+      metrics: { pnlUsd: 0, pnlPct: 0, maxInvestedUsd: 0, trades: 0, wins: 0, losses: 0 },
+    },
+    {
+      name: "a refused sell after a rug is stuck: open, marked near zero, and a losing trade",
+      quote: (intent, amount) => (intent.side === "sell" ? drained : free)(intent, amount),
+      skip: { ts: (T0 + HOUR) * 1000, side: "sell", text: `The sell at Nov 15, 01:00 UTC could not fill, so the tokens are still held. ${thin}` },
+      // 1,000 tokens marked at $0.001 are worth $1 of the $1,000 spent.
+      trades: [[true, 1, -999]],
+      metrics: { pnlUsd: -999, pnlPct: -99.9, realizedUsd: 0, unrealizedUsd: -999, maxInvestedUsd: 1000, trades: 1, wins: 0, losses: 1 },
+    },
+  ])("$name", ({ quote, skip, trades, metrics }) => {
     const s = strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]);
-    const m = market(hours([candle(1, 1.05, 0.98, 1.02), candle(0.8, 0.82, 0.75, 0.78)]));
-    const l = books(s, m, refuseAll("The order is over 5% of the pool's depth ($1,000)."));
-    expect(l.trades).toEqual([]);
-    expect(l.skips).toEqual([{ ts: (T0 + HOUR) * 1000, side: "buy", text: "The order is over 5% of the pool's depth ($1,000)." }]);
-    expect(l.metrics).toMatchObject({ pnlUsd: 0, pnlPct: 0, maxInvestedUsd: 0, trades: 0 });
-    expect(l.equity.map(([, usd]) => usd)).toEqual([0, 0, 0]);
+    const m = market(hours([candle(1, 1.05, 0.98, 1), candle(0.001, 0.0012, 0.0008, 0.001), candle(0.001, 0.001, 0.0009, 0.001)]));
+    const l = books(s, m, quote);
+    expect(l.skips).toEqual([skip]);
+    expect(l.trades.map((t) => [t.open, Math.round(t.valueUsd * 1e9) / 1e9, Math.round(t.pnlUsd * 1e9) / 1e9])).toEqual(trades);
+    expect(l.metrics).toMatchObject(metrics);
   });
 
   test("after a refused buy, the next position is the first trade", () => {
@@ -108,15 +127,6 @@ describe("ledger", () => {
     const l = books(s, m, first);
     expect(l.skips.map((x) => [(x.ts / 1000 - T0) / HOUR, x.side])).toEqual([[0, "buy"]]);
     expect(l.trades.map((t) => [t.n, t.buys[0]?.ts, t.pnlUsd])).toEqual([[1, (T0 + 2 * HOUR) * 1000, 200]]);
-  });
-
-  test("a refused sell keeps the tokens, and the trade stays open and marked", () => {
-    const s = strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]);
-    const m = market(hours([candle(1, 1.05, 0.98, 1), candle(0.8, 0.82, 0.75, 0.78)]));
-    const sellsRefused: QuoteFn = (intent, amount) => (intent.side === "sell" ? { kind: "refused", text: "No sellers." } : free(intent, amount));
-    const l = books(s, m, sellsRefused);
-    expect(l.skips.map((x) => x.side)).toEqual(["sell"]);
-    expect(l.trades.map((t) => [t.open, t.valueUsd])).toEqual([[true, 780]]);
   });
 
   test("a SOL size converts at the SOL price of the fill", () => {

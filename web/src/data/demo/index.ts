@@ -209,9 +209,23 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${strategy.token}.` } };
       }
       const liquidity = info.pool.liquidityUsd;
+      const { depth } = token;
+      if (depth && !depth.ok) return { ok: false, error: { code: "no_data", message: depth.reason } };
+      // A launch prices on the depth its own trades showed near launch: today's reserve of a drained pool says nothing about its first fills.
+      const pricing = depth
+        ? {
+            quote: makeQuote({ feeBps: info.pool.feeBps, fitted: depth }),
+            against: `${compactUsd(depth.depthUsd)} of depth fitted from ${plural(depth.trades, "trade")} after launch`,
+            impact: "the depth fitted from the pool's own trades after launch",
+          }
+        : {
+            quote: makeQuote({ feeBps: info.pool.feeBps, liquidityUsd: liquidity }),
+            against: liquidity === null ? "the pool's liquidity" : `${compactUsd(liquidity)} of liquidity`,
+            impact: "the pool's liquidity",
+          };
       await emit({
         step: "token",
-        text: `Found ${info.symbol}'s main pool, ${info.pool.name}${liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}`,
+        text: `Found ${info.symbol}'s main pool, ${info.pool.name}${depth || liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}`,
       });
 
       const [manifest, file, solFile] = await Promise.all([bundle.manifest(), bundle.candles(token.id), bundle.candles("sol")]);
@@ -228,7 +242,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         total: candles.length,
       });
 
-      const sim = simulate(strategy, span, hourly, supplyOf(info.supply), makeQuote({ feeBps: info.pool.feeBps, liquidityUsd: liquidity }), solPrice(unpackCandles(solFile)));
+      const sim = simulate(strategy, span, hourly, supplyOf(info.supply), pricing.quote, solPrice(unpackCandles(solFile)));
       await emit({
         step: "zoom",
         text:
@@ -238,7 +252,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       });
       await emit({
         step: "costs",
-        text: `Priced ${plural(sim.intents.length, "swap")} against ${liquidity === null ? "the pool" : `${compactUsd(liquidity)} of`} liquidity`,
+        text: `Priced ${plural(sim.intents.length, "swap")} against ${pricing.against}`,
       });
       await emit({ step: "simulate", text: `Simulated ${plural(sim.books.metrics.trades, "trade")} over ${plural(candles.length, "hour")}` });
 
@@ -250,7 +264,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         {
           level: "info",
           code: "demo_data",
-          text: `Demo: bundled CoinGecko candles fetched on ${dayFormat.format(Date.parse(manifest.fetchedAt))}. Fills are timed on hourly candles and price impact comes from the pool's liquidity; the live app times on minute candles and prices from the pool's own trades.`,
+          text: `Demo: bundled CoinGecko candles fetched on ${dayFormat.format(Date.parse(manifest.fetchedAt))}. Fills are timed on hourly candles and price impact comes from ${pricing.impact}; the live app times on minute candles and prices from the pool's trades near each fill.`,
         },
       ];
       const result: RunResult = {
@@ -307,8 +321,10 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         const span = resolvePeriod(strategy.period, hourly, asOf);
         if (!span) {
           rows.push({ ...base, kind: "skipped", text: "No candles in the period." });
+        } else if (!pool.depth.ok) {
+          rows.push({ ...base, kind: "skipped", text: pool.depth.reason });
         } else {
-          const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, liquidityUsd: pool.liquidityUsd }), solUsd);
+          const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, fitted: pool.depth }), solUsd);
           const last = sim.books.trades.at(-1);
           if (last) {
             const exit = last.open ? "open" : (last.sells.at(-1)?.reason ?? "open");

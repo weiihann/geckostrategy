@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Intent } from "./api";
-import { makeQuote, type PoolTrade } from "./costs";
+import { fitPoolDepth, makeQuote, type PoolTrade } from "./costs";
 
 const intent = (side: "buy" | "sell", marketPrice: number, ts = 1_700_000_000_000): Intent => ({
   position: 1,
@@ -69,6 +69,10 @@ describe("makeQuote on liquidity", () => {
     expect(quote(intent("buy", 1), { usd: 1300 }).kind).toBe("filled");
     expect(quote(intent("buy", 1), { usd: 1301 })).toEqual({ kind: "refused", text: "The order is over 5% of the pool's depth ($26k)." });
     expect(quote(intent("sell", 1.3), { tokens: 1001 }).kind).toBe("refused");
+    expect(makeQuote({ feeBps: 0, liquidityUsd: 0.004 })(intent("buy", 1), { usd: 1000 })).toEqual({
+      kind: "refused",
+      text: "The pool has less than $1 of depth, so no order can fill.",
+    });
   });
 
   test("no fee for the pool charges 25 bps", () => {
@@ -108,7 +112,7 @@ describe("makeQuote on the pool's trades", () => {
     const few = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(1000, 30, 2).rows]]) });
     expect(few(intent("buy", marketPrice, ts), { usd: 100 })).toEqual({
       kind: "refused",
-      text: "Only 2 sellers traded in the 15 minutes before the order, and 3 are needed to price it.",
+      text: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order.",
     });
   });
 
@@ -122,5 +126,37 @@ describe("makeQuote on the pool's trades", () => {
   test("an intent with no trades near it falls back to liquidity", () => {
     const q = quote(intent("buy", marketPrice, ts + 1), { usd: 1000 });
     expect(q.kind === "filled" && q.impact.method).toBe("liquidity");
+  });
+
+  test("a depth fitted ahead of time prices every order like the trades it came from", () => {
+    const depth = fitPoolDepth(rows, 100);
+    if (!depth.ok) throw new Error(depth.reason);
+    expect(depth.depthUsd).toBeCloseTo(85_000, 6);
+    const fitted = makeQuote({ feeBps: 30, fitted: depth });
+    const live = makeQuote({ feeBps: 30, liquidityUsd: null, trades: new Map([[ts, rows]]) });
+    // The last trade is a sell, so at 30 bps its mid is its price / 0.997, and this candle price makes a SOL $100.
+    const price = (midSol / 0.997) * 100;
+    const orders = [
+      [intent("buy", price, ts), { usd: 1000 }],
+      [intent("sell", price, ts), { tokens: 2000 / price }],
+      [intent("buy", price, ts), { usd: 4400 }],
+    ] as const;
+    for (const [order, amount] of orders) {
+      const a = fitted(order, amount);
+      const b = live(order, amount);
+      expect(a.kind).toBe(b.kind);
+      if (a.kind === "filled" && b.kind === "filled") {
+        expect(a.impact).toEqual(b.impact);
+        expect(a.avgPrice).toBeCloseTo(b.avgPrice, 9);
+        expect(a.feeUsd).toBeCloseTo(b.feeUsd, 9);
+      }
+    }
+  });
+
+  test("the depth fit refuses with the reason a quote would give", () => {
+    expect(fitPoolDepth(trades(1000, 30, 2).rows, 100)).toEqual({
+      ok: false,
+      reason: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order.",
+    });
   });
 });

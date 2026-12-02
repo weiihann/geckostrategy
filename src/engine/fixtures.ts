@@ -89,9 +89,4 @@ export function run(strategy: Strategy, market: Market, answer: Answer = noCandl
 /** A quote with no fee and no impact: tokens = usd / marketPrice. */
 export const free: QuoteFn = (intent) => ({ kind: "filled", avgPrice: intent.marketPrice, feeUsd: 0, impactUsd: 0, impact: { method: "liquidity", liquidityUsd: 0 } });
 
-/** A quote that refuses every order with the given text. */
-export const refuseAll =
-  (text: string): QuoteFn =>
-  () => ({ kind: "refused", text });
-
 export const solAt20 = (): number => 20;

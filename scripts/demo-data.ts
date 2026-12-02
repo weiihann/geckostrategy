@@ -5,8 +5,9 @@
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { openClient } from "../src/ingest/client";
 import { readApiKey } from "../src/ingest/config";
-import { poolComposition, poolOhlcvBetween, searchPools, tokenDetail, tokenDetails, TOKENS_PER_MULTI } from "../src/ingest/coingecko";
-import type { Candle, SearchPool, TokenAddress, TokenDetail } from "../src/ingest/coingecko";
+import { allTrades, poolComposition, poolOhlcvBetween, searchPools, tokenDetail, tokenDetails, tokenPools, TOKENS_PER_MULTI } from "../src/ingest/coingecko";
+import type { Candle, SearchPool, TokenAddress, TokenDetail, Trade } from "../src/ingest/coingecko";
+import { fitPoolDepth } from "../src/engine";
 import { log } from "../src/ingest/log";
 import { recordedPools, tokenAddress } from "../src/ingest/store";
 import type { PoolAddress } from "../src/ingest/store";
@@ -85,7 +86,16 @@ interface TokenFile {
   id: string;
   info: TokenInfo;
   noise: CandidateFile[];
+  /** The launch token's depth near launch, which prices its fills instead of today's reserve. */
+  depth?: DepthFile;
 }
+
+/**
+ * A pool's depth fitted from its own trades in the hour after creation, or the six hours when the first hour holds
+ * fewer than 30 trades. The reserve CoinGecko reports for a minutes-old pool is often under $1 while the pool trades
+ * tens of thousands of dollars, so nothing here reads it.
+ */
+type DepthFile = { trades: number; from: number; to: number } & ({ depthUsd: number; refused: null } | { depthUsd: null; refused: string });
 
 interface StressPoolFile extends CandleFile {
   pool: PoolAddress;
@@ -95,8 +105,7 @@ interface StressPoolFile extends CandleFile {
   image: string | null;
   dex: string;
   createdAt: number;
-  /** The reserve when the recorder first listed the pool, minutes after creation. Null when the API had none. */
-  liquidityUsd: number | null;
+  depth: DepthFile;
   supply: SupplyFile;
   dead: boolean;
 }
@@ -167,16 +176,43 @@ async function detailOf(token: TokenAddress): Promise<TokenDetail | null> {
 
 const supplyOf = (token: TokenDetail): SupplyFile => ({ circulating: null, total: token.totalSupply });
 
-/** The search answer for the symbol and the deepest pool of the pinned mint in it. */
+/** The pinned mint's deepest pool where it is the base token, from the token's own pool list, plus the search answer for the picker's noise. */
 async function resolveMint(symbol: string, mint: TokenAddress): Promise<{ rows: readonly SearchPool[]; row: SearchPool; token: TokenDetail }> {
-  const r = await searchPools(client, { query: symbol });
-  if (r.kind === "error") throw new Error(`Search for ${symbol} failed with status ${r.status}`);
-  const row = byLiquidity(r.data.filter((p) => p.baseToken === mint))[0];
-  if (!row) throw new Error(`The search for ${symbol} returned no pool of ${mint}`);
+  const search = await searchPools(client, { query: symbol });
+  if (search.kind === "error") throw new Error(`Search for ${symbol} failed with status ${search.status}`);
+  const own = await tokenPools(client, { token: mint });
+  if (own.kind === "error") throw new Error(`Pools of ${mint} failed with status ${own.status}`);
+  const row = byLiquidity(own.data.filter((p) => p.baseToken === mint))[0];
+  if (!row) throw new Error(`${symbol} has no pool where it is the base token`);
   const token = await detailOf(mint);
   if (!token) throw new Error(`No token page for ${mint}`);
   if (bare(token.symbol) !== bare(symbol)) throw new Error(`${mint} is ${token.symbol} on CoinGecko, not ${symbol}`);
-  return { rows: r.data, row, token };
+  return { rows: search.data, row, token };
+}
+
+const MIN_FIT_TRADES = 30;
+const median = (xs: readonly number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+/**
+ * Fits depth with the engine's own fit on the pool's trades after creation. The trades also give the SOL price of that
+ * window: a trade's USD volume over its SOL leg.
+ */
+async function launchDepth(pool: PoolAddress, createdAt: number): Promise<DepthFile> {
+  let window = { from: createdAt, to: createdAt + HOUR_MS };
+  let trades: Trade[] = [];
+  for (const hours of [1, 6]) {
+    // The API refuses a range that ends in the future, and the bundle stops at its as-of hour anyway.
+    window = { from: createdAt, to: Math.min(createdAt + hours * HOUR_MS, asOfMs) };
+    const r = await allTrades(client, { pool, from: window.from, to: window.to, maxPages: 1 });
+    if (r.kind === "error") throw new Error(`Trades of ${pool} failed with status ${r.status}`);
+    trades = r.data.items;
+    if (trades.length >= MIN_FIT_TRADES) break;
+  }
+  const base = { trades: trades.length, ...window };
+  const usdPerSol = median(trades.map((t) => t.volumeUsd / (t.kind === "buy" ? t.fromAmount : t.toAmount)).filter((x) => Number.isFinite(x) && x > 0));
+  if (usdPerSol === undefined) return { ...base, depthUsd: null, refused: `${trades.length === 0 ? "No" : "No priced"} trades in the six hours after launch to fit the pool's depth.` };
+  const fit = fitPoolDepth(trades, usdPerSol);
+  return fit.ok ? { ...base, depthUsd: sig(fit.depthUsd, 6), refused: null } : { ...base, depthUsd: null, refused: fit.reason };
 }
 
 function candidateOf(row: SearchPool, token: TokenDetail): CandidateFile {
@@ -334,7 +370,7 @@ for (const [i, pool] of chosen.entries()) {
     image: token?.image ?? null,
     dex: pool.dex,
     createdAt: pool.createdAt,
-    liquidityUsd: pool.reserveUsdAtSeen,
+    depth: await launchDepth(pool.pool, pool.createdAt),
     supply: { circulating: null, total: token?.totalSupply ?? null },
     dead: !candles.some((c) => c[0] >= asOf - DEAD_HOURS * HOUR),
   });
@@ -346,7 +382,7 @@ for (const [i, pool] of chosen.entries()) {
 // XTEN's PumpSwap pool backs "buy at launch, sell after N hours": the most traded recorded launch with at least 10
 // hourly candles and no candle spanning more than 3x. Many PumpSwap pools open on a seed trade thousands of times off
 // the price a minute later, and the example should not lean on one. It is pinned like every other bundled token.
-// Its liquidity is the one seen at launch, which is what its first fills met.
+// Its fills are priced on the depth its own trades show near launch.
 const LAUNCH_POOL = "5ZCfGjewRrmMQSgpSQz7vdL1ADnb9RMF1dow77TiXYuJ";
 const launchRow = recorded.find((p) => p.pool === LAUNCH_POOL);
 if (!launchRow) throw new Error(`The recorder has no pool ${LAUNCH_POOL} in the window`);
@@ -357,7 +393,7 @@ const launch = {
   pool: launchRow.pool,
   dex: launchRow.dex,
   createdAt: launchRow.createdAt,
-  liquidityUsd: launchRow.reserveUsdAtSeen,
+  depth: await launchDepth(launchRow.pool, launchRow.createdAt),
 };
 {
   const now = await poolComposition(client, { pool: launch.pool });
@@ -379,15 +415,16 @@ const launch = {
         address: launch.pool,
         name: now.data.name ?? `${bare(launchToken.symbol)} / SOL`,
         dex: launch.dex,
-        liquidityUsd: launch.liquidityUsd,
+        liquidityUsd: now.data.reserveUsd,
         feeBps: now.data.feePercent === null ? null : sig(now.data.feePercent * 100, 6),
         createdAt: launch.createdAt,
       },
     },
     noise: [],
+    depth: launch.depth,
   });
   await writeJson(id, { t0: launch.t0, scale: launch.scale, candles: launch.candles });
-  log("demo.launch", { symbol: bare(launchToken.symbol), pool: now.data.name, liquidityUsd: launch.liquidityUsd, candles: launch.candles.length, credits: client.credits });
+  log("demo.launch", { symbol: bare(launchToken.symbol), pool: now.data.name, depth: launch.depth, candles: launch.candles.length, credits: client.credits });
 }
 
 // ---------- Write and report ---------- //
@@ -430,7 +467,13 @@ const totalBytes = written.reduce((sum, f) => sum + f.bytes, 0);
 const summary = {
   asOf: new Date(asOfMs).toISOString(),
   tokens: tokens.map((t) => `${t.info.symbol} ${t.info.pool.name} $${Math.round(t.info.pool.liquidityUsd ?? 0)}`),
-  stress: { pools: stressPools.length, dead, candles: stressPools.reduce((n, p) => n + p.candles.length, 0) },
+  stress: {
+    pools: stressPools.length,
+    dead,
+    candles: stressPools.reduce((n, p) => n + p.candles.length, 0),
+    fitted: stressPools.filter((p) => p.depth.refused === null).length,
+    medianDepthUsd: median(stressPools.flatMap((p) => (p.depth.depthUsd === null ? [] : [p.depth.depthUsd]))) ?? null,
+  },
   files: written.map((f) => `${f.name}.json ${Math.round(f.bytes / 1024)} KB`),
   totalBytes,
   credits: client.credits,

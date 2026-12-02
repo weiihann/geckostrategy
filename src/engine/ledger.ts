@@ -3,9 +3,11 @@
  *
  * Tokens are the unit of account. A buy spends its size and receives (usd - feeUsd) / avgPrice tokens. A sell
  * offers `portion` of everything its position bought, or what is left for `rest`, and receives tokens * avgPrice -
- * feeUsd. A refused buy is a skip and its position never opens; a refused sell is a skip and the tokens stay held.
+ * feeUsd. A refused buy is a skip and its position never opens. A refused sell is a skip and the tokens are stuck:
+ * the trade stays open and counts in every metric at its marked value, which after a rug is the loss it is.
  * Whatever is still held at the last close is marked there, never sold.
  */
+import { utc } from "../core/format";
 import type { Candle, Fill, Metrics, Skip, Trade } from "../core/result";
 import type { Strategy } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
@@ -123,7 +125,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     const tokens = intent.portion === null || intent.portion === "rest" ? book.tokens : Math.min(book.tokens, intent.portion * book.bought);
     const q = quote(intent, { tokens });
     if (q.kind === "refused") {
-      skips.push({ ts: intent.ts, side: "sell", text: q.text });
+      skips.push({ ts: intent.ts, side: "sell", text: `The sell at ${utc(intent.ts)} could not fill, so the tokens are still held. ${q.text}` });
       continue;
     }
     const usd = tokens * q.avgPrice;

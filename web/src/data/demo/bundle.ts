@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { PoolInfo, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Candle } from "../../../../src/core/result";
+import type { PoolDepth } from "../../../../src/engine";
 import { candleFiles } from "./files";
 
 const num = z.number();
@@ -50,7 +51,15 @@ const PackedCandleSchema = z.tuple([num.int().nonnegative(), num, num, num, num,
 const CandleFileSchema = z.object({ t0: num.int(), scale: num.positive(), candles: z.array(PackedCandleSchema) });
 export type CandleFile = z.infer<typeof CandleFileSchema>;
 
-const TokenFileSchema = z.object({ id: z.string(), info: TokenInfoSchema, noise: z.array(CandidateSchema) });
+/** A depth fitted from the pool's own trades after launch, read into the engine's shape so it prices as it is. */
+const DepthSchema: z.ZodType<PoolDepth> = z
+  .union([
+    z.object({ trades: num, depthUsd: num.positive(), refused: z.null() }),
+    z.object({ trades: num, depthUsd: z.null(), refused: z.string() }),
+  ])
+  .transform((d): PoolDepth => (d.depthUsd === null ? { ok: false, reason: d.refused } : { ok: true, depthUsd: d.depthUsd, trades: d.trades }));
+
+const TokenFileSchema = z.object({ id: z.string(), info: TokenInfoSchema, noise: z.array(CandidateSchema), depth: DepthSchema.optional() });
 export type BundledToken = z.infer<typeof TokenFileSchema>;
 export type BundledCandidate = z.infer<typeof CandidateSchema>;
 
@@ -64,7 +73,7 @@ const StressPoolSchema = CandleFileSchema.extend({
   image: z.string().nullable(),
   dex: z.string(),
   createdAt: num,
-  liquidityUsd: nullableNum,
+  depth: DepthSchema,
   supply: SupplySchema,
   dead: z.boolean(),
 });

@@ -30,14 +30,29 @@ export interface PoolTrade {
   readonly txFrom: string;
 }
 
-export interface QuoteInput {
-  /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
-  readonly feeBps: number | null;
-  /** The pool's trades in the 15 minutes before an intent, keyed by the intent's ts. Absent or empty means liquidity. */
-  readonly trades?: ReadonlyMap<number, readonly PoolTrade[]>;
-  /** The pool's reserves in USD. Null when the pool is dead, and every order is then refused. */
-  readonly liquidityUsd: number | null;
-}
+/**
+ * What `makeQuote` prices from. With `fitted`, every order fills against one depth fitted ahead of time by
+ * `fitPoolDepth`, for callers that bundle it. Otherwise each intent uses the pool's trades near it when there are any,
+ * and the pool's liquidity when there are none.
+ */
+export type QuoteInput =
+  | {
+      /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
+      readonly feeBps: number | null;
+      /** The pool's trades in the 15 minutes before an intent, keyed by the intent's ts. Absent or empty means liquidity. */
+      readonly trades?: ReadonlyMap<number, readonly PoolTrade[]>;
+      /** The pool's reserves in USD. Null when the pool is dead, and every order is then refused. */
+      readonly liquidityUsd: number | null;
+    }
+  | {
+      readonly feeBps: number | null;
+      readonly fitted: { readonly depthUsd: number; readonly trades: number };
+    };
+
+/** The depth orders fill against, fitted from a pool's trades, or why those trades cannot price an order. */
+export type PoolDepth =
+  | { readonly ok: true; readonly depthUsd: number; readonly trades: number }
+  | { readonly ok: false; readonly reason: string };
 
 const DEFAULT_FEE_BPS = 25;
 const DEPTH_FACTOR = 0.85;
@@ -55,7 +70,7 @@ const side = (t: PoolTrade): number => (t.kind === "buy" ? 1 : -1);
 const flow = (t: PoolTrade): number => (t.kind === "buy" ? t.fromAmount : -t.toAmount);
 
 /** A depth fit that holds, or the reason it was rejected. `depth` is in the pool's quote token (SOL). */
-export type DepthFit = { readonly n: number } & (
+type DepthFit = { readonly n: number } & (
   | { readonly depth: number; readonly rejected: null }
   | { readonly depth: null; readonly rejected: "degenerate" | "slope not positive" }
 );
@@ -106,7 +121,9 @@ function swap(
   const market = intent.marketPrice;
   const sizeUsd = "usd" in amount ? amount.usd : amount.tokens * market;
   if (sizeUsd > MAX_ORDER_SHARE * depthUsd) {
-    return { kind: "refused", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
+    // Below a dollar the amount rounds to "$0.00", which reads like a bug rather than a dead pool.
+    const text = depthUsd < 1 ? "The pool has less than $1 of depth, so no order can fill." : `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).`;
+    return { kind: "refused", text };
   }
   if ("usd" in amount) {
     const feeUsd = amount.usd * feeRate;
@@ -120,40 +137,48 @@ function swap(
   return { kind: "filled", avgPrice, feeUsd: gross * feeRate, impactUsd: (market - avgPrice) * amount.tokens, impact };
 }
 
+/**
+ * Fits the depth an order fills against from a window of the pool's trades: 0.85 of the least-squares depth, in USD
+ * at `usdPerSol`. Refuses when fewer than 3 sellers traded or the fit is unusable. Pure, so a script that bundles
+ * depth ahead of time computes exactly what a quote on the same trades would.
+ */
+export function fitPoolDepth(trades: readonly PoolTrade[], usdPerSol: number): PoolDepth {
+  const sellers = new Set(trades.filter((t) => t.kind === "sell").map((t) => t.txFrom)).size;
+  if (sellers < MIN_SELLERS) {
+    return { ok: false, reason: `Only ${sellers} seller${sellers === 1 ? "" : "s"} traded in the pool's recent trades, and 3 are needed to price an order.` };
+  }
+  const fit = fitDepth(trades);
+  if (fit.rejected !== null) {
+    return {
+      ok: false,
+      reason: fit.rejected === "degenerate" ? "Too few pool trades to fit the pool's depth." : "The pool's recent trades did not fit a usable depth.",
+    };
+  }
+  return { ok: true, depthUsd: fit.depth * DEPTH_FACTOR * usdPerSol, trades: trades.length };
+}
+
 function fromTrades(
   intent: Intent,
   amount: { readonly usd: number } | { readonly tokens: number },
   feeRate: number,
   trades: readonly PoolTrade[],
 ): Quote {
-  const sorted = [...trades].sort((a, b) => a.ts - b.ts);
-  const last = sorted[sorted.length - 1]!;
-  const sellers = new Set(sorted.filter((t) => t.kind === "sell").map((t) => t.txFrom)).size;
-  if (sellers < MIN_SELLERS) {
-    return {
-      kind: "refused",
-      text: `Only ${sellers} seller${sellers === 1 ? "" : "s"} traded in the 15 minutes before the order, and 3 are needed to price it.`,
-    };
-  }
-  const fit = fitDepth(sorted);
-  if (fit.rejected !== null) {
-    return {
-      kind: "refused",
-      text:
-        fit.rejected === "degenerate"
-          ? "Too few pool trades before the order to fit the pool's depth."
-          : "The pool's trades before the order did not fit a usable depth.",
-    };
-  }
+  // Callers pass at least one trade.
+  const last = trades.reduce((a, b) => (b.ts >= a.ts ? b : a));
   // The last trade's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
   const midSol = execPrice(last) / (1 + feeRate * side(last));
-  const depthUsd = ((fit.depth * DEPTH_FACTOR) * intent.marketPrice) / midSol;
-  return swap(intent, amount, feeRate, depthUsd, { method: "pool_trades", trades: sorted.length });
+  const depth = fitPoolDepth(trades, intent.marketPrice / midSol);
+  if (!depth.ok) return { kind: "refused", text: depth.reason };
+  return swap(intent, amount, feeRate, depth.depthUsd, { method: "pool_trades", trades: depth.trades });
 }
 
 /** Builds the quote function for one pool. Pure: the same intents and amounts always quote the same. */
 export function makeQuote(input: QuoteInput): QuoteFn {
   const feeRate = (input.feeBps ?? DEFAULT_FEE_BPS) / 10_000;
+  if ("fitted" in input) {
+    const { depthUsd, trades } = input.fitted;
+    return (intent, amount) => swap(intent, amount, feeRate, depthUsd, { method: "pool_trades", trades });
+  }
   const { liquidityUsd, trades } = input;
   return (intent, amount) => {
     const near = trades?.get(intent.ts);

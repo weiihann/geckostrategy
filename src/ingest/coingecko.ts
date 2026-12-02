@@ -691,6 +691,14 @@ export function searchPools(client: CoinGeckoClient, args: { query: string }): P
   return call(client, "/onchain/search/pools", { network: "solana", query: args.query }, searchPage);
 }
 
+/**
+ * `/onchain/networks/solana/tokens/{address}/pools`: the token's own pools, 20 to a page. Search answers are cut to the
+ * pools that match the query text, so a token's deepest pool can be missing from them.
+ */
+export function tokenPools(client: CoinGeckoClient, args: { token: TokenAddress }): Promise<ApiResult<SearchPool[]>> {
+  return call(client, `${SOL}/tokens/${args.token}/pools`, {}, searchPage);
+}
+
 /** A range of candles and whether the walk back reached its start. `complete` is false when `maxPages` cut it short or a page failed. */
 export interface CandleRange {
   candles: Candle[];
