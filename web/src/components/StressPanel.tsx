@@ -27,7 +27,7 @@ const CATS: readonly { readonly cat: Cat; readonly label: string }[] = [
   { cat: "other", label: "left another way" },
   { cat: "open", label: "still held, valued at a full sale now" },
   { cat: "stop", label: "hit the stop" },
-  { cat: "stopped", label: "stopped trading before the buy" },
+  { cat: "stopped", label: "emptied before the buy" },
   { cat: "skip", label: "couldn't fill" },
 ];
 const rank = (r: StressRow) => CATS.findIndex((c) => c.cat === cat(r));
@@ -39,19 +39,19 @@ function sizeChoices(own: Size): Size[] {
 }
 
 /**
- * "56 of 80 made money, median +25.0%." for one entry's summary, then how many launches had stopped trading before it
+ * "56 of 80 made money, median +25.0%." for one entry's summary, then how many launches had been emptied before it
  * could buy, when any had. The second of a pair drops the verb: "12 of 25, median −11.6%."
  */
 function entryLine(s: StressSummary, verb: boolean, stoppedWhen: string): string {
   const made = s.profitable === 0 ? "none made money" : `${int(s.profitable)} of ${int(s.tested)}${verb ? " made money" : ""}`;
-  const stopped = s.stopped > 0 ? ` ${int(s.stopped)} had stopped trading ${stoppedWhen}.` : "";
+  const stopped = s.stopped > 0 ? ` ${int(s.stopped)} had been emptied ${stoppedWhen}.` : "";
   return `${made}${s.medianPct === null ? "" : `, median ${pct(s.medianPct)}`}.${stopped}`;
 }
 
-/** "At $100, 40 of 120 launches had stopped trading before the buy and 34 couldn't take the order." */
+/** "At $100, 61 of 120 launches had been emptied before the buy and 34 couldn't take the order." */
 function fillLine(size: string, pools: number, s: StressSummary): string {
-  if (s.stopped > 0 && s.skipped > 0) return `At ${size}, ${int(s.stopped)} of ${int(pools)} launches had stopped trading before the buy and ${int(s.skipped)} couldn't take the order.`;
-  if (s.stopped > 0) return `At ${size}, ${int(s.stopped)} of ${int(pools)} launches had stopped trading before the buy.`;
+  if (s.stopped > 0 && s.skipped > 0) return `At ${size}, ${int(s.stopped)} of ${int(pools)} launches had been emptied before the buy and ${int(s.skipped)} couldn't take the order.`;
+  if (s.stopped > 0) return `At ${size}, ${int(s.stopped)} of ${int(pools)} launches had been emptied before the buy.`;
   if (s.skipped > 0) return `At ${size}, ${int(s.skipped)} of ${int(pools)} launches couldn't take the order.`;
   return `At ${size}, every one of the ${int(pools)} launches could take the order.`;
 }
@@ -96,7 +96,7 @@ function Done({ r }: { r: StressResult }) {
       <div className="funnel">
         <div className="f"><div className="n">{int(u.pools)}</div><div className="l">{u.selection === undefined ? `tokens launched in those ${duration(span)}` : "tokens in the sample"}</div></div>
         <div className="f"><div className="n">{int(u.dead)}</div><div className="l">dead already, with no trade in the last {plural(u.deadAfterHours, "hour")} of data</div></div>
-        {r.summary.stopped > 0 && <div className="f"><div className="n">{int(r.summary.stopped)}</div><div className="l">stopped trading before the buy</div></div>}
+        {r.summary.stopped > 0 && <div className="f"><div className="n">{int(r.summary.stopped)}</div><div className="l">emptied before the buy</div></div>}
         <div className="f"><div className="n">{int(r.summary.skipped)}</div><div className="l">couldn't fill at {size}{skipReason === undefined ? "" : `. ${skipReason}`}</div></div>
         <div className="f"><div className="n">{int(r.summary.tested)}</div><div className="l">tested with your rule</div></div>
       </div>

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { fixtureClient, tradesFrom } from "../server/fixture";
 import { poolAddress } from "./coingecko";
-import { launchDepth } from "./launches";
+import { emptiedAt, launchDepth } from "./launches";
 
 const POOL = "P".repeat(43);
 const TOKEN = "T".repeat(43);
@@ -27,5 +27,17 @@ describe("a launch's depth", () => {
     expect(depth.data.full).toBe(true);
     expect(depth.data.lastTradeAt).toBeLessThanOrEqual(CREATED + 10 * 60_000 + 59_000);
     expect(depth.data.depthUsd).not.toBeNull();
+  });
+});
+
+describe("when a pool's liquidity left", () => {
+  test("is the removal that takes 99% of what the pool lost, not a partial one before it", () => {
+    expect(emptiedAt([{ ts: 1, quoteAmount: 1 }, { ts: 2, quoteAmount: 19 }])).toBe(2);
+    expect(emptiedAt([{ ts: 1, quoteAmount: 99.5 }, { ts: 2, quoteAmount: 0.5 }])).toBe(1);
+  });
+
+  test("is the last removal when the amounts are missing", () => {
+    expect(emptiedAt([{ ts: 1, quoteAmount: Number.NaN }, { ts: 2, quoteAmount: Number.NaN }])).toBe(2);
+    expect(emptiedAt([])).toBeNull();
   });
 });

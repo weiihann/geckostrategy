@@ -188,15 +188,32 @@ export async function launchCandles(client: CoinGeckoGet, args: { pool: PoolAddr
   return { kind: "ok", data: r.data.candles };
 }
 
+/** Share of a pool's removed SOL that counts as emptied: dust left by rounding does not keep a pool open. */
+const EMPTIED_SHARE = 0.99;
+
 /**
- * When liquidity first left the pool, unix ms, from CoinGecko's liquidity events; null when none is listed. Taking
+ * When the liquidity left the pool, unix ms, from CoinGecko's liquidity events; null when no removal is listed. Taking
  * liquidity out is not a trade, so a pool can go quiet and be pulled hours later: this, not the last trade, is when a
- * buyer stops being able to fill. Two pages of 50 events cover a launch's life.
+ * buyer stops being able to fill. A first removal can be partial, so the pool counts as emptied at the removal that
+ * brings the SOL taken out to 99% of all it lost, or at the last removal when the amounts are missing. Two pages of 50
+ * events cover a launch's life.
  */
 export async function liquidityRemovedAt(client: CoinGeckoGet, args: { pool: PoolAddress }): Promise<ApiResult<number | null>> {
   const r = await allLiquidityEvents(client, { pool: args.pool, maxPages: 2 });
   if (r.kind === "error") return r;
-  return { kind: "ok", data: r.data.items.find((e) => e.kind === "remove")?.ts ?? null };
+  return { kind: "ok", data: emptiedAt(r.data.items.filter((e) => e.kind === "remove")) };
+}
+
+/** The removal, oldest first, after which the pool held under 1% of the SOL its removals took. */
+export function emptiedAt(removes: readonly { readonly ts: number; readonly quoteAmount: number }[]): number | null {
+  const total = removes.reduce((sum, e) => sum + e.quoteAmount, 0);
+  if (!(Number.isFinite(total) && total > 0)) return removes.at(-1)?.ts ?? null;
+  let taken = 0;
+  for (const e of removes) {
+    taken += e.quoteAmount;
+    if (taken >= EMPTIED_SHARE * total) return e.ts;
+  }
+  return removes.at(-1)?.ts ?? null;
 }
 
 /** No candle in the last `DEAD_HOURS` before `asOf` (unix seconds). CoinGecko leaves out hours with no trade. */

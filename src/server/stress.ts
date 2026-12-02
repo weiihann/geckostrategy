@@ -48,7 +48,7 @@ const LaunchDepthSchema: z.ZodType<LaunchDepth> = z.union([
 ]);
 
 /** Bumped when how a launch is fitted changes, so launches kept by an older build fit again. */
-const LAUNCH_VERSION = 3;
+const LAUNCH_VERSION = 4;
 
 /** What one launch needs, fetched once its window closed. */
 const LaunchSchema = z.object({
@@ -59,8 +59,8 @@ const LaunchSchema = z.object({
   /** Unix ms the reserve was read. */
   endLiquidityAt: num,
   /**
-   * Unix ms of the pool's first liquidity removal, for a pool whose reserve was under $2 when read. Null when no
-   * removal is listed or the pool kept its liquidity.
+   * Unix ms the pool's liquidity left (`liquidityRemovedAt`), for a pool whose reserve was under $2 when read. Null
+   * when no removal is listed or the pool kept its liquidity.
    */
   removedAt: num.nullable(),
   totalSupply: num.nullable(),

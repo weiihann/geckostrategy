@@ -76,8 +76,10 @@ interface LaunchScene {
   readonly hourly: readonly Candle[];
   readonly minutes: readonly Candle[];
   readonly trades: (fromMs: number) => unknown[];
-  /** Unix ms of the liquidity removal CoinGecko lists, or null for none. */
+  /** Unix ms of the liquidity removal CoinGecko lists, or null for none. It takes 19 SOL. */
   readonly removedAt: number | null;
+  /** An earlier removal of 1 SOL, a twentieth of what the pool lost, which leaves it open. */
+  readonly partialAt?: number;
 }
 
 /** Trades until 12:30 into its life, then pulled half a minute later. */
@@ -107,7 +109,14 @@ function launchDeps(dbPath: string, launch: LaunchScene = DRAINED) {
       return { data: launch.trades(Date.parse(`${url.searchParams.get("from")}:00Z`)), meta: { next_cursor: null } };
     }
     if (path === `/pools/${POOL}/liquidity_events`) {
-      const removed = launch.removedAt === null ? [] : [{ id: "r1", attributes: { block_timestamp: new Date(launch.removedAt).toISOString(), kind: "remove", base_token_amount: "1", quote_token_amount: "1", tx_hash: "h" } }];
+      const remove = (id: string, at: number, sol: string) => ({
+        id,
+        attributes: { block_timestamp: new Date(at).toISOString(), kind: "remove", base_token_amount: "1", quote_token_amount: sol, tx_hash: id },
+      });
+      const removed = [
+        ...(launch.partialAt === undefined ? [] : [remove("partial", launch.partialAt, "1")]),
+        ...(launch.removedAt === null ? [] : [remove("full", launch.removedAt, "19")]),
+      ];
       return { data: removed, meta: { next_cursor: null } };
     }
     return null;
@@ -205,6 +214,12 @@ describe("the stress test's honesty", () => {
   test("a pool that went quiet but kept its liquidity fills the hour-after buy, then loses it all when the liquidity is pulled", async () => {
     // The last trade is 12:30 into its life; the liquidity leaves at minute 90, after the buy at minute 60.
     const result = await stressOn(launchDeps(recorder(), { ...DRAINED, removedAt: CREATED + 90 * 60_000 }), atLaunch);
+    expect(result.lateEntry?.summary).toMatchObject({ tested: 1, stopped: 0, medianPct: -100 });
+  });
+
+  test("a partial removal before the hour-after buy leaves the pool open, so the buy fills and the full removal after it wipes it out", async () => {
+    const pulled = { ...DRAINED, partialAt: CREATED + 30 * 60_000, removedAt: CREATED + 90 * 60_000 };
+    const result = await stressOn(launchDeps(recorder(), pulled), atLaunch);
     expect(result.lateEntry?.summary).toMatchObject({ tested: 1, stopped: 0, medianPct: -100 });
   });
 
