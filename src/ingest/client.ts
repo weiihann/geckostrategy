@@ -14,6 +14,8 @@ export interface Page {
   readonly cached: boolean;
   /** Unix milliseconds of the fetch that produced this page. */
   readonly fetchedAt: number;
+  /** Credits this call spent, retries included. Zero when the cache answered. */
+  readonly credits: number;
 }
 
 export interface ClientOptions {
@@ -24,11 +26,15 @@ export interface ClientOptions {
   readonly maxCredits?: number;
   /** Minimum spacing between two network calls. The Analyst plan allows 500 per minute, which is 120 ms. */
   readonly minIntervalMs?: number;
+  /** The network. Tests answer from fixtures through it. */
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
 export interface GetOptions {
   /** Skip the read cache for this call. For relative-time queries whose URL repeats while its meaning moves. The page is still stored. */
   fresh?: boolean | undefined;
+  /** Answer from the cache only when the stored page is at most this old. For live figures such as reserves and prices. */
+  maxAgeMs?: number | undefined;
 }
 
 export interface CoinGeckoClient {
@@ -76,6 +82,7 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
   const baseUrl = options.baseUrl ?? BASE_URL;
   const maxCredits = options.maxCredits ?? 250;
   const minIntervalMs = options.minIntervalMs ?? 120;
+  const send = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
   const redact = (text: string): string => text.split(options.apiKey).join("[redacted]");
 
   const db = new Database(options.dbPath, { create: true });
@@ -117,8 +124,9 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
   async function get(path: string, params: Query = {}, request: GetOptions = {}): Promise<Page> {
     const url = buildUrl(baseUrl, path, params);
     const hit = request.fresh ? null : selectPage.get(url);
-    if (hit && hit.status === 200) {
-      return { url, status: 200, body: parseBody(hit.body), cached: true, fetchedAt: hit.fetched_at };
+    const young = hit !== null && (request.maxAgeMs === undefined || Date.now() - hit.fetched_at <= request.maxAgeMs);
+    if (hit && hit.status === 200 && young) {
+      return { url, status: 200, body: parseBody(hit.body), cached: true, fetchedAt: hit.fetched_at, credits: 0 };
     }
     if (credits >= maxCredits) {
       throw new Error(`Credit budget of ${maxCredits} reached. No call was made for ${path}.`);
@@ -127,17 +135,17 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
     for (let attempt = 0; ; attempt++) {
       await throttle();
       credits++;
-      const res = await fetch(url, { headers: { "x-cg-pro-api-key": options.apiKey } });
+      const res = await send(url, { headers: { "x-cg-pro-api-key": options.apiKey } });
       const text = await res.text();
       const fetchedAt = Date.now();
       if (res.ok) upsertOk.run(url, fetchedAt, res.status, text);
       else insertError.run(url, fetchedAt, res.status, text);
 
       log("coingecko.get", { path, status: res.status, credits, attempt });
-      if (res.ok) return { url, status: res.status, body: parseBody(text), cached: false, fetchedAt };
+      if (res.ok) return { url, status: res.status, body: parseBody(text), cached: false, fetchedAt, credits: attempt + 1 };
       if (!RETRYABLE.has(res.status) || attempt >= MAX_RETRIES) {
         log("coingecko.error", { path, status: res.status, body: redact(text).slice(0, 500) });
-        return { url, status: res.status, body: parseBody(text), cached: false, fetchedAt };
+        return { url, status: res.status, body: parseBody(text), cached: false, fetchedAt, credits: attempt + 1 };
       }
       log("coingecko.retry", { path, status: res.status, body: redact(text).slice(0, 500) });
       await Bun.sleep(2000);
@@ -153,4 +161,37 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
       db.close();
     },
   };
+}
+
+/** What the typed endpoints need from a client: one GET. A metered view and the process client both qualify. */
+export type CoinGeckoGet = Pick<CoinGeckoClient, "get">;
+
+export interface Meter extends CoinGeckoGet {
+  /** Credits spent through this view. */
+  readonly spent: number;
+}
+
+/**
+ * A view of the client that counts the credits one piece of work spends and refuses calls past `budget`. The process
+ * cap protects the plan; this keeps one run or stress test from eating what every other request needs.
+ */
+export function meter(client: CoinGeckoGet, budget: number): Meter {
+  let spent = 0;
+  return {
+    async get(path, params, options) {
+      if (spent >= budget) throw new BudgetError(budget);
+      const page = await client.get(path, params, options);
+      spent += page.credits;
+      return page;
+    },
+    get spent() {
+      return spent;
+    },
+  };
+}
+
+export class BudgetError extends Error {
+  constructor(readonly budget: number) {
+    super(`This request reached its budget of ${budget.toLocaleString("en-US")} CoinGecko credits.`);
+  }
 }

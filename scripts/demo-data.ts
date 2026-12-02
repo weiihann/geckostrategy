@@ -5,12 +5,11 @@
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { openClient } from "../src/ingest/client";
 import { readApiKey } from "../src/ingest/config";
-import { allTrades, poolComposition, poolOhlcvBetween, poolReserves, POOLS_PER_MULTI, searchPools, tokenDetail, tokenDetails, tokenPools, TOKENS_PER_MULTI } from "../src/ingest/coingecko";
-import type { Candle, SearchPool, TokenAddress, TokenDetail, Trade } from "../src/ingest/coingecko";
-import { fitPoolDepth } from "../src/engine";
+import { allPoolReserves, allTokenDetails, poolComposition, poolOhlcvBetween, searchPools, tokenAddress, tokenDetail, tokenPools } from "../src/ingest/coingecko";
+import type { Candle, PoolAddress, SearchPool, TokenAddress, TokenDetail } from "../src/ingest/coingecko";
+import { DEAD_HOURS, isDead, launchCandles, launchDepth, recordedPools, sampleLaunches, STRESS_DAYS, STRESS_POOLS, type LaunchDepth } from "../src/ingest/launches";
 import { log } from "../src/ingest/log";
-import { recordedPools, tokenAddress } from "../src/ingest/store";
-import type { PoolAddress } from "../src/ingest/store";
+import { poolDetail } from "../src/ingest/pool";
 import type { PoolInfo, TokenCandidate, TokenInfo } from "../src/core/result";
 
 const OUT = "web/src/data/demo/data";
@@ -23,9 +22,6 @@ const DAY_MS = DAY * 1000;
 /** Hours of history per main token. Six pages of 1000 hourly candles reach 250 days. */
 const HISTORY_DAYS = 180;
 const HISTORY_PAGES = 6;
-/** Complete UTC days before the as-of instant. */
-const STRESS_DAYS = 7;
-const STRESS_POOLS = 120;
 const NOISE_PER_SYMBOL = 4;
 /** A pool shallower than this cannot fill the default $1,000 order, so the demo leaves the token out. */
 const MIN_MAIN_LIQUIDITY_USD = 100_000;
@@ -45,11 +41,6 @@ const MAIN_TOKENS = [
   { symbol: "BOME", mint: "ukHH6c7mMyiWCf1b9pnWe25TSpkDDt3H5pQZgZ74J82" },
   { symbol: "TSLAx", mint: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB" },
 ] as const;
-/**
- * A pool with no trade in this many hours before the data ends counts as dead. The recorder's window holds pools
- * under a day old, so a 24-hour silence could never show in it, and a launch quiet for six hours has been abandoned.
- */
-const DEAD_HOURS = 6;
 const WSOL = tokenAddress.parse("So11111111111111111111111111111111111111112");
 const SOL_FILE = "sol";
 
@@ -90,12 +81,8 @@ interface TokenFile {
   depth?: DepthFile;
 }
 
-/**
- * A pool's depth fitted from its own trades in the hour after creation, or the six hours when the first hour holds
- * fewer than 30 trades. The reserve CoinGecko reports for a minutes-old pool is often under $1 while the pool trades
- * tens of thousands of dollars, so nothing here reads it.
- */
-type DepthFile = { trades: number; from: number; to: number } & ({ depthUsd: number; refused: null } | { depthUsd: null; refused: string });
+/** The launch depth from src/ingest/launches.ts, with six significant digits so the bundle stays small. */
+type DepthFile = LaunchDepth;
 
 interface StressPoolFile extends CandleFile {
   pool: PoolAddress;
@@ -143,7 +130,6 @@ const fileId = (symbol: string) => bare(symbol).toLowerCase().replace(/[^a-z0-9]
 const sig = (x: number, digits: number) => Number(x.toPrecision(digits));
 const byLiquidity = <T extends { reserveUsd: number | null }>(rows: readonly T[]) =>
   [...rows].sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1));
-const creationHourSec = (createdAtMs: number) => (Math.floor(createdAtMs / HOUR_MS) * HOUR_MS) / 1000;
 
 /** Five significant digits on prices and three on volume; the scale keeps a sub-cent token from printing 0.0000061234. */
 function packCandles(candles: readonly Candle[]): CandleFile {
@@ -196,29 +182,13 @@ async function resolveMint(symbol: string, mint: TokenAddress): Promise<{ rows: 
   return { rows: search.data, row, token };
 }
 
-const MIN_FIT_TRADES = 30;
 const median = (xs: readonly number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
-/**
- * Fits depth with the engine's own fit on the pool's trades after creation. The trades also give the SOL price of that
- * window: a trade's USD volume over its SOL leg.
- */
-async function launchDepth(pool: PoolAddress, createdAt: number): Promise<DepthFile> {
-  let window = { from: createdAt, to: createdAt + HOUR_MS };
-  let trades: Trade[] = [];
-  for (const hours of [1, 6]) {
-    // The API refuses a range that ends in the future, and the bundle stops at its as-of hour anyway.
-    window = { from: createdAt, to: Math.min(createdAt + hours * HOUR_MS, asOfMs) };
-    const r = await allTrades(client, { pool, from: window.from, to: window.to, maxPages: 1 });
-    if (r.kind === "error") throw new Error(`Trades of ${pool} failed with status ${r.status}`);
-    trades = r.data.items;
-    if (trades.length >= MIN_FIT_TRADES) break;
-  }
-  const base = { trades: trades.length, ...window };
-  const usdPerSol = median(trades.map((t) => t.volumeUsd / (t.kind === "buy" ? t.fromAmount : t.toAmount)).filter((x) => Number.isFinite(x) && x > 0));
-  if (usdPerSol === undefined) return { ...base, depthUsd: null, refused: `${trades.length === 0 ? "No" : "No priced"} trades in the six hours after launch to fit the pool's depth.` };
-  const fit = fitPoolDepth(trades, usdPerSol);
-  return fit.ok ? { ...base, depthUsd: sig(fit.depthUsd, 6), refused: null } : { ...base, depthUsd: null, refused: fit.reason };
+/** The bundle stops at its as-of hour, so the trades window never reads past it. */
+async function bundledDepth(pool: PoolAddress, createdAt: number): Promise<DepthFile> {
+  const r = await launchDepth(client, { pool, createdAt, untilMs: asOfMs });
+  if (r.kind === "error") throw new Error(`Trades of ${pool} failed with status ${r.status}`);
+  return r.data.depthUsd === null ? r.data : { ...r.data, depthUsd: sig(r.data.depthUsd, 6) };
 }
 
 function candidateOf(row: SearchPool, token: TokenDetail): CandidateFile {
@@ -260,18 +230,18 @@ async function hourly(pool: PoolAddress, from: number, maxPages: number): Promis
   if (!r.data.complete) throw new Error(`Hourly candles for ${pool} stopped early at ${r.data.candles.length} candles`);
   return r.data.candles;
 }
-/** Pool detail with composition: the fee and reserve CoinGecko reports now, and the creation time. */
+
+/** Launch candles up to the as-of hour, from the pool's creation hour. */
+async function launchHourly(pool: PoolAddress, createdAt: number): Promise<Candle[]> {
+  const r = await launchCandles(client, { pool, createdAt, to: asOf });
+  if (r.kind === "error") throw new Error(`Hourly candles for ${pool} failed: ${r.status} ${String(r.body)}`);
+  return r.data;
+}
+
 async function poolInfoOf(pool: PoolAddress, searchName: string | null): Promise<PoolInfo> {
-  const r = await poolComposition(client, { pool });
+  const r = await poolDetail(client, { pool, name: searchName });
   if (r.kind === "error") throw new Error(`Pool ${pool} failed with status ${r.status}`);
-  return {
-    address: r.data.pool,
-    name: searchName ?? r.data.name ?? pool,
-    dex: r.data.dex,
-    liquidityUsd: r.data.reserveUsd,
-    feeBps: r.data.feePercent === null ? null : sig(r.data.feePercent * 100, 6),
-    createdAt: r.data.createdAt,
-  };
+  return r.data.info;
 }
 
 // ---------- Main tokens ---------- //
@@ -345,37 +315,22 @@ const stressToMs = Math.floor(asOfMs / DAY_MS) * DAY_MS;
 const recorded = recordedPools(DB_PATH, stressToMs - STRESS_DAYS * DAY_MS, stressToMs);
 // The window starts where the recorder's first pool does: a week asked for is not a week covered.
 const stressFromMs = recorded[0]?.createdAt ?? stressToMs;
-// A sample keyed on a hash of the pool address uses nothing known after launch. Ranking by the reserve the recorder
-// first saw would not: that reserve is read up to two hours in, so it leans toward pools that had already pumped.
-const sampleKey = (pool: string) => new Bun.CryptoHasher("sha256").update(pool).digest("hex");
-const chosen = recorded
-  .map((pool) => ({ pool, key: sampleKey(pool.pool) }))
-  .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-  .slice(0, STRESS_POOLS)
-  .map(({ pool }) => pool)
-  .sort((a, b) => a.createdAt - b.createdAt);
+const chosen = sampleLaunches(recorded, STRESS_POOLS);
 
 // One multi request names 30 tokens for one credit, where the token page costs one credit each.
-const missing = [...new Set(chosen.map((p) => p.token))].filter((t) => !details.has(t));
-for (let i = 0; i < missing.length; i += TOKENS_PER_MULTI) {
-  const r = await tokenDetails(client, { tokens: missing.slice(i, i + TOKENS_PER_MULTI) });
-  if (r.kind === "error") throw new Error(`Token batch failed with status ${r.status}`);
-  for (const token of r.data) details.set(token.token, token);
-}
+const batch = await allTokenDetails(client, { tokens: chosen.map((p) => p.token).filter((t) => !details.has(t)) });
+if (batch.kind === "error") throw new Error(`Token batch failed with status ${batch.status}`);
+for (const [address, token] of batch.data) details.set(address, token);
 
-const endLiquidity = new Map<string, number | null>();
-let endLiquidityAt = 0;
-for (let i = 0; i < chosen.length; i += POOLS_PER_MULTI) {
-  const r = await poolReserves(client, { pools: chosen.slice(i, i + POOLS_PER_MULTI).map((p) => p.pool) });
-  if (r.kind === "error") throw new Error(`Pool batch failed with status ${r.status}`);
-  for (const row of r.data.reserves) endLiquidity.set(row.pool, row.reserveUsd);
-  endLiquidityAt = Math.max(endLiquidityAt, r.data.fetchedAt);
-}
+const reserves = await allPoolReserves(client, { pools: chosen.map((p) => p.pool) });
+if (reserves.kind === "error") throw new Error(`Pool batch failed with status ${reserves.status}`);
+const endLiquidity = reserves.data.reserves;
+const endLiquidityAt = reserves.data.fetchedAt;
 
 const stressPools: StressPoolFile[] = [];
 for (const [i, pool] of chosen.entries()) {
   const token = details.get(pool.token);
-  const candles = await hourly(pool.pool, creationHourSec(pool.createdAt), 2);
+  const candles = await launchHourly(pool.pool, pool.createdAt);
   stressPools.push({
     ...packCandles(candles),
     pool: pool.pool,
@@ -385,10 +340,10 @@ for (const [i, pool] of chosen.entries()) {
     image: token?.image ?? null,
     dex: pool.dex,
     createdAt: pool.createdAt,
-    depth: await launchDepth(pool.pool, pool.createdAt),
+    depth: await bundledDepth(pool.pool, pool.createdAt),
     endLiquidityUsd: endLiquidity.get(pool.pool) ?? null,
     supply: { circulating: null, total: token?.totalSupply ?? null },
-    dead: !candles.some((c) => c[0] >= asOf - DEAD_HOURS * HOUR),
+    dead: isDead(candles, asOf),
   });
   if ((i + 1) % 20 === 0 || i + 1 === chosen.length) {
     log("demo.stress_progress", { pools: i + 1, total: chosen.length, credits: client.credits });
@@ -405,11 +360,11 @@ if (!launchRow) throw new Error(`The recorder has no pool ${LAUNCH_POOL} in the 
 const launchToken = await detailOf(launchRow.token);
 if (!launchToken) throw new Error(`No token page for ${launchRow.token}`);
 const launch = {
-  ...packCandles(await hourly(launchRow.pool, creationHourSec(launchRow.createdAt), 2)),
+  ...packCandles(await launchHourly(launchRow.pool, launchRow.createdAt)),
   pool: launchRow.pool,
   dex: launchRow.dex,
   createdAt: launchRow.createdAt,
-  depth: await launchDepth(launchRow.pool, launchRow.createdAt),
+  depth: await bundledDepth(launchRow.pool, launchRow.createdAt),
 };
 {
   const now = await poolComposition(client, { pool: launch.pool });

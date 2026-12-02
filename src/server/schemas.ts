@@ -1,0 +1,107 @@
+/**
+ * Zod for what the server reads back from SQLite. A stored run was written by an older build, possibly with another
+ * engine, so it is parsed like any other input before anything trusts its shape.
+ */
+import { z } from "zod";
+import type { Candle, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
+import { StrategySchema, type Defaulted } from "../core/strategy";
+
+const num = z.number();
+const nullableNum = num.nullable();
+
+export const DefaultedSchema: z.ZodType<Defaulted> = z.enum(["size", "repeat", "period", "exits"]);
+
+export const CandleSchema: z.ZodType<Candle> = z.tuple([num, num, num, num, num, num]);
+
+const PoolInfoSchema: z.ZodType<PoolInfo> = z.object({
+  address: z.string(),
+  name: z.string(),
+  dex: z.string(),
+  liquidityUsd: nullableNum,
+  feeBps: nullableNum,
+  createdAt: nullableNum,
+});
+
+const TokenInfoSchema: z.ZodType<TokenInfo> = z.object({
+  address: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  image: z.string().nullable(),
+  priceUsd: nullableNum,
+  marketCapUsd: nullableNum,
+  supply: z.object({ circulating: nullableNum, total: nullableNum }),
+  pool: PoolInfoSchema,
+});
+
+const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end"]);
+
+const ImpactSchema: z.ZodType<ImpactMethod> = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("pool_trades"), trades: num }),
+  z.object({ method: z.literal("liquidity"), liquidityUsd: num }),
+]);
+
+const FillSchema: z.ZodType<Fill> = z.object({
+  side: z.enum(["buy", "sell"]),
+  ts: num,
+  reason: FillReasonSchema,
+  text: z.string(),
+  marketPrice: num,
+  avgPrice: num,
+  tokens: num,
+  usd: num,
+  feeUsd: num,
+  impactUsd: num,
+  impact: ImpactSchema,
+  timing: z.enum(["hour", "minute", "second"]),
+  gap: z.boolean(),
+  ambiguous: z.boolean(),
+});
+
+const TradeSchema: z.ZodType<Trade> = z.object({
+  n: num,
+  buys: z.array(FillSchema),
+  sells: z.array(FillSchema),
+  open: z.boolean(),
+  costUsd: num,
+  valueUsd: num,
+  pnlUsd: num,
+  pnlPct: num,
+  heldMs: num,
+});
+
+const MetricsSchema: z.ZodType<Metrics> = z.object({
+  pnlUsd: num,
+  pnlPct: num,
+  realizedUsd: num,
+  unrealizedUsd: num,
+  maxInvestedUsd: num,
+  holdPct: num,
+  feesUsd: num,
+  impactUsd: num,
+  maxDrawdownPct: num,
+  trades: num,
+  wins: num,
+  losses: num,
+  stopsHit: num,
+  timeInMarketPct: num,
+});
+
+const NoteSchema: z.ZodType<Note> = z.object({ level: z.enum(["info", "warn"]), code: z.string(), text: z.string() });
+const SkipSchema: z.ZodType<Skip> = z.object({ ts: num, side: z.enum(["buy", "sell"]), text: z.string() });
+
+export const RunResultSchema: z.ZodType<RunResult> = z.object({
+  id: z.string(),
+  engine: z.string(),
+  createdAt: num,
+  strategy: StrategySchema,
+  defaulted: z.array(DefaultedSchema),
+  token: TokenInfoSchema,
+  period: z.object({ from: num, to: num }),
+  candles: z.array(CandleSchema),
+  equity: z.array(z.tuple([num, num])),
+  trades: z.array(TradeSchema),
+  skips: z.array(SkipSchema),
+  metrics: MetricsSchema,
+  notes: z.array(NoteSchema),
+  credits: num,
+});

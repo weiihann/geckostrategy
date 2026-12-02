@@ -1,0 +1,122 @@
+/**
+ * The stress universe: PumpSwap launches the hourly recorder wrote down, the sample a stress test runs on, and what
+ * each sampled launch needs fetched. scripts/demo-data.ts bundles these for the browser and the server fetches them
+ * live, so both price a launch the same way.
+ */
+import { Database } from "bun:sqlite";
+import { z } from "zod";
+import { fitPoolDepth } from "../engine";
+import type { CoinGeckoGet } from "./client";
+import { allTrades, poolAddress, poolOhlcvBetween, tokenAddress, type ApiResult, type Candle, type PoolAddress, type TokenAddress, type Trade } from "./coingecko";
+
+const HOUR_MS = 3_600_000;
+
+/** Complete UTC days of launches the stress test reads. */
+export const STRESS_DAYS = 7;
+export const STRESS_POOLS = 120;
+/**
+ * A pool with no trade in this many hours before the data ends counts as dead. A launch quiet for six hours has been
+ * abandoned, and a longer silence could never show in a pool under a day old.
+ */
+export const DEAD_HOURS = 6;
+/** The first hour holds fewer than this many trades, so the fit reads the first six hours instead. */
+const MIN_FIT_TRADES = 30;
+
+/** A pool the hourly recorder wrote down, with the reserve in USD it saw when it first listed the pool. */
+export interface RecordedPool {
+  readonly pool: PoolAddress;
+  readonly token: TokenAddress;
+  readonly dex: string;
+  /** Unix ms. */
+  readonly createdAt: number;
+  readonly reserveUsdAtSeen: number | null;
+}
+
+const recordedRow = z
+  .object({
+    pool: poolAddress,
+    base_token: tokenAddress,
+    dex: z.string().min(1),
+    created_at: z.number(),
+    reserve_usd_at_seen: z.number().nullable(),
+  })
+  .transform((r): RecordedPool => ({ pool: r.pool, token: r.base_token, dex: r.dex, createdAt: r.created_at, reserveUsdAtSeen: r.reserve_usd_at_seen }));
+
+/** Every recorded pool created in [from, to) unix ms, oldest first. Empty when the recorder never ran. */
+export function recordedPools(dbPath: string, from: number, to: number): RecordedPool[] {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const tables = db.prepare<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'recorded_pools'");
+    if ((tables.get()?.n ?? 0) === 0) return [];
+    const rows = db
+      .prepare("SELECT pool, base_token, dex, created_at, reserve_usd_at_seen FROM recorded_pools WHERE created_at >= ? AND created_at < ? ORDER BY created_at, pool")
+      .all(from, to);
+    return z.array(recordedRow).parse(rows);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * The `n` pools with the lowest sha256 of their address, oldest first. The key uses nothing known after launch; ranking
+ * by the reserve the recorder first saw would lean toward pools that had already pumped by the time it looked.
+ */
+export function sampleLaunches<T extends { readonly pool: string; readonly createdAt: number }>(pools: readonly T[], n: number): T[] {
+  const key = (pool: string) => new Bun.CryptoHasher("sha256").update(pool).digest("hex");
+  return pools
+    .map((pool) => ({ pool, key: key(pool.pool) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .slice(0, n)
+    .map(({ pool }) => pool)
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * A pool's depth fitted from its own trades in the hour after creation, or the six hours when the first hour holds
+ * fewer than 30 trades. The reserve CoinGecko reports for a minutes-old pool is often under $1 while the pool trades
+ * tens of thousands of dollars, so nothing here reads it. `from` and `to` are the unix ms window the trades came from.
+ */
+export type LaunchDepth = { readonly trades: number; readonly from: number; readonly to: number } & (
+  | { readonly depthUsd: number; readonly refused: null }
+  | { readonly depthUsd: null; readonly refused: string }
+);
+
+const median = (xs: readonly number[]): number | undefined => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+/**
+ * Fits depth with the engine's own fit on the pool's trades after creation, never reading past `untilMs`: the trades
+ * API refuses a range that ends in the future. The SOL price of the window is the median of each trade's USD volume
+ * over its SOL leg.
+ */
+export async function launchDepth(client: CoinGeckoGet, args: { pool: PoolAddress; createdAt: number; untilMs: number }): Promise<ApiResult<LaunchDepth>> {
+  let window = { from: args.createdAt, to: args.createdAt + HOUR_MS };
+  let trades: Trade[] = [];
+  for (const hours of [1, 6]) {
+    window = { from: args.createdAt, to: Math.min(args.createdAt + hours * HOUR_MS, args.untilMs) };
+    const r = await allTrades(client, { pool: args.pool, from: window.from, to: window.to, maxPages: 1 });
+    if (r.kind === "error") return r;
+    trades = r.data.items;
+    if (trades.length >= MIN_FIT_TRADES || window.to === args.untilMs) break;
+  }
+  const base = { trades: trades.length, ...window };
+  const usdPerSol = median(trades.map((t) => t.volumeUsd / (t.kind === "buy" ? t.fromAmount : t.toAmount)).filter((x) => Number.isFinite(x) && x > 0));
+  if (usdPerSol === undefined) {
+    return { kind: "ok", data: { ...base, depthUsd: null, refused: `${trades.length === 0 ? "No" : "No priced"} trades in the six hours after launch to fit the pool's depth.` } };
+  }
+  const fit = fitPoolDepth(trades, usdPerSol);
+  return { kind: "ok", data: fit.ok ? { ...base, depthUsd: fit.depthUsd, refused: null } : { ...base, depthUsd: null, refused: fit.reason } };
+}
+
+/** Hourly USD candles from the launch hour to `to` (unix seconds, exclusive). A walk that stopped early is an error. */
+export async function launchCandles(client: CoinGeckoGet, args: { pool: PoolAddress; createdAt: number; to: number }): Promise<ApiResult<Candle[]>> {
+  const from = Math.floor(args.createdAt / HOUR_MS) * 3_600;
+  const r = await poolOhlcvBetween(client, { pool: args.pool, timeframe: "hour", currency: "usd", from, to: args.to, maxPages: 2 });
+  if (r.kind === "error") return r;
+  if (!r.data.complete) return { kind: "error", status: 0, body: `Hourly candles stopped early at ${r.data.candles.length} candles` };
+  return { kind: "ok", data: r.data.candles };
+}
+
+/** No candle in the last `DEAD_HOURS` before `asOf` (unix seconds). CoinGecko leaves out hours with no trade. */
+export function isDead(candles: readonly Candle[], asOf: number): boolean {
+  return !candles.some((c) => c[0] >= asOf - DEAD_HOURS * 3_600);
+}

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoinGeckoClient, Query } from "./client";
+import type { CoinGeckoGet, GetOptions, Query } from "./client";
 
 export type PoolAddress = z.infer<typeof poolId>;
 export type TokenAddress = z.infer<typeof tokenId>;
@@ -18,11 +18,14 @@ export interface Paged<T> {
 }
 
 const BASE58 = "[1-9A-HJ-NP-Za-km-z]{32,44}";
-const poolId = z.string().regex(new RegExp(`^${BASE58}$`)).brand<"PoolAddress">();
-const tokenId = z
+/** A Solana pool address. Parse request input with it before it reaches a URL. */
+export const poolAddress = z.string().regex(new RegExp(`^${BASE58}$`)).brand<"PoolAddress">();
+export const tokenAddress = z
   .string()
   .regex(new RegExp(`^${BASE58}$`))
   .brand<"TokenAddress">();
+const poolId = poolAddress;
+const tokenId = tokenAddress;
 /** Relationship ids look like `solana_<address>`. */
 const tokenRelation = z
   .string()
@@ -30,6 +33,12 @@ const tokenRelation = z
   .transform((id) => tokenId.parse(id.slice(7)));
 const num = z.string().transform(Number);
 const isoMs = z.iso.datetime().transform(Date.parse);
+/** A number the API writes as a string, or null when it has no figure or omits the field. */
+const optNum = z
+  .string()
+  .nullish()
+  .transform((s): number | null => (s === null || s === undefined ? null : Number(s)))
+  .pipe(z.number().nullable());
 const relation = z.looseObject({ data: z.looseObject({ id: z.string() }) });
 
 // ---------- Pools ----------
@@ -89,6 +98,7 @@ const poolCompositionSchema: z.ZodType<PoolComposition> = z
         address: poolId,
         pool_created_at: isoMs,
         name: z.string().nullish(),
+        pool_fee_percentage: optNum,
         base_token_balance: z.string(),
         quote_token_balance: z.string(),
         base_token_price_usd: z.string().nullable(),
@@ -106,8 +116,7 @@ const poolCompositionSchema: z.ZodType<PoolComposition> = z
     dex: r.relationships.dex.data.id,
     name: r.attributes.name ?? null,
     createdAt: r.attributes.pool_created_at,
-    feePercent:
-      r.attributes.pool_fee_percentage === null ? null : Number(r.attributes.pool_fee_percentage),
+    feePercent: r.attributes.pool_fee_percentage,
     baseBalance: Number(r.attributes.base_token_balance),
     quoteBalance: Number(r.attributes.quote_token_balance),
     basePriceUsd:
@@ -141,7 +150,7 @@ const ohlcvList = z
   })
   .transform((p) => p.data.attributes.ohlcv_list);
 
-export type Timeframe = "minute" | "hour" | "day";
+export type Timeframe = "second" | "minute" | "hour" | "day";
 export type Currency = "usd" | "token";
 
 // ---------- Trades and liquidity events ---------- |
@@ -246,11 +255,11 @@ function cursorPage<T>(item: z.ZodType<T>): z.ZodType<Paged<T>> {
 const SOL = "/onchain/networks/solana";
 
 async function call<T>(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   path: string,
   params: Query,
   schema: z.ZodType<T>,
-  options: { fresh?: boolean | undefined } = {},
+  options: GetOptions = {},
 ): Promise<ApiResult<T>> {
   const page = await client.get(path, params, options);
   if (page.status !== 200) return { kind: "error", status: page.status, body: page.body };
@@ -266,7 +275,8 @@ export interface OhlcvParams {
   /** Unix seconds, floored. Returns candles up to and including the one that contains it. */
   beforeTimestamp?: number;
   limit?: number;
-  aggregate?: 1 | 4 | 5 | 12 | 15;
+  /** Seconds take 1, 15 or 30; minutes 1, 5 or 15; hours 1, 4 or 12. */
+  aggregate?: 1 | 4 | 5 | 12 | 15 | 30;
   currency?: Currency;
   includeEmptyIntervals?: boolean;
 }
@@ -285,7 +295,7 @@ function wireOhlcv(p: OhlcvParams): Query {
 }
 
 export function poolOhlcv(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress; timeframe: Timeframe } & OhlcvParams,
 ): Promise<ApiResult<Candle[]>> {
   const { pool, timeframe, ...params } = args;
@@ -298,7 +308,7 @@ export function poolOhlcv(
 }
 
 export function tokenOhlcv(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { token: TokenAddress; timeframe: Timeframe; includeInactiveSource?: boolean } & OhlcvParams,
 ): Promise<ApiResult<Candle[]>> {
   const { token, timeframe, includeInactiveSource, ...params } = args;
@@ -311,7 +321,7 @@ export function tokenOhlcv(
 }
 
 export function tradesRange(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress; from: number; to: number; cursor: string | undefined; perPage?: number },
 ): Promise<ApiResult<Paged<Trade>>> {
   const { pool, from, to, cursor, perPage = 300 } = args;
@@ -324,7 +334,7 @@ export function tradesRange(
 }
 
 export function liquidityEvents(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress; cursor: string | undefined },
 ): Promise<ApiResult<Paged<LiquidityEvent>>> {
   const { pool, cursor } = args;
@@ -337,10 +347,11 @@ export function liquidityEvents(
 }
 
 export function poolComposition(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress },
+  options: GetOptions = {},
 ): Promise<ApiResult<PoolComposition>> {
-  return call(client, `${SOL}/pools/${args.pool}`, { include_composition: true }, poolCompositionSchema);
+  return call(client, `${SOL}/pools/${args.pool}`, { include_composition: true }, poolCompositionSchema, options);
 }
 
 export interface MegafilterParams {
@@ -358,7 +369,7 @@ export interface MegafilterParams {
 
 /** One page of up to 20 PumpSwap pools created in a window. */
 export function listPoolsByCreation(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: MegafilterParams & { page?: number },
 ): Promise<ApiResult<PoolRow[]>> {
   const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, h24VolumeUsdMin, fresh, page = 1 } = args;
@@ -382,7 +393,7 @@ export function listPoolsByCreation(
 
 /** Every pool in a creation window, newest first, until a page comes back short. */
 export async function allPoolsInWindow(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: MegafilterParams & { maxPages: number },
 ): Promise<ApiResult<Paged<PoolRow>>> {
   const items: PoolRow[] = [];
@@ -400,7 +411,7 @@ export async function allPoolsInWindow(
  * The API returns the newest trades first, so the first pages are the ones a backward walk from now needs.
  */
 export async function allTrades(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress; from: number; to: number; maxPages: number },
 ): Promise<ApiResult<Paged<Trade>>> {
   const items = new Map<string, Trade>();
@@ -427,7 +438,7 @@ function oldestFirst<T extends { id: string; ts: number }>(items: Map<string, T>
 
 /** Every liquidity event the API holds for a pool, oldest first. Each page holds 50 events. */
 export async function allLiquidityEvents(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { pool: PoolAddress; maxPages: number },
 ): Promise<ApiResult<Paged<LiquidityEvent>>> {
   const items = new Map<string, LiquidityEvent>();
@@ -502,7 +513,7 @@ const walletTradeSchema: z.ZodType<WalletTrade> = z
   }));
 
 export function walletTradesPage(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { wallet: WalletAddress; from: number; to: number; cursor: string | undefined; perPage?: number },
 ): Promise<ApiResult<Paged<WalletTrade>>> {
   const { wallet, from, to, cursor, perPage = 300 } = args;
@@ -516,7 +527,7 @@ export function walletTradesPage(
 
 /** Every swap by a wallet in a window of at most 30 days, oldest first. */
 export async function allWalletTrades(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: { wallet: WalletAddress; from: number; to: number; maxPages: number },
 ): Promise<ApiResult<Paged<WalletTrade>>> {
   const items = new Map<string, WalletTrade>();
@@ -557,7 +568,7 @@ const walletPnlSchema: z.ZodType<WalletPnl> = z
     unrealizedUsd: p.data.attributes.total_unrealized_pnl_usd === null ? null : Number(p.data.attributes.total_unrealized_pnl_usd),
   }));
 
-export function walletPnl(client: CoinGeckoClient, args: { wallet: WalletAddress }): Promise<ApiResult<WalletPnl>> {
+export function walletPnl(client: CoinGeckoGet, args: { wallet: WalletAddress }): Promise<ApiResult<WalletPnl>> {
   return call(client, `/onchain/wallets/${args.wallet}/pnl`, { networks: "solana" }, walletPnlSchema);
 }
 
@@ -567,13 +578,6 @@ export function parseWallet(input: string): WalletAddress {
 }
 
 // ---------- Tokens and search ---------- |
-
-/** A number the API writes as a string, or null when it has no figure or omits the field. */
-const optNum = z
-  .string()
-  .nullish()
-  .transform((s): number | null => (s === null || s === undefined ? null : Number(s)))
-  .pipe(z.number().nullable());
 
 /** What the token endpoint says about one token. Supply is the API's normalized figure, in whole tokens. */
 export interface TokenDetail {
@@ -626,8 +630,8 @@ const tokenData: z.ZodType<TokenDetail> = z
   }));
 
 /** `/onchain/networks/solana/tokens/{address}`: name, symbol, image, price, market cap and supply. */
-export function tokenDetail(client: CoinGeckoClient, args: { token: TokenAddress }): Promise<ApiResult<TokenDetail>> {
-  return call(client, `${SOL}/tokens/${args.token}`, {}, z.looseObject({ data: tokenData }).transform((r) => r.data));
+export function tokenDetail(client: CoinGeckoGet, args: { token: TokenAddress }, options: GetOptions = {}): Promise<ApiResult<TokenDetail>> {
+  return call(client, `${SOL}/tokens/${args.token}`, {}, z.looseObject({ data: tokenData }).transform((r) => r.data), options);
 }
 
 /** Most tokens one multi request may name. */
@@ -637,7 +641,7 @@ export const TOKENS_PER_MULTI = 30;
  * `/onchain/networks/solana/tokens/multi/{addresses}`: up to 30 tokens for one credit. A token the API does not know,
  * or answers with a row that does not parse, is left out rather than failing the others.
  */
-export function tokenDetails(client: CoinGeckoClient, args: { tokens: readonly TokenAddress[] }): Promise<ApiResult<TokenDetail[]>> {
+export function tokenDetails(client: CoinGeckoGet, args: { tokens: readonly TokenAddress[] }, options: GetOptions = {}): Promise<ApiResult<TokenDetail[]>> {
   if (args.tokens.length > TOKENS_PER_MULTI) throw new Error(`At most ${TOKENS_PER_MULTI} tokens per request, got ${args.tokens.length}`);
   const page = z.looseObject({ data: z.array(z.unknown()) }).transform((r) =>
     r.data.flatMap((row) => {
@@ -645,7 +649,23 @@ export function tokenDetails(client: CoinGeckoClient, args: { tokens: readonly T
       return token.success ? [token.data] : [];
     }),
   );
-  return call(client, `${SOL}/tokens/multi/${args.tokens.join(",")}`, {}, page);
+  return call(client, `${SOL}/tokens/multi/${args.tokens.join(",")}`, {}, page, options);
+}
+
+/** Any number of tokens, 30 to a request. A token the API does not know is left out of the map. */
+export async function allTokenDetails(
+  client: CoinGeckoGet,
+  args: { tokens: readonly TokenAddress[] },
+  options: GetOptions = {},
+): Promise<ApiResult<Map<TokenAddress, TokenDetail>>> {
+  const unique = [...new Set(args.tokens)];
+  const out = new Map<TokenAddress, TokenDetail>();
+  for (let i = 0; i < unique.length; i += TOKENS_PER_MULTI) {
+    const r = await tokenDetails(client, { tokens: unique.slice(i, i + TOKENS_PER_MULTI) }, options);
+    if (r.kind === "error") return r;
+    for (const token of r.data) out.set(token.token, token);
+  }
+  return { kind: "ok", data: out };
 }
 
 /** Most pools one multi request may name. */
@@ -659,9 +679,9 @@ export interface PoolReserves {
 }
 
 /** `/onchain/networks/solana/pools/multi/{addresses}`: the current reserve of up to 30 pools for one credit. */
-export async function poolReserves(client: CoinGeckoClient, args: { pools: readonly PoolAddress[] }): Promise<ApiResult<PoolReserves>> {
+export async function poolReserves(client: CoinGeckoGet, args: { pools: readonly PoolAddress[] }, options: GetOptions = {}): Promise<ApiResult<PoolReserves>> {
   if (args.pools.length > POOLS_PER_MULTI) throw new Error(`At most ${POOLS_PER_MULTI} pools per request, got ${args.pools.length}`);
-  const page = await client.get(`${SOL}/pools/multi/${args.pools.join(",")}`, {});
+  const page = await client.get(`${SOL}/pools/multi/${args.pools.join(",")}`, {}, options);
   if (page.status !== 200) return { kind: "error", status: page.status, body: page.body };
   const rows = z
     .looseObject({ data: z.array(z.looseObject({ attributes: z.looseObject({ address: poolId, reserve_in_usd: optNum }) })) })
@@ -670,6 +690,23 @@ export async function poolReserves(client: CoinGeckoClient, args: { pools: reado
     kind: "ok",
     data: { fetchedAt: page.fetchedAt, reserves: rows.data.map((r) => ({ pool: r.attributes.address, reserveUsd: r.attributes.reserve_in_usd })) },
   };
+}
+
+/** Any number of pools, 30 to a request. `fetchedAt` is the latest answer, so no reserve reads older than it says. */
+export async function allPoolReserves(
+  client: CoinGeckoGet,
+  args: { pools: readonly PoolAddress[] },
+  options: GetOptions = {},
+): Promise<ApiResult<{ fetchedAt: number; reserves: Map<PoolAddress, number | null> }>> {
+  const reserves = new Map<PoolAddress, number | null>();
+  let fetchedAt = 0;
+  for (let i = 0; i < args.pools.length; i += POOLS_PER_MULTI) {
+    const r = await poolReserves(client, { pools: args.pools.slice(i, i + POOLS_PER_MULTI) }, options);
+    if (r.kind === "error") return r;
+    for (const row of r.data.reserves) reserves.set(row.pool, row.reserveUsd);
+    fetchedAt = Math.max(fetchedAt, r.data.fetchedAt);
+  }
+  return { kind: "ok", data: { fetchedAt, reserves } };
 }
 
 /** One pool from the pool search. The base token's symbol and name are not in the answer; `tokenDetail` has them. */
@@ -683,6 +720,8 @@ export interface SearchPool {
   reserveUsd: number | null;
   /** 24-hour volume in USD. A pool with a large reserve and no volume is not a market. */
   volumeUsd24h: number | null;
+  /** The base token's price in USD as the pool quotes it. */
+  priceUsd: number | null;
 }
 
 const searchPoolSchema: z.ZodType<SearchPool> = z
@@ -711,16 +750,16 @@ const searchPoolSchema: z.ZodType<SearchPool> = z
 const searchPage = z.looseObject({ data: z.array(searchPoolSchema) }).transform((p) => p.data);
 
 /** `/onchain/search/pools` on Solana: up to 20 pools, with the near-miss symbols a trader has to tell apart. */
-export function searchPools(client: CoinGeckoClient, args: { query: string }): Promise<ApiResult<SearchPool[]>> {
-  return call(client, "/onchain/search/pools", { network: "solana", query: args.query }, searchPage);
+export function searchPools(client: CoinGeckoGet, args: { query: string }, options: GetOptions = {}): Promise<ApiResult<SearchPool[]>> {
+  return call(client, "/onchain/search/pools", { network: "solana", query: args.query }, searchPage, options);
 }
 
 /**
  * `/onchain/networks/solana/tokens/{address}/pools`: the token's own pools, 20 to a page. Search answers are cut to the
  * pools that match the query text, so a token's deepest pool can be missing from them.
  */
-export function tokenPools(client: CoinGeckoClient, args: { token: TokenAddress }): Promise<ApiResult<SearchPool[]>> {
-  return call(client, `${SOL}/tokens/${args.token}/pools`, {}, searchPage);
+export function tokenPools(client: CoinGeckoGet, args: { token: TokenAddress }, options: GetOptions = {}): Promise<ApiResult<SearchPool[]>> {
+  return call(client, `${SOL}/tokens/${args.token}/pools`, {}, searchPage, options);
 }
 
 /** A range of candles and whether the walk back reached its start. `complete` is false when `maxPages` cut it short or a page failed. */
@@ -734,7 +773,7 @@ export interface CandleRange {
  * The candle holding `to` is left out, so a range that ends inside an hour never carries a half-finished candle.
  */
 export async function poolOhlcvBetween(
-  client: CoinGeckoClient,
+  client: CoinGeckoGet,
   args: {
     pool: PoolAddress;
     timeframe: Timeframe;

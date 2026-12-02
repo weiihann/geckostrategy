@@ -3,7 +3,8 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
-RUN bun run build:web
+# The live source calls this server's /api routes instead of the bundled demo history.
+RUN VITE_DATA_SOURCE=live bun run build:web
 
 FROM oven/bun:1.4-slim
 WORKDIR /app

@@ -8,7 +8,6 @@
     "dev:web:live": "VITE_DATA_SOURCE=live vite",
     "build:web": "vite build",
     "serve": "bun run src/server/main.ts",
-    "ingest": "bun run src/ingest/cli.ts",
     "test": "bun test"
   },
   "dependencies": {
