@@ -1,5 +1,3 @@
-import type { ExitReason } from "../../src/core/types";
-
 const SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉";
 
 const dayTime = new Intl.DateTimeFormat("en-US", {
@@ -85,11 +83,3 @@ export function price(x: number): string {
   }
   return `${x < 0 ? "−" : ""}0.0${SUBSCRIPT.charAt(zeros)}${String(digits).replace(/0+$/, "")}`;
 }
-
-export const EXIT_REASON: Record<ExitReason, string> = {
-  take_profit: "take profit",
-  stop: "stop",
-  trailing_stop: "trailing stop",
-  time_stop: "time stop",
-  end_of_data: "end of data",
-};

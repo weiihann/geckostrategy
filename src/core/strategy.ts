@@ -1,0 +1,152 @@
+import { z } from "zod";
+
+/**
+ * The strategy language. One Solana token, one entry rule, any number of exit rules.
+ * The parser writes it, the engine runs it, the web app renders it, and Jupiter receives the parts it can hold.
+ */
+
+/**
+ * How a level fires.
+ * - `touch`: the first time the price reaches the level from either side. For an entry the side comes from the
+ *   price at the period start. For an exit it comes from the entry price, so a level above the entry is a take
+ *   profit and a level below it is a stop.
+ * - `<=` and `>=`: whenever the condition holds, including at the first candle of the period.
+ */
+export const LevelOpSchema = z.enum(["<=", ">=", "touch"]);
+
+const usd = z.number().positive();
+const hours = z.number().positive().max(24 * 730);
+const belowHundred = z.number().positive().lt(100);
+
+/** How much an exit sells. A number is a fraction of everything bought into the position. `rest` is all still held. */
+export const PortionSchema = z.union([z.number().gt(0).lte(1), z.literal("rest")]);
+
+export const EntrySchema = z.discriminatedUnion("type", [
+  /** Buy at the first candle of the period. With a `since_launch` period that is the token's first trade. */
+  z.strictObject({ type: z.literal("at_start") }),
+  z.strictObject({ type: z.literal("price"), op: LevelOpSchema, usd }),
+  /** Converted to a price through the token's circulating supply, or total supply when circulating is unknown. */
+  z.strictObject({ type: z.literal("market_cap"), op: LevelOpSchema, usd }),
+  /** The price falls `pct` percent below the highest high of the trailing `lookback_hours`. */
+  z.strictObject({ type: z.literal("drop_from_high"), pct: belowHundred, lookback_hours: hours }),
+  /** The price rises `pct` percent above the lowest low of the trailing `within_hours`. */
+  z.strictObject({ type: z.literal("rise_within"), pct: z.number().positive().max(100_000), within_hours: hours }),
+  /** Buy `size` every `every_hours` from the period start, whatever the position holds. `repeat` does not apply. */
+  z.strictObject({ type: z.literal("schedule"), every_hours: hours }),
+]);
+
+export const ExitSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("price"), op: LevelOpSchema, usd, portion: PortionSchema }),
+  z.strictObject({ type: z.literal("market_cap"), op: LevelOpSchema, usd, portion: PortionSchema }),
+  /** Up `pct` percent on the average entry price. 2x is 100. */
+  z.strictObject({ type: z.literal("gain_pct"), pct: z.number().positive().max(100_000), portion: PortionSchema }),
+  /** Down `pct` percent on the average entry price. Sells everything still held. */
+  z.strictObject({ type: z.literal("loss_pct"), pct: belowHundred }),
+  /** Down `pct` percent from the highest price since the first buy of the position. Sells everything still held. */
+  z.strictObject({ type: z.literal("trailing_pct"), pct: belowHundred }),
+  /** `hours` after the first buy of the position. Sells everything still held. */
+  z.strictObject({ type: z.literal("after_hours"), hours }),
+]);
+
+export const PeriodSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("last_days"), days: z.number().int().positive().max(730) }),
+  /** Whole UTC days, both ends included. */
+  z.strictObject({ type: z.literal("range"), from: z.iso.date(), to: z.iso.date() }),
+  z.strictObject({ type: z.literal("since_launch") }),
+]);
+
+/** Spent on each buy. SOL converts to USD at the SOL price of the fill's minute. */
+export const SizeSchema = z.strictObject({ amount: z.number().positive(), currency: z.enum(["USD", "SOL"]) });
+
+/** `once` ends the run when the first position is fully sold. `every_time` arms the entry again after each full exit. */
+export const RepeatSchema = z.enum(["once", "every_time"]);
+
+/**
+ * A complete strategy. Exits fire at most once per position, the first to trigger wins, and when several land in
+ * the same finest candle the engine takes the stop. A position with no exit left is marked at the period end.
+ */
+export const StrategySchema = z.strictObject({
+  /** The token as the trader named it: a symbol, a name, or a mint address. The run request pins the pool. */
+  token: z.string().trim().min(1).max(64),
+  entry: EntrySchema,
+  exits: z.array(ExitSchema).max(8),
+  size: SizeSchema,
+  repeat: RepeatSchema,
+  period: PeriodSchema,
+});
+
+export type LevelOp = z.infer<typeof LevelOpSchema>;
+export type Portion = z.infer<typeof PortionSchema>;
+export type Entry = z.infer<typeof EntrySchema>;
+export type Exit = z.infer<typeof ExitSchema>;
+export type Period = z.infer<typeof PeriodSchema>;
+export type Size = z.infer<typeof SizeSchema>;
+export type Repeat = z.infer<typeof RepeatSchema>;
+export type Strategy = z.infer<typeof StrategySchema>;
+
+/** What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. */
+export const DraftSchema = z.strictObject({
+  token: z.string().trim().min(1).max(64).nullable(),
+  entry: EntrySchema.nullable(),
+  exits: z.array(ExitSchema).max(8),
+  size: SizeSchema.nullable(),
+  repeat: RepeatSchema.nullable(),
+  period: PeriodSchema.nullable(),
+});
+export type Draft = z.infer<typeof DraftSchema>;
+
+export const DEFAULT_SIZE: Size = { amount: 1000, currency: "USD" };
+export const DEFAULT_REPEAT: Repeat = "once";
+export const DEFAULT_PERIOD: Period = { type: "last_days", days: 90 };
+
+/** A field the engine filled because the trader did not say it. The card marks each one. */
+export type Defaulted = "size" | "repeat" | "period" | "exits";
+
+export type Completion =
+  | { readonly ok: true; readonly strategy: Strategy; readonly defaulted: readonly Defaulted[] }
+  | { readonly ok: false; readonly missing: readonly ("token" | "entry")[] };
+
+/** Turns a draft into a runnable strategy, or names what is still missing. */
+export function complete(draft: Draft): Completion {
+  const missing: ("token" | "entry")[] = [];
+  if (draft.token === null) missing.push("token");
+  if (draft.entry === null) missing.push("entry");
+  if (draft.token === null || draft.entry === null) return { ok: false, missing };
+  const defaulted: Defaulted[] = [];
+  if (draft.size === null) defaulted.push("size");
+  if (draft.repeat === null && draft.entry.type !== "schedule") defaulted.push("repeat");
+  if (draft.period === null) defaulted.push("period");
+  if (draft.exits.length === 0) defaulted.push("exits");
+  return {
+    ok: true,
+    defaulted,
+    strategy: {
+      token: draft.token,
+      entry: draft.entry,
+      exits: draft.exits,
+      size: draft.size ?? DEFAULT_SIZE,
+      repeat: draft.repeat ?? DEFAULT_REPEAT,
+      period: draft.period ?? DEFAULT_PERIOD,
+    },
+  };
+}
+
+/** Base64url JSON, for share links and the run URL. */
+export function encodeStrategy(strategy: Strategy): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(strategy));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+/** The inverse of `encodeStrategy`. Null for anything that does not decode to a valid strategy. */
+export function decodeStrategy(encoded: string): Strategy | null {
+  try {
+    const binary = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));
+    const json = new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+    const parsed = StrategySchema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}

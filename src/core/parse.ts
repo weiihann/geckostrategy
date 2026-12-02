@@ -1,0 +1,44 @@
+import type { Draft } from "./strategy";
+
+/**
+ * What the plain-English parser returns. The sentence stays the single source of truth: the card edits a value by
+ * rewriting the span that produced it, so the text and the draft never disagree.
+ */
+
+export type SpanRole = "token" | "entry" | "exit" | "size" | "repeat" | "period";
+
+/** A range of the sentence that set part of the draft. `path` is a JSON pointer into the draft, such as "/entry/usd". */
+export interface Span {
+  readonly start: number;
+  readonly end: number;
+  readonly role: SpanRole;
+  readonly path: string | null;
+}
+
+/** A clause the language cannot express, quoted with the reason. Any refusal blocks the run. */
+export interface Refusal {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly reason: string;
+}
+
+export interface ParseResult {
+  readonly draft: Draft;
+  readonly spans: readonly Span[];
+  readonly refusals: readonly Refusal[];
+  /** Words the parser could not place. The input dims them. They do not block the run. */
+  readonly unread: readonly { readonly start: number; readonly end: number }[];
+  /** What the trader must answer before a run, such as "Which token?". Any question blocks the run. */
+  readonly questions: readonly string[];
+}
+
+/** One line of the strategy card. A value part is editable, and `path` points into the draft. */
+export type CardPart =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "value"; readonly text: string; readonly path: string; readonly defaulted: boolean };
+
+export interface CardLine {
+  readonly role: SpanRole;
+  readonly parts: readonly CardPart[];
+}
