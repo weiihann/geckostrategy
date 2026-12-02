@@ -49,15 +49,7 @@ The tools are `describe_toolkit` (the rules, the toolkit and an example), `searc
 
 ## Screenshots
 
-The home page.
-
-![The home page](docs/screenshots/home.png)
-
-An RSI idea read as you type, with no key: the defaults it filled in and the choices it made.
-
-![Typing an RSI idea](docs/screenshots/compose.png)
-
-The same idea at nearby values. Yours is outlined, and a click runs a cell in full.
+The RSI idea at nearby values. Yours is outlined, and a click runs a cell in full.
 
 ![The what-if grid](docs/screenshots/whatif.png)
 
@@ -92,6 +84,7 @@ The request and response reference, with the quirks found on the way, is in [doc
 - **Solana onchain data.** Every pool, candle and trade comes from CoinGecko's Solana onchain endpoints. Runs work on any Solana pool CoinGecko tracks, on Raydium, Orca, Meteora, PumpSwap and the rest.
 - **Pools, not tickers.** A run prices from one pool, named on the card. The picker lists every pool CoinGecko has for the token, with its DEX and liquidity, so the trader sees which token and pool the run prices from before it runs.
 - **The pool's own costs.** Each fill pays the pool's own fee and an impact fitted from the pool's own trades near the fill. A rule that buys at launch starts at the pool's creation hour.
+- **Jupiter orders from a Phantom wallet.** "Trade on Jupiter" turns a price rule into a Jupiter Trigger limit buy with its take profit and stop attached, or a schedule into a Jupiter Recurring order. The trader connects Phantom and signs the deposit transaction. Before signing, the app decodes the transaction and refuses it if it would move more than the order's size. Without a Jupiter key the drawer runs on a mock wallet and sends nothing.
 
 ## How the numbers are made
 
