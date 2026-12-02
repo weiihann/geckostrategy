@@ -1,31 +1,32 @@
 /**
- * One run on live CoinGecko data: the pool's hourly candles over the period, minute and 15-second candles where a
- * trigger lands inside an hour, the pool's own trades near every swap for its price impact, and the result stored
- * under an id that names the work, so asking again spends nothing. A run's plan is a rule the parser read or a script
+ * One run on live CoinGecko data: the pool's hourly candles over the period, a minute program's minute candles, finer
+ * candles where a trigger lands inside a bar, the pool's own trades near every swap for its price impact, and the result
+ * stored under an id that names the work, so asking again spends nothing. A run's plan is a rule the parser read or a script
  * a model wrote, and both go through the same zoom loop, quote and ledger.
  */
 import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
-import type { Defaulted, Period, Plan, Script } from "../core/strategy";
-import { fitPoolDepth, ledger, makeQuote, mergeNotes, timeline, type PoolTrade } from "../engine";
+import { MINUTE_MAX_DAYS, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
+import { fitPoolDepth, ledger, makeQuote, mergeNotes, sizeUsd, timeline, type PoolTrade } from "../engine";
 import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
-import { scriptTimelineFn, SCRIPT_HISTORY_HOURS } from "../script/adapter";
+import { historyStart, MINUTE_HISTORY, scriptTimelineFn } from "../script/adapter";
 import { ScriptError } from "../script/error";
 import { loadQuickJS } from "../script/sandbox";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import {
   CONCURRENCY,
+  DAY,
   HOUR,
   HOUR_MS,
-  hourlyCandles,
   mapConcurrent,
   MAX_ZOOM_FETCHES,
   must,
+  poolCandles,
   resolvePeriod,
   simulate,
   solPrices,
@@ -143,6 +144,11 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const createdAt = known.data.info.createdAt ?? 0;
   const span = resolvePeriod(period, createdAt, nowMs);
   if (span === null) return fail("no_data", "The period ends before the pool was created, so there is nothing to run on.");
+  const byMinute = plan.kind === "script" && plan.script.timeframe === "minute";
+  if (byMinute && span.to - span.from > MINUTE_MAX_DAYS * DAY) {
+    const days = Math.round(((span.to - span.from) / DAY) * 10) / 10;
+    return fail("invalid_strategy", `A minute program runs over at most ${MINUTE_MAX_DAYS} days, and this period is ${days} days. Shorten the period, or run on hourly bars.`);
+  }
   const id = runId(plan, pool, { from: span.from, to: span.to });
   const stored = storedRun(deps, id);
   if (stored !== null) {
@@ -172,32 +178,42 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const liquidity = poolInfo.liquidityUsd;
   emit({ step: "token", text: `Found ${info.symbol}'s pool ${poolInfo.name} on ${poolInfo.dex}${liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}` });
 
-  // Lookback rules read hours before the period, and a script's indicators read its history. The walk finds both in
-  // the same array.
+  // Lookback rules read hours before the period, and a script's indicators and daily bars read its history. The walk
+  // finds both in the same array.
+  const created = Math.floor(createdAt / HOUR_MS) * HOUR;
   const entry = plan.kind === "rule" ? plan.strategy.entry : null;
-  const lookback = entry?.type === "drop_from_high" ? entry.lookback_hours : entry?.type === "rise_within" ? entry.within_hours : plan.kind === "script" ? SCRIPT_HISTORY_HOURS : 0;
-  const loadFrom = Math.max(Math.floor(createdAt / HOUR_MS) * HOUR, span.from - Math.ceil(lookback) * HOUR);
-  const hourly = await hourlyCandles(api, pool, loadFrom, span.to);
+  const lookback = entry?.type === "drop_from_high" ? entry.lookback_hours : entry?.type === "rise_within" ? entry.within_hours : 0;
+  const loadFrom = Math.max(created, plan.kind === "script" ? historyStart(span.from) : span.from - Math.ceil(lookback) * HOUR);
+  const hourly = await poolCandles(api, pool, "hour", loadFrom, span.to);
   const candles: Candle[] = hourly.filter((c) => c[0] >= span.from && c[0] < span.to);
   if (candles.length === 0) return fail("no_data", `CoinGecko has no ${info.symbol} candles for ${poolInfo.name} in that period.`);
+  const minutes = byMinute ? await poolCandles(api, pool, "minute", Math.max(created, span.from - MINUTE_HISTORY * 60), span.to) : null;
+  const loaded = minutes === null ? plural(candles.length, "hourly candle") : `${plural(minutes.filter((c) => c[0] >= span.from).length, "minute candle")} and ${count(candles.length)} hourly`;
   emit({
     step: "candles",
-    text: `Loaded ${plural(candles.length, "hourly candle")}, ${day.format(span.from * 1000)} to ${day.format(span.to * 1000)}`,
+    text: `Loaded ${loaded}, ${day.format(span.from * 1000)} to ${day.format(span.to * 1000)}`,
     done: candles.length,
     total: candles.length,
   });
 
   const supply = coin.totalSupply === null ? null : { tokens: coin.totalSupply, kind: "total" as const };
-  const decide: (market: Market) => Timeline = plan.kind === "rule" ? (m) => timeline(plan.strategy, m) : scriptTimelineFn(await loadQuickJS(), plan.script.source);
+  const solUsd = size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
+  const decide: (market: Market) => Timeline =
+    plan.kind === "rule" ? (m) => timeline(plan.strategy, m) : scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes, sizeUsd: sizeUsd(size, solUsd) });
   const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply });
+  const zoomed = minutes === null ? sim.zoomed.minute : sim.zoomed.second;
   emit({
     step: "zoom",
     text:
-      sim.zoomed.minute === 0
-        ? "No trigger landed inside an hour that needed finer timing"
-        : `Timed ${plural(sim.zoomed.minute, "hour")} on minute candles${sim.zoomed.second === 0 ? "" : `, ${count(sim.zoomed.second)} of them on 15-second candles`}`,
-    done: sim.zoomed.minute,
-    total: sim.zoomed.minute,
+      minutes !== null
+        ? zoomed === 0
+          ? "No two orders shared a minute"
+          : `Timed ${plural(zoomed, "hour")} on 15-second candles`
+        : zoomed === 0
+          ? "No trigger landed inside an hour that needed finer timing"
+          : `Timed ${plural(zoomed, "hour")} on minute candles${sim.zoomed.second === 0 ? "" : `, ${count(sim.zoomed.second)} of them on 15-second candles`}`,
+    done: zoomed,
+    total: zoomed,
   });
 
   const intents = sim.answer.intents;
@@ -208,7 +224,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   // A past period of a pool still trading ends on its trades then, which today's reserve says nothing about.
   const nowHour = Math.floor(nowMs / HOUR_MS) * HOUR;
   const reachesNow = span.to >= nowHour;
-  const stoppedInside = !reachesNow && lastEndMs < span.to * 1000 && !(await hourlyCandles(api, pool, span.to, Math.min(span.to + 24 * HOUR, nowHour))).some((c) => c[5] > 0);
+  const stoppedInside = !reachesNow && lastEndMs < span.to * 1000 && !(await poolCandles(api, pool, "hour", span.to, Math.min(span.to + 24 * HOUR, nowHour))).some((c) => c[5] > 0);
   const endsOnReserve = liquidity !== null && (reachesNow || stoppedInside);
   // The ledger also prices buy-and-hold at the first candle's close, and the period-end mark unless the reserve prices it.
   const holdBuyMs = ((candles[0]?.[0] ?? span.from) + HOUR) * 1000;
@@ -231,7 +247,6 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const stoppedMs = tradingStopped(candles, fetched.map((f) => f.window)) ?? lastEndMs;
   const end = endsOnReserve && liquidity !== null ? { end: { liquidityUsd: liquidity, fromMs: stoppedMs } } : {};
   const quote = makeQuote({ feeBps: poolInfo.feeBps, trades, liquidityUsd: liquidity, ...end });
-  const solUsd = size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
   const books = ledger(size, intents, sim.market, quote, solUsd);
   emit({ step: "simulate", text: `Simulated ${plural(books.metrics.trades, "trade")} over ${plural(candles.length, "hour")}` });
 
@@ -273,7 +288,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     ),
     ...note(
       "zoom_cap",
-      `A run fetches finer candles for at most ${MAX_ZOOM_FETCHES} hours, so ${plural(sim.unzoomed, "later trigger")} ${sim.unzoomed === 1 ? "was" : "were"} timed on ${sim.unzoomed === 1 ? "its" : "their"} hourly candle.`,
+      `A run fetches finer candles for at most ${MAX_ZOOM_FETCHES} hours, so ${plural(sim.unzoomed, "later trigger")} ${sim.unzoomed === 1 ? "was" : "were"} timed on ${sim.unzoomed === 1 ? "its" : "their"} ${minutes === null ? "hourly" : "minute"} candle.`,
       sim.unzoomed > 0,
     ),
   ];
@@ -301,5 +316,5 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
 export async function previewCandles(deps: ServerDeps, pool: PoolAddress, period: Period): Promise<Candle[]> {
   const known = must(await poolDetail(deps.api, { pool }), "the pool");
   const span = resolvePeriod(period, known.info.createdAt ?? 0, deps.now());
-  return span === null ? [] : hourlyCandles(deps.api, pool, span.from, span.to);
+  return span === null ? [] : poolCandles(deps.api, pool, "hour", span.from, span.to);
 }

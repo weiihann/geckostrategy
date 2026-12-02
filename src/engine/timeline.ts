@@ -568,12 +568,17 @@ export type Fine = { readonly candles: readonly Candle[]; readonly timing: Timin
  * means the hour decides alone. An empty second fetch leaves the minutes in charge.
  */
 export function fineCandles(zoom: Zoom, hour: Candle): Fine | null {
-  return (zoom.second === null ? null : spanning(zoom.second, hour, "second")) ?? (zoom.minute === null ? null : spanning(zoom.minute, hour, "minute"));
+  return (zoom.second === null ? null : spanning(zoom.second, hour, HOUR, "second")) ?? (zoom.minute === null ? null : spanning(zoom.minute, hour, HOUR, "minute"));
 }
 
-function spanning(all: readonly Candle[], hour: Candle, timing: Timing): Fine | null {
-  const end = hour[0] + HOUR;
-  const candles = all.filter((c) => c[0] >= hour[0] && c[0] < end);
+/** The 15-second candles fetched for a minute's hour that sit inside the minute and reproduce its range. */
+export function minuteSeconds(zoom: Zoom, minute: Candle): Fine | null {
+  return zoom.second === null ? null : spanning(zoom.second, minute, MINUTE_WIDTH, "second");
+}
+
+function spanning(all: readonly Candle[], bar: Candle, width: number, timing: Timing): Fine | null {
+  const end = bar[0] + width;
+  const candles = all.filter((c) => c[0] >= bar[0] && c[0] < end);
   if (candles.length === 0) return null;
   let high = 0;
   let low = Number.POSITIVE_INFINITY;
@@ -581,8 +586,8 @@ function spanning(all: readonly Candle[], hour: Candle, timing: Timing): Fine | 
     high = Math.max(high, c[2]);
     low = Math.min(low, c[3]);
   }
-  const spansHour = high >= hour[2] * (1 - RANGE_TOLERANCE) && low <= hour[3] * (1 + RANGE_TOLERANCE);
-  return spansHour ? { candles, timing } : null;
+  const spansBar = high >= bar[2] * (1 - RANGE_TOLERANCE) && low <= bar[3] * (1 + RANGE_TOLERANCE);
+  return spansBar ? { candles, timing } : null;
 }
 
 /**

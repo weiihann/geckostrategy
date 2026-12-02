@@ -8,7 +8,7 @@ import type { Progress } from "../../../../src/core/api";
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Period, Plan, Size } from "../../../../src/core/strategy";
-import { ledger, makeQuote, mergeNotes, timeline } from "../../../../src/engine";
+import { ledger, makeQuote, mergeNotes, sizeUsd, timeline } from "../../../../src/engine";
 import type { Intent, Ledger, Market, QuoteFn, Timeline, Zoom } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
 import type { DataSource } from "../source";
@@ -124,12 +124,12 @@ function simulate(
  * How the plan decides, and the hours it reads. A script loads the sandbox on first use and reads the history its
  * toolkit promises before the period.
  */
-async function decider(plan: Plan, span: Span, hourly: readonly Candle[]): Promise<{ decide: (market: Market) => Timeline; hourly: readonly Candle[] }> {
+async function decider(plan: Plan, span: Span, hourly: readonly Candle[], spend: (tsMs: number) => number): Promise<{ decide: (market: Market) => Timeline; hourly: readonly Candle[] }> {
   if (plan.kind === "rule") return { decide: (m) => timeline(plan.strategy, m), hourly };
   // Dynamic, so the QuickJS chunk and its 503 KB of wasm load only when a script runs.
-  const [{ scriptTimelineFn, SCRIPT_HISTORY_HOURS }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
-  const from = span.from - SCRIPT_HISTORY_HOURS * HOUR;
-  return { decide: scriptTimelineFn(await loadQuickJS(), plan.script.source), hourly: hourly.filter((c) => c[0] >= from) };
+  const [{ scriptTimelineFn, historyStart }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
+  const from = historyStart(span.from);
+  return { decide: scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes: null, sizeUsd: spend }), hourly: hourly.filter((c) => c[0] >= from) };
 }
 
 /** A short random id for the lab URL. */
@@ -208,6 +208,9 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         return { ok: false, error: { code: "token_not_found", message: `The demo bundles CoinGecko history for ${symbols} only.` } };
       }
       const { info } = token;
+      if (plan.kind === "script" && plan.script.timeframe === "minute") {
+        return { ok: false, error: { code: "no_data", message: "A minute program needs the live server. The demo bundles hourly candles only." } };
+      }
       if (normalized(named) !== info.symbol.toUpperCase() && normalized(named) !== info.name.toUpperCase() && named.trim() !== info.address) {
         return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${named}.` } };
       }
@@ -245,10 +248,11 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         total: candles.length,
       });
 
-      const { decide, hourly } = await decider(plan, span, all);
+      const sol = solPrice(unpackCandles(solFile));
+      const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
       let sim: Simulation;
       try {
-        sim = simulate(decide, size, span, hourly, supplyOf(info.supply), pricing.quote, solPrice(unpackCandles(solFile)));
+        sim = simulate(decide, size, span, hourly, supplyOf(info.supply), pricing.quote, sol);
       } catch (error) {
         // A script's own failure is an outcome the model loop can repair. Anything else is a bug.
         if (error instanceof ScriptError) return { ok: false, error: { code: "script_error", message: error.message } };

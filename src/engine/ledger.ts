@@ -1,10 +1,11 @@
 /**
  * Applies sizes and costs to the timeline's intents, in time order, and keeps the books.
  *
- * Tokens are the unit of account. A buy spends its size and receives (usd - feeUsd) / avgPrice tokens. A sell
- * offers `portion` of everything its position bought, or what is left for `rest`, and receives tokens * avgPrice -
- * feeUsd. A refused buy is a skip and its position never opens. A refused sell is a skip and the tokens are stuck:
- * the trade stays open and counts in every metric at its marked value, which after a rug is the loss it is.
+ * Tokens are the unit of account. A buy spends its own USD, else the run's size, and receives (usd - feeUsd) /
+ * avgPrice tokens. A sell offers `portion` of everything its position bought, or what is left for `rest`, and
+ * receives tokens * avgPrice - feeUsd. A refused buy is a skip and its position never opens. A refused sell is a skip
+ * and the tokens are stuck: the trade stays open and counts in every metric at its marked value, which after a rug is
+ * the loss it is.
  * Whatever is still held at the period end is never sold. It is marked at what selling all of it at the last close
  * would return, through the same quote with reason `period_end`: a gain nobody could collect is not counted.
  */
@@ -54,6 +55,12 @@ const newBook = (): Book => ({
   stuck: false,
 });
 
+/** The run's size in USD at a unix ms: what a buy spends when it names no amount. */
+export const sizeUsd =
+  (size: Size, solUsd: (ts: number) => number) =>
+  (ts: number): number =>
+    size.amount * (size.currency === "SOL" ? solUsd(ts) : 1);
+
 /**
  * Buying the size when the first candle closes and selling at the last close through the same quote function, in
  * percent. It buys at the first close for the reason `at_start` does: a new pool's first print is a seed trade.
@@ -63,7 +70,7 @@ function hold(size: Size, candles: readonly Candle[], quote: QuoteFn, solUsd: (t
   const last = candles.at(-1);
   if (first === undefined || last === undefined) return 0;
   const startMs = (first[0] + HOUR) * 1000;
-  const usd = size.amount * (size.currency === "SOL" ? solUsd(startMs) : 1);
+  const usd = sizeUsd(size, solUsd)(startMs);
   const buy: Intent = { position: 0, side: "buy", ts: startMs, reason: "entry", text: "", marketPrice: first[4], portion: null, timing: "hour", gap: false, ambiguous: false };
   const q = quote(buy, { usd });
   // A pool that refuses the size still has a price history, so the raw move stands in.
@@ -80,6 +87,7 @@ function exitValue(quote: QuoteFn, position: number, tokens: number, ts: number,
 }
 
 export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
+  const spend = sizeUsd(size, solUsd);
   const candles = periodCandles(market);
   const last = candles.at(-1);
   const lastClose = last?.[4] ?? 0;
@@ -110,7 +118,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       ...(intent.tag === undefined ? {} : { tag: intent.tag }),
     };
     if (intent.side === "buy") {
-      const usd = size.amount * (size.currency === "SOL" ? solUsd(intent.ts) : 1);
+      const usd = intent.usd ?? spend(intent.ts);
       const q = quote(intent, { usd });
       if (q.kind === "refused") {
         skips.push({ ts: intent.ts, side: "buy", cause: q.cause, text: q.text });

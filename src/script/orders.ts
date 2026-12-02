@@ -8,13 +8,15 @@ import { z } from "zod";
 const level = z.union([z.number().positive().finite(), z.strictObject({ fromEntry: z.number().gt(-100).lte(100_000) })]);
 const portion = z.union([z.number().gt(0).lte(1), z.literal("rest")]);
 const tag = z.string().max(40).optional();
+/** USD a buy spends. Without it the buy spends the run's size. */
+const usd = z.number().positive().finite().optional();
 
 export const OrderSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("buy"), tag }),
+  z.strictObject({ type: z.literal("buy"), usd, tag }),
   z.strictObject({ type: z.literal("sell"), portion, tag }),
-  z.strictObject({ type: z.literal("buy_limit"), price: level, tag }),
-  z.strictObject({ type: z.literal("buy_stop"), price: level, tag }),
-  z.strictObject({ type: z.literal("buy_dip"), pct: z.number().positive().lt(100), high: z.number().positive().finite(), tag }),
+  z.strictObject({ type: z.literal("buy_limit"), price: level, usd, tag }),
+  z.strictObject({ type: z.literal("buy_stop"), price: level, usd, tag }),
+  z.strictObject({ type: z.literal("buy_dip"), pct: z.number().positive().lt(100), high: z.number().positive().finite(), usd, tag }),
   z.strictObject({ type: z.literal("sell_limit"), price: level, portion, tag }),
   z.strictObject({ type: z.literal("sell_stop"), price: level, tag }),
   z.strictObject({ type: z.literal("trailing_stop"), pct: z.number().positive().lt(100), tag }),

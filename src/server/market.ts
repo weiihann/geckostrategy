@@ -1,6 +1,6 @@
 /**
- * A run's market data: the period in whole UTC hours, hourly candles, the zoom loop that feeds the engine finer
- * candles, and the SOL price for SOL sizes.
+ * A run's market data: the period in whole UTC hours, hourly or minute candles, the zoom loop that feeds the engine
+ * finer candles, and the SOL price for SOL sizes.
  */
 import type { Candle } from "../core/result";
 import type { Period } from "../core/strategy";
@@ -48,11 +48,12 @@ export function resolvePeriod(period: Period, createdAtMs: number, nowMs: number
   return from < to ? { from, to, clamped: start < created } : null;
 }
 
-/** Every hourly USD candle with `from <= ts < to`, oldest first. A walk that stops short is an error, never a shorter run. */
-export async function hourlyCandles(api: CoinGeckoGet, pool: PoolAddress, from: number, to: number): Promise<Candle[]> {
-  const maxPages = Math.ceil((to - from) / HOUR / 1000) + 1;
-  const range = must(await poolOhlcvBetween(api, { pool, timeframe: "hour", currency: "usd", from, to, maxPages }), "hourly candles");
-  if (!range.complete) throw new UpstreamError(`CoinGecko stopped returning hourly candles after ${range.candles.length}.`);
+/** Every hourly or minute USD candle with `from <= ts < to`, oldest first. A walk that stops short is an error, never a shorter run. */
+export async function poolCandles(api: CoinGeckoGet, pool: PoolAddress, timeframe: "hour" | "minute", from: number, to: number): Promise<Candle[]> {
+  const name = timeframe === "hour" ? "hourly" : "minute";
+  const maxPages = Math.ceil((to - from) / (timeframe === "hour" ? HOUR : 60) / 1000) + 1;
+  const range = must(await poolOhlcvBetween(api, { pool, timeframe, currency: "usd", from, to, maxPages }), `${name} candles`);
+  if (!range.complete) throw new UpstreamError(`CoinGecko stopped returning ${name} candles after ${range.candles.length}.`);
   return range.candles;
 }
 
@@ -165,7 +166,7 @@ export async function solPrices(api: CoinGeckoGet, from: number, to: number): Pr
   const pools = must(await tokenPools(api, { token: WSOL }, { maxAgeMs: DAY_MS }), "SOL's pools");
   const deepest = pools.filter((p) => p.baseToken === WSOL).sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0];
   if (deepest === undefined) throw new UpstreamError("CoinGecko lists no pool that prices SOL.");
-  const candles = await hourlyCandles(api, deepest.pool, from - HOUR, to);
+  const candles = await poolCandles(api, deepest.pool, "hour", from - HOUR, to);
   const first = candles[0];
   if (first === undefined) throw new UpstreamError("CoinGecko has no SOL candles for the period.");
   return (tsMs) => {

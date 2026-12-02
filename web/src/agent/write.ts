@@ -4,8 +4,8 @@
  */
 import type { Progress } from "../../../src/core/api";
 import type { RunOutcome } from "../../../src/core/result";
-import { DEFAULT_PERIOD, DEFAULT_SIZE, ScriptSchema } from "../../../src/core/strategy";
-import type { Defaulted, Script } from "../../../src/core/strategy";
+import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, ScriptSchema } from "../../../src/core/strategy";
+import type { Defaulted, Period, Script } from "../../../src/core/strategy";
 import { z } from "zod";
 import { createMessage, ToolUseSchema, type Fetcher, type ToolUse, type Turn, type UserBlock } from "./anthropic";
 import type { AgentSettings } from "./key";
@@ -41,9 +41,10 @@ type Read =
 function read(input: unknown): Read {
   const submit = SubmitSchema.safeParse(input);
   if (!submit.success) return { kind: "invalid", error: z.prettifyError(submit.error) };
-  const { token, source, summary, assumptions, size, period, cannot } = submit.data;
+  const { token, source, summary, assumptions, size, period, timeframe, cannot } = submit.data;
   if (cannot !== undefined && cannot.trim() !== "") return { kind: "cannot", text: cannot.trim() };
-  const script = ScriptSchema.safeParse({ token, source, summary, assumptions, size: size ?? DEFAULT_SIZE, period: period ?? DEFAULT_PERIOD });
+  const fallback: Period = timeframe === "minute" ? { type: "last_days", days: MINUTE_MAX_DAYS } : DEFAULT_PERIOD;
+  const script = ScriptSchema.safeParse({ token, source, summary, assumptions, size: size ?? DEFAULT_SIZE, period: period ?? fallback, ...(timeframe === undefined ? {} : { timeframe }) });
   if (!script.success) return { kind: "invalid", error: z.prettifyError(script.error) };
   const defaulted: Defaulted[] = [];
   if (size === undefined) defaulted.push("size");

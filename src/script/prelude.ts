@@ -1,4 +1,4 @@
-import type { Bar, Bars, Level, Line, OrderOptions, Position, SellOptions, Source, Ta, Toolkit } from "./toolkit";
+import type { Bar, Bars, BuyOptions, Level, Line, OrderOptions, Position, SellOptions, Source, Ta, Toolkit } from "./toolkit";
 
 /**
  * The toolkit's runtime inside the sandbox. Its source text is injected as it is, so the body may reference nothing
@@ -7,14 +7,15 @@ import type { Bar, Bars, Level, Line, OrderOptions, Position, SellOptions, Sourc
  * Look-ahead is impossible by construction: the host hands bars in through `__push` only once they have closed, and
  * no other data enters. Indicators are computed here, incrementally, from those bars alone.
  *
- * Installs `__push(json)`, which appends closed bars as `[time, open, high, low, close, volume]` rows, and
- * `__step(now, positionJson, positions, event)`, which calls the script's `__onBar` at an hour's open or its
- * `__onFill` after a fill, and returns its orders as JSON.
+ * Installs `__push(barsJson, daysJson)`, which appends closed bars and closed UTC days as
+ * `[time, open, high, low, close, volume]` rows, and `__step(now, positionJson, positions, event)`, which calls the
+ * script's `__onBar` at a bar's open or its `__onFill` after a fill, and returns its orders as JSON.
  */
 export function installRuntime(g: Record<string, unknown>, maxOrders: number, supply: number | null): void {
   const MAX_INDICATORS = 64;
   const MAX_PERIOD = 10_000;
   const bars: Bar[] = [];
+  const days: Bar[] = [];
   const cols: Record<Source, number[]> = { open: [], high: [], low: [], close: [], volume: [] };
 
   interface Indicator {
@@ -180,30 +181,39 @@ export function installRuntime(g: Record<string, unknown>, maxOrders: number, su
     },
   });
 
-  const history: Bars = Object.freeze({
-    get length() {
-      return bars.length;
-    },
-    at(barsAgo: number) {
-      return bars[bars.length - 1 - barsAgo];
-    },
-  });
+  const seriesOf = (list: Bar[]): Bars =>
+    Object.freeze({
+      get length() {
+        return list.length;
+      },
+      at(barsAgo: number) {
+        return list[list.length - 1 - barsAgo];
+      },
+    });
+  const history = seriesOf(bars);
+  const daily = seriesOf(days);
 
-  g.__push = (json: string): void => {
+  const rowsOf = (json: string): Bar[] => {
     const rows: unknown = JSON.parse(json);
     if (!Array.isArray(rows)) throw new TypeError("bars must be an array");
-    for (const row of rows) {
+    return rows.map((row: unknown) => {
       if (!Array.isArray(row)) throw new TypeError("a bar must be an array");
       const [time, open, high, low, close, volume] = row;
-      const bar: Bar = Object.freeze({ time, open, high, low, close, volume });
+      return Object.freeze({ time, open, high, low, close, volume });
+    });
+  };
+
+  g.__push = (barsJson: string, daysJson: string): void => {
+    for (const bar of rowsOf(barsJson)) {
       bars.push(bar);
-      cols.open.push(open);
-      cols.high.push(high);
-      cols.low.push(low);
-      cols.close.push(close);
-      cols.volume.push(volume);
+      cols.open.push(bar.open);
+      cols.high.push(bar.high);
+      cols.low.push(bar.low);
+      cols.close.push(bar.close);
+      cols.volume.push(bar.volume);
       for (const ind of indicators.values()) ind.update(bars.length - 1);
     }
+    days.push(...rowsOf(daysJson));
   };
 
   const copyLevel = (price: Level): Level => (typeof price === "number" ? price : { fromEntry: price.fromEntry });
@@ -219,25 +229,27 @@ export function installRuntime(g: Record<string, unknown>, maxOrders: number, su
     }
     const orders: Record<string, unknown>[] = [];
     let open = true;
-    const place = (order: Record<string, unknown>, options: OrderOptions | undefined): void => {
+    const place = (order: Record<string, unknown>, options: BuyOptions | undefined): void => {
       if (!open) throw new Error("Orders can be placed only while the script's call runs.");
       if (orders.length >= maxOrders) throw new RangeError(`A script places at most ${maxOrders} orders per call.`);
       if (options?.tag !== undefined) order.tag = String(options.tag);
+      if (options?.usd !== undefined) order.usd = options.usd;
       orders.push(order);
     };
     const t: Toolkit = Object.freeze({
       now,
       bar: bars[bars.length - 1],
       bars: history,
+      daily,
       position,
       positions,
       supply,
       ta,
-      buy: (options?: OrderOptions) => place({ type: "buy" }, options),
+      buy: (options?: BuyOptions) => place({ type: "buy" }, options),
       sell: (options?: SellOptions) => place({ type: "sell", portion: options?.portion ?? "rest" }, options),
-      buyLimit: (price: Level, options?: OrderOptions) => place({ type: "buy_limit", price: copyLevel(price) }, options),
-      buyStop: (price: Level, options?: OrderOptions) => place({ type: "buy_stop", price: copyLevel(price) }, options),
-      buyDip: (pct: number, high: number, options?: OrderOptions) => place({ type: "buy_dip", pct, high }, options),
+      buyLimit: (price: Level, options?: BuyOptions) => place({ type: "buy_limit", price: copyLevel(price) }, options),
+      buyStop: (price: Level, options?: BuyOptions) => place({ type: "buy_stop", price: copyLevel(price) }, options),
+      buyDip: (pct: number, high: number, options?: BuyOptions) => place({ type: "buy_dip", pct, high }, options),
       sellLimit: (price: Level, options?: SellOptions) => place({ type: "sell_limit", price: copyLevel(price), portion: options?.portion ?? "rest" }, options),
       sellStop: (price: Level, options?: OrderOptions) => place({ type: "sell_stop", price: copyLevel(price) }, options),
       trailingStop: (pct: number, options?: OrderOptions) => place({ type: "trailing_stop", pct }, options),

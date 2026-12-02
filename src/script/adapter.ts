@@ -3,14 +3,15 @@
  * `zoom` with the hours it needs finer candles for, or `done` with the intents and notes, so the server's zoom loop,
  * the ledger and the cost model take a script's run as they take a strategy's.
  *
- * The walk mirrors src/engine/timeline.ts and shares its fill helpers. At each hour's open the script's `onBar` places
- * the orders that rest through the hour. The hour is decided on its finest candles: market orders at the next open,
- * sells before buys at an open, the stop first when two sells share a candle, a buy inside a candle leaving its sells
- * for the next one, a re-entry waiting for a later candle than the one that closed the position. A script that
- * exports `onFill` is called again right after each fill and its orders replace the resting ones, which is how a rule
- * re-arms inside the hour as the engine's `every_time` does. When an order fills inside an hour with no minute
- * candles, the walk asks for them. When the order of two fills inside the hour decides what happens next, it stops
- * there. Every round replays the script from the first bar in a fresh sandbox, so what the script decides always
+ * The walk mirrors src/engine/timeline.ts and shares its fill helpers. At each bar's open the script's `onBar` places
+ * the orders that rest through the bar. A bar is an hour, or a minute for a minute program. The bar is decided on its
+ * finest candles: market orders at the next open, sells before buys at an open, the stop first when two sells share
+ * a candle, a buy inside a candle leaving its sells for the next one, a re-entry waiting for a later candle than the
+ * one that closed the position. A script that exports `onFill` is called again right after each fill and its orders
+ * replace the resting ones, which is how a rule re-arms inside the bar as the engine's `every_time` does. When an
+ * order fills inside an hour with no minute candles, the walk asks for them. When the order of two fills inside a bar
+ * decides what happens next, it stops there and asks for finer candles: minutes for an hour, 15-second candles for a
+ * minute. Every round replays the script from the first bar in a fresh sandbox, so what the script decides always
  * matches the candles the engine has.
  */
 import type { QuickJSWASMModule } from "quickjs-emscripten-core";
@@ -19,16 +20,31 @@ import type { Candle, FillReason, Note } from "../core/result";
 import { MAX_INTENTS, type Portion } from "../core/strategy";
 import type { Intent, Market, Timeline, ZoomRequest } from "../engine/api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "../engine/notes";
-import { fineCandles, reach, trailHit, type Direction, type Fine, type Hit } from "../engine/timeline";
+import { fineCandles, minuteSeconds, reach, trailHit, type Direction, type Fine, type Hit } from "../engine/timeline";
 import { ScriptError } from "./error";
 import type { Order } from "./orders";
 import { DEFAULT_MS, limitsFrom, openSandbox, type Sandbox } from "./sandbox";
 import type { Level, Position as PositionView } from "./toolkit";
 
+const MINUTE = 60;
 const HOUR = 3600;
+const DAY = 86_400;
 const CLOSED = 1 - 1e-9;
-/** Hours of history a script's first call sees before the period starts, as `toolkit.ts` promises. */
-export const SCRIPT_HISTORY_HOURS = 30 * 24;
+/** Days of hourly bars, and so of `t.daily`, a script sees before the period, as `toolkit.ts` promises. */
+const HISTORY_DAYS = 30;
+/** Minute bars a minute program sees before the period: one day. */
+export const MINUTE_HISTORY = 1_440;
+
+/** Unix seconds a script's hourly history starts: 30 days before the period, at a UTC midnight so the first day is whole. */
+export const historyStart = (from: number): number => Math.floor(from / DAY) * DAY - HISTORY_DAYS * DAY;
+
+/** What a script's walk needs beside the market. */
+export interface ScriptRun {
+  /** The bars `onBar` runs on. Null runs on the market's hourly candles; a minute program gets its minute candles. */
+  readonly minutes: readonly Candle[] | null;
+  /** USD the run's size spends at a unix ms. A buy that names no amount weighs this much in the entry price. */
+  readonly sizeUsd: (tsMs: number) => number;
+}
 
 type Timing = Intent["timing"];
 type Class = "stop" | "tp" | "time";
@@ -46,7 +62,9 @@ interface Live {
 interface Position {
   readonly n: number;
   readonly firstTs: number;
-  invSum: number;
+  /** USD every buy spent, and the tokens that bought at market price, so `usd / tokens` is the entry price. */
+  usd: number;
+  tokens: number;
   buys: number;
   high: number;
   sold: number;
@@ -60,6 +78,7 @@ interface State {
   readonly intents: Intent[];
   ambiguous: boolean;
   capped: boolean;
+  readonly sizeUsd: (tsMs: number) => number;
 }
 
 interface Sell extends Hit {
@@ -91,7 +110,9 @@ interface Plan {
 interface View {
   readonly candle: Candle;
   readonly timing: Timing;
-  /** An hour with no trade, priced at the last close. Only market orders fill in it. */
+  /** A whole bar of the walk, decided without finer candles. A market order placed after a fill fills inside it. */
+  readonly bar: boolean;
+  /** A bar with no trade, priced at the last close. Only market orders fill in it. */
   readonly quiet: boolean;
 }
 
@@ -107,9 +128,13 @@ function priceOf(level: Level, avg: number | null): number | null {
   return avg === null ? null : avg * (1 + level.fromEntry / 100);
 }
 
+const entryOf = (pos: Position): number => pos.usd / pos.tokens;
+/** USD a buy order spends when it fills at unix seconds `ts`. */
+const spendOf = (st: State, o: Order, ts: number): number => ("usd" in o && o.usd !== undefined ? o.usd : st.sizeUsd(ts * 1000));
+
 function sellHits(pos: Position, live: readonly Live[], v: View): Sell[] {
   const [, open, high] = v.candle;
-  const avg = pos.buys / pos.invSum;
+  const avg = entryOf(pos);
   const out: Sell[] = [];
   for (const l of live) {
     if (l.spent) continue;
@@ -161,7 +186,7 @@ function buyHit(st: State, live: readonly Live[], v: View, held: boolean): Buy |
     if (!l.spent && l.fresh && l.order.type === "buy") return { live: l, price: open, gap: false, atOpen: true, reason: "signal", text: marketText("bought", l.order, v), undecided: false };
   }
   if (held || v.quiet) return null;
-  const avg = st.pos === null ? null : st.pos.buys / st.pos.invSum;
+  const avg = st.pos === null ? null : entryOf(st.pos);
   for (const l of live) {
     const o = l.order;
     if (l.spent) continue;
@@ -188,11 +213,11 @@ function buyHit(st: State, live: readonly Live[], v: View, held: boolean): Buy |
 }
 
 /**
- * Whether a sell resting now could fire later in the candle, after a buy at `price` opened or grew the position.
- * `gone` are the sells at the open, which leave `held`, or nothing when they close the position.
+ * Whether a sell resting now could fire later in the candle, after a buy of `usd` at `price` opened or grew the
+ * position. `gone` are the sells at the open, which leave `held`, or nothing when they close the position.
  */
-function sellsAfterBuy(held: Position | null, gone: readonly Sell[], live: readonly Live[], price: number, v: View): boolean {
-  const avg = held === null ? price : (held.buys + 1) / (held.invSum + 1 / price);
+function sellsAfterBuy(held: Position | null, gone: readonly Sell[], live: readonly Live[], price: number, usd: number, v: View): boolean {
+  const avg = held === null ? price : (held.usd + usd) / (held.tokens + usd / price);
   const high = held === null ? price : Math.max(held.high, price);
   for (const l of live) {
     if (l.spent || gone.some((s) => s.live === l)) continue;
@@ -208,8 +233,8 @@ function sellsAfterBuy(held: Position | null, gone: readonly Sell[], live: reado
 
 /** Whether orders placed after a fill in this candle would fill in what is left of it, which only finer candles tell. */
 function reachesRest(st: State, live: readonly Live[], v: View): boolean {
-  // A market order fills at the next candle's open: inside the hour when the hour is one candle, else after this one.
-  const resting = v.timing === "hour" ? live : live.filter((l) => !isMarket(l.order));
+  // A market order fills at the next candle's open: inside the bar when the bar is one candle, else after this one.
+  const resting = v.bar ? live : live.filter((l) => !isMarket(l.order));
   if (buyHit(st, resting, v, false) !== null) return true;
   const pos = st.pos;
   if (pos === null) return false;
@@ -256,7 +281,7 @@ function evaluate(st: State, live: readonly Live[], v: View): Plan {
     // The buy at the open comes first; a sell later in the candle waits for the next one.
     inner = [];
     critical = true;
-  } else if (buy !== null && (!buy.atOpen || v.timing === "hour") && sellsAfterBuy(heldAfter(st.pos, sells), sells, live, buy.price, v)) {
+  } else if (buy !== null && (!buy.atOpen || v.bar) && sellsAfterBuy(heldAfter(st.pos, sells), sells, live, buy.price, spendOf(st, buy.live.order, v.candle[0]), v)) {
     critical = true;
   }
 
@@ -304,9 +329,13 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
   const buy = plan.buy;
   if (buy !== null && !st.capped) {
     buy.live.spent = true;
-    st.pos ??= { n: ++st.positions, firstTs: ts, invSum: 0, buys: 0, high: buy.price, sold: 0, filled: [] };
+    const o = buy.live.order;
+    const own = "usd" in o ? o.usd : undefined;
+    const usd = own ?? st.sizeUsd(ts * 1000);
+    st.pos ??= { n: ++st.positions, firstTs: ts, usd: 0, tokens: 0, buys: 0, high: buy.price, sold: 0, filled: [] };
     const pos = st.pos;
-    pos.invSum += 1 / buy.price;
+    pos.usd += usd;
+    pos.tokens += usd / buy.price;
     pos.buys += 1;
     pos.high = Math.max(pos.high, buy.price);
     if (buy.live.order.tag !== undefined) pos.filled.push(buy.live.order.tag);
@@ -317,6 +346,7 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
       reason: buy.reason,
       text: buy.text,
       ...tagOf(buy.live.order),
+      ...(own === undefined ? {} : { usd: own }),
       marketPrice: buy.price,
       portion: null,
       timing: v.timing,
@@ -335,7 +365,19 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
 
 function positionView(pos: Position | null): PositionView | null {
   if (pos === null) return null;
-  return { n: pos.n, entryPrice: pos.buys / pos.invSum, buys: pos.buys, openedAt: pos.firstTs, high: pos.high, sold: Math.min(1, pos.sold), filled: [...pos.filled] };
+  return { n: pos.n, entryPrice: entryOf(pos), buys: pos.buys, openedAt: pos.firstTs, high: pos.high, sold: Math.min(1, pos.sold), filled: [...pos.filled] };
+}
+
+/** UTC days rolled up from hourly candles, oldest first, each keyed by its midnight. */
+function dailyBars(hourly: readonly Candle[]): Candle[] {
+  const days: Candle[] = [];
+  for (const [ts, open, high, low, close, volume] of hourly) {
+    const day = ts - (ts % DAY);
+    const last = days.at(-1);
+    if (last === undefined || last[0] !== day) days.push([day, open, high, low, close, volume]);
+    else days[days.length - 1] = [day, last[1], Math.max(last[2], high), Math.min(last[3], low), close, last[5] + volume];
+  }
+  return days;
 }
 
 /**
@@ -343,20 +385,27 @@ function positionView(pos: Position | null): PositionView | null {
  * same, so the caller loops it exactly as it loops `timeline`. A script that fails throws a ScriptError that names the
  * call it failed in.
  */
-export function scriptTimeline(open: () => Sandbox, market: Market): Timeline {
-  const hourly = market.hourly;
-  const start = Math.max(0, hourly.findIndex((c) => c[0] + HOUR > market.from));
-  const endIndex = hourly.findIndex((c) => c[0] >= market.to);
-  const end = endIndex === -1 ? hourly.length : endIndex;
-  const st: State = { pos: null, positions: 0, closedAt: Number.NEGATIVE_INFINITY, intents: [], ambiguous: false, capped: false };
+export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptRun): Timeline {
+  const bars = run.minutes ?? market.hourly;
+  const width = run.minutes === null ? HOUR : MINUTE;
+  const timing: Timing = run.minutes === null ? "hour" : "minute";
+  const days = dailyBars(market.hourly);
+  const start = Math.max(0, bars.findIndex((c) => c[0] + width > market.from));
+  const endIndex = bars.findIndex((c) => c[0] >= market.to);
+  const end = endIndex === -1 ? bars.length : endIndex;
+  const st: State = { pos: null, positions: 0, closedAt: Number.NEGATIVE_INFINITY, intents: [], ambiguous: false, capped: false, sizeUsd: run.sizeUsd };
   const requests: ZoomRequest[] = [];
   const sandbox = open();
   let pushed = 0;
-  /** Calls the script with every bar before candle `i` and returns its orders, resting from now. */
+  let pushedDays = 0;
+  /** Calls the script with every bar before candle `i` and every day ended by now, and returns its orders, resting from now. */
   const call = (now: number, i: number, event: "bar" | "fill"): Live[] => {
     try {
-      sandbox.push(hourly.slice(pushed, i));
+      let closed = pushedDays;
+      while (closed < days.length && days[closed]![0] + DAY <= now) closed++;
+      sandbox.push(bars.slice(pushed, i), days.slice(pushedDays, closed));
       pushed = i;
+      pushedDays = closed;
       return sandbox.step(now, positionView(st.pos), st.positions, event).map((order) => ({ order, spent: false, fresh: true, high: order.type === "buy_dip" ? order.high : 0 }));
     } catch (error) {
       if (error instanceof ScriptError && error.call === null) throw new ScriptError(error.kind, error.detail, { now, event });
@@ -364,11 +413,11 @@ export function scriptTimeline(open: () => Sandbox, market: Market): Timeline {
     }
   };
 
-  /** Walks one hour on its finer candles. Answers "second" when two fills share a minute and seconds were never fetched. */
+  /** Walks one bar on its finer candles. Answers "second" when two fills share a minute and seconds were never fetched. */
   const walkFine = (first: Live[], fine: Fine, askSeconds: boolean, i: number): "second" | undefined => {
     let live = first;
     for (const c of fine.candles) {
-      const v: View = { candle: c, timing: fine.timing, quiet: false };
+      const v: View = { candle: c, timing: fine.timing, bar: false, quiet: false };
       const plan = evaluate(st, live, v);
       if (plan.critical && fine.timing === "minute" && askSeconds) return "second";
       if (apply(st, live, plan, v) && sandbox.reacts && !st.capped) {
@@ -382,40 +431,44 @@ export function scriptTimeline(open: () => Sandbox, market: Market): Timeline {
 
   try {
     for (let i = start; i <= end && !st.capped; i++) {
-      // The clock runs through hours with no trade, as in the engine: market orders fill at the last traded price.
-      const prev = i > start ? hourly[i - 1] : undefined;
-      const until = i < end ? hourly[i]![0] : market.to;
-      for (let now = (prev?.[0] ?? until) + HOUR; prev !== undefined && now < until && !st.capped; now += HOUR) {
+      // The clock runs through bars with no trade, as in the engine: market orders fill at the last traded price.
+      const prev = i > start ? bars[i - 1] : undefined;
+      const until = i < end ? bars[i]![0] : market.to;
+      for (let now = (prev?.[0] ?? until) + width; prev !== undefined && now < until && !st.capped; now += width) {
         const live = call(now, i, "bar").filter((l) => isMarket(l.order));
         const close = prev[4];
-        const v: View = { candle: [now, close, close, close, close, 0], timing: "hour", quiet: true };
+        const v: View = { candle: [now, close, close, close, close, 0], timing, bar: true, quiet: true };
         if (live.length > 0 && apply(st, live, evaluate(st, live, v), v) && sandbox.reacts) call(now, i, "fill");
       }
-      const hour = hourly[i];
-      if (i === end || hour === undefined || st.capped) break;
-      const live = call(hour[0], i, "bar");
+      const bar = bars[i];
+      if (i === end || bar === undefined || st.capped) break;
+      const live = call(bar[0], i, "bar");
       if (live.length === 0) {
-        if (st.pos !== null) st.pos.high = Math.max(st.pos.high, hour[2]);
+        if (st.pos !== null) st.pos.high = Math.max(st.pos.high, bar[2]);
         continue;
       }
-      const zoom = market.zoom.get(hour[0]);
-      const fine = zoom === undefined ? null : fineCandles(zoom, hour);
+      // An hour zooms to minutes, then 15-second candles. A minute zooms to the 15-second candles of its hour.
+      const hour = bar[0] - (bar[0] % HOUR);
+      const zoom = market.zoom.get(hour);
+      const fine = zoom === undefined ? null : run.minutes === null ? fineCandles(zoom, bar) : minuteSeconds(zoom, bar);
       if (zoom !== undefined && fine !== null) {
-        if (walkFine(live, fine, zoom.second === null, i) === "second") {
-          requests.push({ hour: hour[0], timing: "second" });
+        if (walkFine(live, fine, run.minutes === null && zoom.second === null, i) === "second") {
+          requests.push({ hour, timing: "second" });
           return { kind: "zoom", requests };
         }
         continue;
       }
-      const v: View = { candle: hour, timing: "hour", quiet: false };
+      const v: View = { candle: bar, timing, bar: true, quiet: false };
       const plan = evaluate(st, live, v);
-      const canZoom = zoom === undefined || zoom.minute === null;
+      const finer = run.minutes === null ? "minute" : "second";
+      const canZoom = zoom === undefined || zoom[finer] === null;
       const filled = apply(st, live, plan, v);
-      // Orders placed after a fill rest only for what is left of the hour, which the hour alone cannot time.
-      const rest = filled && sandbox.reacts && !st.capped ? call(hour[0], i, "fill") : [];
+      // Orders placed after a fill rest only for what is left of the bar, which the bar alone cannot time.
+      const rest = filled && sandbox.reacts && !st.capped ? call(bar[0], i, "fill") : [];
       const critical = plan.critical || reachesRest(st, rest, v);
-      if (canZoom && (plan.inside || critical)) {
-        requests.push({ hour: hour[0], timing: "minute" });
+      // A fill inside an hour is timed to its minute. A fill inside a minute needs seconds only when the order decides.
+      if (canZoom && (critical || (plan.inside && run.minutes === null))) {
+        requests.push({ hour, timing: finer });
         if (critical) return { kind: "zoom", requests };
       }
     }
@@ -441,7 +494,7 @@ export const RUN_MS = 10_000;
  * The script's timeline for a zoom loop. Each pass replays the script and gets `passMs`, and all passes of one run
  * share `runMs`. Neither counts the time the loop spends fetching finer candles between passes.
  */
-export function scriptTimelineFn(qjs: QuickJSWASMModule, source: string, passMs = DEFAULT_MS, runMs = RUN_MS): (market: Market) => Timeline {
+export function scriptTimelineFn(qjs: QuickJSWASMModule, source: string, run: ScriptRun, passMs = DEFAULT_MS, runMs = RUN_MS): (market: Market) => Timeline {
   let left = runMs;
   let passes = 0;
   return (market) => {
@@ -449,10 +502,10 @@ export function scriptTimelineFn(qjs: QuickJSWASMModule, source: string, passMs 
     passes += 1;
     const limits =
       left < passMs
-        ? limitsFrom(started, left, `The run used its ${runMs / 1000} s of script time over ${passes} passes, one per hour timed on finer candles. Do less work per bar.`)
+        ? limitsFrom(started, left, `The run used its ${runMs / 1000} s of script time over ${passes} passes, one per bar timed on finer candles. Do less work per bar.`)
         : limitsFrom(started, passMs);
     try {
-      return scriptTimeline(() => openSandbox(qjs, source, market.supply?.tokens ?? null, limits), market);
+      return scriptTimeline(() => openSandbox(qjs, source, market.supply?.tokens ?? null, limits), market, run);
     } finally {
       left = Math.max(0, left - (Date.now() - started));
     }

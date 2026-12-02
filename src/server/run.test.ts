@@ -155,6 +155,30 @@ describe("a script run", () => {
     expect(outcome.error.message).toContain(`(t.now ${hour(3)}): TypeError:`);
     expect(outcome.error.message).toContain("script.js:2");
   });
+
+  test("a minute program over more than 14 days is refused before any candle is fetched", async () => {
+    const { deps, minuteQueries } = scene({ hourly: HOURLY, createdAt: T0 - 60 * 86_400_000 });
+    const pool = poolAddress.parse(POOL);
+    const minute = (days: number): Plan => ({
+      kind: "script",
+      script: {
+        token: "TEST",
+        source: "export default function onBar(t) { if (t.positions === 0) t.buy(); }",
+        summary: ["A minute script."],
+        assumptions: [],
+        size: { amount: 1000, currency: "USD" },
+        period: { type: "last_days", days },
+        timeframe: "minute",
+      },
+    });
+    const refused = await runPlan(deps, { plan: minute(15), defaulted: [], pool }, () => {});
+    expect(refused).toEqual({ ok: false, error: { code: "invalid_strategy", message: expect.stringContaining("at most 14 days, and this period is 15 days") } });
+    expect(minuteQueries).toHaveLength(0);
+
+    const ran = await runPlan(deps, { plan: minute(14), defaulted: [], pool }, () => {});
+    expect(ran.ok).toBe(true);
+    expect(minuteQueries.map((q) => q.get("limit"))).toContain("1000");
+  });
 });
 
 describe("a run's bounds", () => {

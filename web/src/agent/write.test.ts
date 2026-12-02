@@ -79,6 +79,16 @@ describe("writeScript", () => {
     expect(sent[0]!.body.messages).toEqual([{ role: "user", content: req.sentence }]);
   });
 
+  test("a minute timeframe reaches the script, and with no period the run covers the last 14 days", async () => {
+    const { fetch } = fakeFetch([toolReply(script({ timeframe: "minute" }))]);
+    const { req, runs } = request(fetch, [noData]);
+    await writeScript(req);
+
+    expect(runs[0]!.script.timeframe).toBe("minute");
+    expect(runs[0]!.script.period).toEqual({ type: "last_days", days: 14 });
+    expect(runs[0]!.defaulted).toEqual(["size", "period"]);
+  });
+
   test("a refusal through `cannot` comes back as the model's words, and nothing runs", async () => {
     const text = "Holder counts aren't in the data. I can test a volume spike instead.";
     const { fetch } = fakeFetch([toolReply({ token: "BONK", source: "", summary: [], assumptions: [], cannot: text })]);

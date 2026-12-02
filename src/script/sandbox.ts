@@ -38,9 +38,9 @@ const MAX_DETAIL = 400;
 
 /** One fresh run of a script: its own heap, its own toolkit state. */
 export interface Sandbox {
-  /** Hands the script bars that have just closed. */
-  push(candles: readonly Candle[]): void;
-  /** Calls the script's `onBar` at an hour's open, or its `onFill` after a fill, and returns the orders it placed. */
+  /** Hands the script bars and UTC days that have just closed. */
+  push(bars: readonly Candle[], days: readonly Candle[]): void;
+  /** Calls the script's `onBar` at a bar's open, or its `onFill` after a fill, and returns the orders it placed. */
   step(now: number, position: Position | null, positions: number, event: "bar" | "fill"): readonly Order[];
   /** The script exports `onFill`, so it places orders again after each fill. */
   readonly reacts: boolean;
@@ -169,8 +169,8 @@ export function openSandbox(qjs: QuickJSWASMModule, source: string, supply: numb
 
   return {
     reacts,
-    push(candles) {
-      if (candles.length > 0) call(pushFn, [ctx.newString(JSON.stringify(candles))]);
+    push(bars, days) {
+      if (bars.length > 0 || days.length > 0) call(pushFn, [ctx.newString(JSON.stringify(bars)), ctx.newString(JSON.stringify(days))]);
     },
     step(now, position, positions, event) {
       const out = call(stepFn, [ctx.newNumber(now), ctx.newString(JSON.stringify(position)), ctx.newNumber(positions), ctx.newString(event)]);

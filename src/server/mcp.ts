@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { RunResult } from "../core/result";
-import { DEFAULT_PERIOD, DEFAULT_SIZE, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted } from "../core/strategy";
+import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
 import type { ServerDeps } from "./deps";
@@ -29,9 +29,9 @@ const RSI_EXAMPLE = [
   "}",
 ].join("\n");
 
-const INSTRUCTIONS = `GeckoStrategy tests one trader's idea on one Solana token's real hourly CoinGecko prices, after fees and price impact. Call describe_toolkit first. It explains how to write the idea as a program and run it.`;
+const INSTRUCTIONS = `GeckoStrategy tests one trader's idea on one Solana token's real CoinGecko prices, after fees and price impact. Call describe_toolkit first. It explains how to write the idea as a program and run it.`;
 
-const GUIDE = `GeckoStrategy tests one trader's idea on one Solana token's real hourly CoinGecko prices, after fees and price impact. You write the idea as a strategy program and run it here.
+const GUIDE = `GeckoStrategy tests one trader's idea on one Solana token's real CoinGecko prices, after fees and price impact. You write the idea as a strategy program and run it here.
 
 Workflow
 1. Read this once.
@@ -42,8 +42,11 @@ Workflow
 
 The program
 - Write plain JavaScript. No TypeScript, no type annotations, no imports, no require.
-- Export \`default function onBar(t)\`. Export \`onFill(t)\` only when the idea must act inside the hour right after a fill.
-- onBar runs at the open of every hour and sees closed hourly bars only. \`t.bar\` is the last closed bar. The bar still forming is never visible.
+- Export \`default function onBar(t)\`. Export \`onFill(t)\` only when the idea must act inside the bar right after a fill.
+- onBar runs at the open of every bar and sees closed bars only. \`t.bar\` is the last closed bar. The bar still forming is never visible.
+- Bars are hourly by default. Set \`timeframe\` to "minute" only when the idea acts within minutes, such as a scalp or a 5-minute breakout. A minute run covers at most ${MINUTE_MAX_DAYS} days, and the last ${MINUTE_MAX_DAYS} days when the trader named no period.
+- \`t.daily\` holds the closed UTC days on either timeframe. Use it for daily levels, such as yesterday's high or a 20-day average.
+- A buy spends the run's size unless it passes \`usd\`, as in \`t.buy({ usd: 250 })\`. Use it to scale in, ladder buys, or size by volatility.
 - Use only the toolkit below. There is no clock, no randomness, no network and no other global.
 - Prefer relative logic, such as percents from the entry, indicators, and recent highs and lows. Hard-code a price only when the trader named that price.
 - One token. Set \`token\` to the token the trader named, as they wrote it.
@@ -55,7 +58,7 @@ Summary and assumptions
 - \`assumptions\`: each choice the idea left open that you made, such as the RSI length or a stop you added. Empty when there were none.
 
 What the data can't support
-The program sees one token's hourly prices and USD volume and nothing else. When the idea depends on holders, wallets, whales, social media, news, sentiment, another token, order books or funding rates, don't approximate it with price. Don't call run_program. Tell the trader in one or two plain sentences what the data lacks and what you could test instead.
+The program sees one token's prices and USD volume and nothing else. When the idea depends on holders, wallets, whales, social media, news, sentiment, another token, order books or funding rates, don't approximate it with price. Don't call run_program. Tell the trader in one or two plain sentences what the data lacks and what you could test instead.
 
 Example. The trader says "Buy WIF when the RSI drops under 30 and sell when it gets back above 50, last 30 days". The program is:
 ${RSI_EXAMPLE}
@@ -199,15 +202,17 @@ export async function handleMcp(request: Request, client: McpClient): Promise<Re
         source: ScriptSchema.shape.source.describe("The JavaScript program. It exports default function onBar(t)."),
         summary: ScriptSchema.shape.summary.describe("What the program does, one short plain sentence per item. The first titles the link."),
         assumptions: ScriptSchema.shape.assumptions.describe("Choices the idea left open that the program made. Empty when there were none."),
-        size: SizeSchema.optional().describe("USD or SOL spent on each buy. Only when the trader said it. Defaults to $1,000."),
-        period: PeriodSchema.optional().describe("The test window. Only when the trader said it. Dates are UTC days, both ends included. Defaults to the last 90 days."),
+        size: SizeSchema.optional().describe("USD or SOL spent on each buy that names no usd. Only when the trader said it. Defaults to $1,000."),
+        period: PeriodSchema.optional().describe(`The test window. Only when the trader said it. Dates are UTC days, both ends included. Defaults to the last 90 days, or ${MINUTE_MAX_DAYS} for a minute program.`),
+        timeframe: ScriptSchema.shape.timeframe.describe(`The bars onBar runs on. Leave it out for hourly bars. "minute" for ideas that act within minutes, over at most ${MINUTE_MAX_DAYS} days.`),
       },
     },
-    async ({ token, pool, source, summary, assumptions, size, period }, extra) => {
+    async ({ token, pool, source, summary, assumptions, size, period, timeframe }, extra) => {
       const defaulted: Defaulted[] = [];
       if (size === undefined) defaulted.push("size");
       if (period === undefined) defaulted.push("period");
-      const script = { token, source, summary, assumptions, size: size ?? DEFAULT_SIZE, period: period ?? DEFAULT_PERIOD };
+      const fallback: Period = timeframe === "minute" ? { type: "last_days", days: MINUTE_MAX_DAYS } : DEFAULT_PERIOD;
+      const script = { token, source, summary, assumptions, size: size ?? DEFAULT_SIZE, period: period ?? fallback, ...(timeframe === undefined ? {} : { timeframe }) };
       const slot = client.admit();
       if (!slot.ok) return toolError(slot.message);
       // Counts this call's credits on top of the client's hour, so a stored run reports that it cost nothing.

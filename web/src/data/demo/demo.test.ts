@@ -72,6 +72,13 @@ describe("example scripts", () => {
     if (!outcome.ok) throw new Error(outcome.error.message);
     expect(await demo.getRun(outcome.result.id)).toEqual(outcome.result);
   });
+
+  test("a minute program ends with a message that it needs the live server", async () => {
+    const [example] = EXAMPLE_SCRIPTS;
+    if (!example) throw new Error("no example script");
+    const { outcome } = await runScript({ ...example.script, timeframe: "minute", period: { type: "last_days", days: 3 } });
+    expect(outcome).toEqual({ ok: false, error: { code: "no_data", message: expect.stringContaining("needs the live server") } });
+  });
 });
 
 describe("searchTokens", () => {

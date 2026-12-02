@@ -51,6 +51,8 @@ export interface Intent {
   readonly text: string;
   /** The name a script gave the order. The ledger copies it to the fill. */
   readonly tag?: string;
+  /** Buys only: the USD this buy spends. Without it the buy spends the run's size. */
+  readonly usd?: number;
   /** USD per token: the level, or the open when the price gapped through it. */
   readonly marketPrice: number;
   /** Sells only: a fraction of everything bought into the position, or all that is left. Null for buys. */
@@ -92,7 +94,7 @@ export interface Ledger {
 }
 
 /**
- * Pure. Every buy spends `size`. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused buy becomes a skip
- * and its position never opens.
+ * Pure. A buy spends its own `usd`, else `size`. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused
+ * buy becomes a skip and its position never opens.
  */
 export type LedgerFn = (size: Size, intents: readonly Intent[], market: Market, quote: QuoteFn, solUsd: (ts: number) => number) => Ledger;

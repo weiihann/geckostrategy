@@ -112,8 +112,13 @@ export const ScriptSchema = z.strictObject({
   assumptions: z.array(z.string().trim().min(1).max(300)).max(12),
   size: SizeSchema,
   period: PeriodSchema,
+  /** The bars `onBar` runs on. Hourly by default. Minute bars cost a call per 1,000 minutes, so see MINUTE_MAX_DAYS. */
+  timeframe: z.enum(["hour", "minute"]).optional(),
 });
 export type Script = z.infer<typeof ScriptSchema>;
+
+/** The longest period a minute program may cover, and the default period for one that names none. */
+export const MINUTE_MAX_DAYS = 14;
 
 /** What a run runs: a rule the parser read, or a program a model wrote. */
 export const PlanSchema = z.discriminatedUnion("kind", [

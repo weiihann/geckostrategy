@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import toolkit from "../../../src/script/toolkit.ts?raw";
-import { PeriodSchema, SizeSchema } from "../../../src/core/strategy";
+import { MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema } from "../../../src/core/strategy";
 import type { Tool } from "./anthropic";
 
 export const TOOL_NAME = "submit_script";
@@ -29,17 +29,20 @@ const CANNOT_EXAMPLE = {
   source: "",
   summary: [],
   assumptions: [],
-  cannot: "Whale wallets aren't in the data. The test sees BONK's hourly price and volume only. I can test buying after a volume spike instead.",
+  cannot: "Whale wallets aren't in the data. The test sees BONK's price and volume only. I can test buying after a volume spike instead.",
 };
 
-export const SYSTEM = `You turn one trader's idea into a strategy program for GeckoStrategy. It tests the idea on one Solana token's real hourly CoinGecko prices, after fees and price impact.
+export const SYSTEM = `You turn one trader's idea into a strategy program for GeckoStrategy. It tests the idea on one Solana token's real CoinGecko prices, after fees and price impact.
 
 Always answer by calling ${TOOL_NAME}. Never answer in plain text.
 
 The program
 - Write plain JavaScript. No TypeScript, no type annotations, no imports, no require.
-- Export \`default function onBar(t)\`. Export \`onFill(t)\` only when the idea must act inside the hour right after a fill.
-- onBar runs at the open of every hour and sees closed hourly bars only. \`t.bar\` is the last closed bar. The bar still forming is never visible.
+- Export \`default function onBar(t)\`. Export \`onFill(t)\` only when the idea must act inside the bar right after a fill.
+- onBar runs at the open of every bar and sees closed bars only. \`t.bar\` is the last closed bar. The bar still forming is never visible.
+- Bars are hourly by default. Set \`timeframe\` to "minute" only when the idea acts within minutes, such as a scalp or a 5-minute breakout. A minute run covers at most ${MINUTE_MAX_DAYS} days, and the last ${MINUTE_MAX_DAYS} days when the trader named no period.
+- \`t.daily\` holds the closed UTC days on either timeframe. Use it for daily levels, such as yesterday's high or a 20-day average.
+- A buy spends the run's size unless it passes \`usd\`, as in \`t.buy({ usd: 250 })\`. Use it to scale in, ladder buys, or size by volatility.
 - Use only the toolkit below. There is no clock, no randomness, no network and no other global.
 - Prefer relative logic, such as percents from the entry, indicators, and recent highs and lows. Hard-code a price only when the trader named that price.
 - One token. Set \`token\` to the token the trader named, as they wrote it.
@@ -51,7 +54,7 @@ Summary and assumptions
 - \`assumptions\`: each choice the idea left open that you made, such as the RSI length or a stop you added. Empty when there were none.
 
 What the data can't support
-The program sees one token's hourly prices and USD volume and nothing else. When the idea depends on holders, wallets, whales, social media, news, sentiment, another token, order books or funding rates, don't approximate it with price. Set \`cannot\` to one or two plain sentences that say what the data lacks and what you could test instead. Then leave \`source\` empty and \`summary\` and \`assumptions\` as empty arrays.
+The program sees one token's prices and USD volume and nothing else. When the idea depends on holders, wallets, whales, social media, news, sentiment, another token, order books or funding rates, don't approximate it with price. Set \`cannot\` to one or two plain sentences that say what the data lacks and what you could test instead. Then leave \`source\` empty and \`summary\` and \`assumptions\` as empty arrays.
 
 When a run fails, the error comes back with the bar time. Fix the program and call ${TOOL_NAME} again.
 
@@ -86,7 +89,7 @@ export const SUBMIT_TOOL: Tool = {
       assumptions: { type: "array", items: { type: "string" }, description: "Choices the idea left open that the program made." },
       size: {
         type: "object",
-        description: "USD or SOL spent on each buy. Only when the trader said it.",
+        description: "USD or SOL spent on each buy that names no usd. Only when the trader said it.",
         properties: { amount: { type: "number" }, currency: { type: "string", enum: ["USD", "SOL"] } },
         required: ["amount", "currency"],
         additionalProperties: false,
@@ -99,6 +102,11 @@ export const SUBMIT_TOOL: Tool = {
           period("since_launch", {}),
         ],
       },
+      timeframe: {
+        type: "string",
+        enum: ["hour", "minute"],
+        description: `The bars onBar runs on. Leave it out for hourly bars. "minute" for ideas that act within minutes, over at most ${MINUTE_MAX_DAYS} days.`,
+      },
       cannot: { type: "string", description: "Set only when the data can't test the idea: what it lacks and what could be tested instead." },
     },
     required: ["token", "source", "summary", "assumptions"],
@@ -106,7 +114,7 @@ export const SUBMIT_TOOL: Tool = {
   },
 };
 
-/** The tool input as the model sends it. Its size and period meet the same schemas as a parsed rule. */
+/** The tool input as the model sends it. Its size, period and timeframe meet the same schemas as a script's. */
 export const SubmitSchema = z.object({
   token: z.string(),
   source: z.string(),
@@ -114,6 +122,7 @@ export const SubmitSchema = z.object({
   assumptions: z.array(z.string()),
   size: SizeSchema.optional(),
   period: PeriodSchema.optional(),
+  timeframe: ScriptSchema.shape.timeframe,
   cannot: z.string().optional(),
 });
 export type Submit = z.infer<typeof SubmitSchema>;

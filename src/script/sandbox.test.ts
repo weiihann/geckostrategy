@@ -66,7 +66,7 @@ export default function onBar(t) {
     const replay = async () => {
       const sb = await open(source);
       const out = BARS.map((_, i) => {
-        sb.push(BARS.slice(i, i + 1));
+        sb.push(BARS.slice(i, i + 1), []);
         return sb.step((i + 1) * 3600, null, 0, "bar");
       });
       sb.dispose();
@@ -111,7 +111,7 @@ export default function onBar(t) { t.sell({ portion: 0.5 }); }`);
       t.buy({ tag: String(t.bars.length) + ":" + String(t.bars.at(-1)) });
     }`);
     for (let i = 0; i < 10; i++) {
-      sb.push(BARS.slice(i, i + 1));
+      sb.push(BARS.slice(i, i + 1), []);
       expect(sb.step((i + 1) * 3600, null, 0, "bar")).toEqual([{ type: "buy", tag: `${i + 1}:undefined` }]);
     }
     sb.dispose();
@@ -124,7 +124,7 @@ export default function onBar(t) { t.sell({ portion: 0.5 }); }`);
     }`);
     const closes = BARS.map((b) => b[4]);
     for (let i = 0; i < BARS.length; i++) {
-      sb.push(BARS.slice(i, i + 1));
+      sb.push(BARS.slice(i, i + 1), []);
       const got = sb.step((i + 1) * 3600, null, 0, "bar").map((o) => Number(o.tag));
       expect(got.map((x) => (Number.isNaN(x) ? null : x))).toEqual(reference(i, closes).map((x) => (Number.isNaN(x) ? null : expect.closeTo(x, 9))));
     }
