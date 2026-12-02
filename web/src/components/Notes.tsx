@@ -1,7 +1,5 @@
-/** The run's caveats and how its fills were priced, in one disclosure under the result. */
 import type { RunResult } from "../../../src/core/result";
 
-/** One line per way the run's fills were timed and priced, however many fills share it. */
 function fillLines(r: RunResult): string[] {
   const lines = new Set<string>();
   for (const tr of r.trades) {

@@ -1,4 +1,3 @@
-/** The run's idea at nearby values of its two main settings. A cell's return is tinted against holding; a click runs it. */
 import { useEffect, useState } from "react";
 import type { WhatIf, WhatIfCell } from "../../../src/core/api";
 import type { RunResult } from "../../../src/core/result";
@@ -15,7 +14,6 @@ const PLACEHOLDER = Array.from({ length: 5 }, (_, r) => r);
 interface Props {
   readonly source: DataSource;
   readonly result: RunResult;
-  /** The sentence that made the run. Each cell is it with two values changed. */
   readonly sentence: string;
   readonly onPick: (sentence: string) => void;
 }

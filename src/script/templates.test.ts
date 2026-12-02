@@ -7,11 +7,6 @@ import { memoryStore } from "../../web/src/data/demo/store";
 import { EXAMPLE_SCRIPTS } from "./examples";
 import { completePlan } from "./templates";
 
-/**
- * Every template's program runs through the same script runtime and engine as a model's program, on the demo bundle.
- * Where a hand-written program says the same idea, both must fill the same.
- */
-
 const AS_OF = new Date("2026-12-02T04:00:00Z");
 const demo = createDemoSource({ store: memoryStore(), paceMs: 0 });
 
@@ -34,7 +29,6 @@ function templatePlan(sentence: string): Plan {
 
 const fillsOf = (r: RunResult): Fill[] => r.trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
 
-/** One sentence per template, with the sells the parser reads, on tokens in the bundle. */
 const EACH: readonly string[] = [
   "Buy WIF when RSI hits 30 and sell when it hits 70",
   "Buy WIF when RSI crosses above 30, take profit 10%, stop 5%",
@@ -56,7 +50,6 @@ describe("each template's program trades on the demo bundle", () => {
       expect(PlanSchema.safeParse(plan).success).toBe(true);
       const result = await run(plan);
       expect(result.metrics.trades).toBeGreaterThanOrEqual(1);
-      // Every order a template places is tagged, so the trade list says which rule filled.
       for (const fill of fillsOf(result)) if (fill.reason !== "period_end") expect(fill.tag ?? "").not.toBe("");
     });
   }
@@ -67,7 +60,6 @@ describe("each template's program trades on the demo bundle", () => {
   });
 });
 
-/** The examples' hand-written programs, from before they became templates. */
 const HAND_WRITTEN: Readonly<Record<string, string>> = {
   WIF: `export default function onBar(t) {
   const rsi = t.ta.rsi(14).value;

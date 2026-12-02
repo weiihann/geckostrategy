@@ -1,4 +1,3 @@
-/** The way in for a trader's own AI agent: the MCP URL and the Claude Code command, each with a copy button. */
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plug } from "lucide-react";
 

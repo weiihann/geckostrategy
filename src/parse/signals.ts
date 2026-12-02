@@ -1,13 +1,7 @@
-/**
- * Reads an indicator idea out of one clause: an RSI level, two averages crossing, the price against an average, a
- * Bollinger band touch, a MACD cross, a volume spike, or a streak of green or red bars. What it reads becomes a
- * template the app runs with no model. An indicator no template covers, or a phrasing it cannot pin down, is a
- * refusal, so the idea goes to a model instead.
- */
 import { MAX_SIGNAL_BARS, oppositeSide, type Average, type Side, type Signal } from "../core/strategy";
+import { COST_AFTER, COST_BEFORE } from "./lexicon";
 import { readNum, type Tok } from "./tokens";
 
-/** Why a clause about an indicator cannot become a template. */
 export type SignalRefusal = "indicator" | "phrasing" | "timeframe" | "length" | "candle" | "volume";
 
 /** A token range that set one parameter, as a path inside the signal. An empty range is a parameter the parser assumed there. */
@@ -27,7 +21,6 @@ interface Words {
 
 type Family = "rsi" | "macd" | "bollinger" | "average" | "volume" | "candle";
 
-/** Indicators no template computes. Naming one sends the idea to a model. */
 export const UNSUPPORTED = new Set([
   "vwap", "ichimoku", "fib", "fibs", "fibonacci", "retracement", "stochastic", "stoch", "stochrsi", "atr", "obv", "kdj", "cci",
   "mfi", "keltner", "supertrend", "parabolic", "sar", "adx", "dmi", "pivot", "pivots", "elliott", "wyckoff", "support",
@@ -62,12 +55,6 @@ const BELOW_WORDS = new Set(["below", "under", "beneath", "<", "<=", "down", "cr
 const COUNT_WORDS: Record<string, number> = { one: 1, a: 1, an: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12 };
 const MOODS = new Set(["bullish", "bearish"]);
 
-/** "my average" and "average entry" are the trader's own cost, which a gain or a loss is measured from. */
-function costAverage(r: Reader, k: number): boolean {
-  return ["my", "our", "cost"].includes(r.w(k - 1)) || ["entry", "entries", "cost", "buy", "buys", "fill", "fills", "basis", "price"].includes(r.w(k + 1));
-}
-
-/** A plain number as typed: no dollar sign, no unit suffix. */
 function plainNumber(t: Tok | undefined): number | null {
   if (!t) return null;
   const n = readNum(t);
@@ -113,13 +100,11 @@ class Reader {
     this.pieces.push({ path, from, to });
   }
 
-  /** A parameter the sentence left out, with the spot the card inserts it at. */
   assume(path: string, at: number): void {
     this.pieces.push({ path, from: at, to: at });
     this.assumed.push(path);
   }
 
-  /** A length as `14`, `14 period`, `50-day`, `20h`. Days and weeks count in hours. */
   lengthAt(k: number): Length | null {
     const t = this.w(k);
     const m = LENGTH_TOKEN.exec(t);
@@ -133,7 +118,6 @@ class Reader {
     return unit ? { n, unit, from: k, to: k + 2 } : { n, unit: "bar", from: k, to: k + 1 };
   }
 
-  /** The side and the trigger the comparison words in `[from, to)` give. */
   comparison(from: number, to: number): { side: Side | null; sideFrom: number; sideTo: number; cross: boolean; touch: boolean; verbEnd: number } {
     let side: Side | null = null;
     let sideFrom = -1;
@@ -182,7 +166,6 @@ class Reader {
   }
 }
 
-/** The families of indicator a clause names, and whether it names one no template covers. */
 function families(r: Reader): { readonly found: ReadonlySet<Family>; readonly unsupported: boolean; readonly pattern: boolean } {
   const found = new Set<Family>();
   let unsupported = false;
@@ -235,7 +218,6 @@ export function readSignal(c: Words, from: number, end: number, role: "entry" | 
   }
 }
 
-/** Says whether a word starts an indicator clause, for the clause that opens with one: "RSI below 25 buy", "9/21 EMA cross". */
 export function opensSignal(words: readonly Tok[], k: number): boolean {
   const w = words[k]?.lower ?? "";
   const next = words[k + 1]?.lower ?? "";
@@ -312,6 +294,7 @@ function readRsi(r: Reader, inherit: (Signal & { type: "rsi" }) | null): SignalR
 }
 
 const c = (r: Reader, k: number): Tok | undefined => (k >= r.from && k < r.end ? r.c.toks[k] : undefined);
+const costAverage = (r: Reader, k: number): boolean => COST_BEFORE.has(r.w(k - 1)) || COST_AFTER.has(r.w(k + 1));
 const isLevel = (n: number | null): boolean => n !== null && n >= 1 && n <= 99;
 
 interface MaRead {
@@ -322,7 +305,6 @@ interface MaRead {
   readonly to: number;
 }
 
-/** The moving averages a clause names, in order: "the 20 EMA", "ema20", "the 50-hour moving average", "the 50". */
 function averagesIn(r: Reader): MaRead[] {
   const out: MaRead[] = [];
   for (let k = r.from; k < r.end; k++) {
@@ -371,7 +353,6 @@ function readAverages(r: Reader): SignalRead {
   const named = r.find((w) => w === "golden" || w === "death");
   const slash = r.find((w) => SLASH_TOKEN.test(w));
   if (named >= 0 || slash >= 0) {
-    // "golden cross", "a 20/50 EMA cross", "a 20/200 death cross".
     const crossAt = r.find((w) => w === "cross" || w === "crossover" || w === "crosses");
     if (crossAt < 0) return r.fail("phrasing");
     r.use(crossAt, crossAt + 1);
@@ -533,7 +514,6 @@ function readVolume(r: Reader): SignalRead {
     }
   }
   if (mult === 0) {
-    // "a volume spike" with no multiple: three times the average.
     const spike = r.find((w) => ["spike", "spikes", "spiked", "surge", "surges", "surged", "explodes", "explode"].includes(w));
     if (spike < 0) return r.fail("volume");
     r.use(spike, spike + 1);
@@ -605,13 +585,18 @@ function readStreak(r: Reader): SignalRead {
   return r.done({ type: "streak", color, count });
 }
 
-/** A clause with no indicator word, about the last signal: "sell when it hits 70", "sell when it crosses back below". */
 function readInherited(r: Reader, inherit: Signal): SignalRead | null {
-  const hasNumber = r.find((_, k) => c(r, k) !== undefined && readNum(c(r, k) as Tok) !== null) >= 0;
+  const hasNumber = r.find((_, k) => {
+    const t = c(r, k);
+    return t !== undefined && readNum(t) !== null;
+  }) >= 0;
   if (inherit.type === "rsi") {
     const level = r.find((w, k) => w === "oversold" || w === "overbought" || isLevel(plainNumber(c(r, k))));
     if (level < 0) return null;
-    const other = r.find((_, k) => k !== level && c(r, k) !== undefined && readNum(c(r, k) as Tok) !== null);
+    const other = r.find((_, k) => {
+      const t = c(r, k);
+      return k !== level && t !== undefined && readNum(t) !== null;
+    });
     if (other >= 0) return null;
     return readRsi(r, inherit);
   }

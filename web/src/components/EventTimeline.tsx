@@ -1,4 +1,3 @@
-/** "What happened": the run as a timeline of plain sentences, every one of them taken from the RunResult. */
 import { useMemo, type ReactNode } from "react";
 import type { Fill, FillReason, RunResult } from "../../../src/core/result";
 import { compactUsd, pct, priceText } from "../../../src/core/format";
@@ -13,10 +12,8 @@ interface Event {
   readonly when: string;
   readonly text: ReactNode;
   readonly costs?: ReactNode;
-  /** How the fill was timed and priced, on hover over its costs. */
-  readonly detail?: string;
-  /** A fact about this fill alone, such as a gap through the level. */
-  readonly how?: string | undefined;
+  readonly pricing?: string;
+  readonly candleNote?: string | undefined;
 }
 
 /** Events at the same moment: what happened, then what is still held, and the period end last. */
@@ -27,14 +24,13 @@ const REASON: Record<FillReason, string> = {
   signal: "Market order",
 };
 
-/** How a fill was timed and its impact priced. The fill's own text already names a script order's tag, such as "(rsi under 30)". */
-function detail(f: Fill): string {
+/** The fill's own text already names a script order's tag. */
+function pricingOf(f: Fill): string {
   const impact = f.impact.method === "pool_trades" ? `Impact priced from ${int(f.impact.trades)} pool trades` : `Impact from ${compactUsd(f.impact.liquidityUsd)} of pool liquidity`;
   return `${impact}. Timed with ${f.timing} candles.${f.reason === "signal" ? " A script's market order fills at the next bar's open." : ""}`;
 }
 
-/** What happened inside this fill's candle that the fill price alone doesn't show. */
-function how(f: Fill): string | undefined {
+function candleNoteOf(f: Fill): string | undefined {
   const parts = [f.gap && "The price gapped through the level, so the fill took the candle's open.", f.ambiguous && "The take profit and the stop both sat inside this candle. The stop won."].filter((p) => p !== false);
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
@@ -68,7 +64,7 @@ function events(r: RunResult): Event[] {
         key: `b${f.ts}-${f.marketPrice}`, ts: f.ts, kind: "buy", when: stamp(f.ts),
         text: <>{f.text}. <b>Bought {int(f.tokens)} {sym} at {dollars(f.avgPrice)}.</b></>,
         costs: <><span className="cost">Fee {usd(f.feeUsd)}</span><span className="cost">Impact {usd(f.impactUsd)}</span></>,
-        detail: detail(f), how: how(f),
+        pricing: pricingOf(f), candleNote: candleNoteOf(f),
       });
     }
     for (const f of tr.sells) {
@@ -84,7 +80,7 @@ function events(r: RunResult): Event[] {
             {closing && <span className={`cost res ${tr.pnlUsd < 0 ? "neg" : ""}`}>{signedUsd(tr.pnlUsd)} ({pct(tr.pnlPct)})</span>}
           </>
         ),
-        detail: detail(f), how: how(f),
+        pricing: pricingOf(f), candleNote: candleNoteOf(f),
       });
     }
   }
@@ -129,8 +125,8 @@ export function EventTimeline({ result, t }: Props) {
           <li key={e.key} className="event" data-kind={e.kind} data-landed={e.ts <= cut ? "" : undefined}>
             <div className="when">{e.when}</div>
             <div className="etext">{e.text}</div>
-            {e.costs && <div className="costs" title={e.detail}>{e.costs}</div>}
-            {e.how && <div className="how">{e.how}</div>}
+            {e.costs && <div className="costs" title={e.pricing}>{e.costs}</div>}
+            {e.candleNote && <div className="how">{e.candleNote}</div>}
           </li>
         ))}
       </ol>

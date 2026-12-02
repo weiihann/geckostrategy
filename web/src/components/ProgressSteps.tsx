@@ -1,4 +1,3 @@
-/** Progress while the engine works: one row per step the source reported, with the active step spinning. */
 import { Check } from "lucide-react";
 import type { Progress } from "../../../src/core/api";
 

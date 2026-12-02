@@ -1,7 +1,3 @@
-/**
- * What the engine will run: the token and its pool, one sentence per rule with editable values, defaults, refusals and
- * questions. An indicator idea is built into a program from the sentence, so the card also shows its choices and code.
- */
 import { useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Blocks, Clock, Code2, HelpCircle } from "lucide-react";
 import type { CardLine, CardPart, ParseResult } from "../../../src/core/parse";
@@ -95,27 +91,22 @@ interface Props {
   readonly examples: readonly string[];
   readonly kind: "demo" | "live";
   readonly compact: boolean;
-  /** The card shows the sentence the current result ran, unchanged since. */
   readonly tested: boolean;
   readonly now: Date;
   readonly onPool: (address: string) => void;
   readonly onPicker: (open: boolean) => void;
   readonly onEditValue: (path: string, value: string) => void;
-  /** A note under the card: how Run treats parts the parser can't run, or the words it skipped. */
   readonly hint: ReactNode;
-  /** The program built from an indicator sentence, or null for a rule. */
   readonly program: Script | null;
 }
 
 export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue, hint, program }: Props) {
   const draft = parsed.draft;
   const token = draft.token;
-  // Defaults show before the sentence is finished, so a missing token or buy is filled for the count.
-  const provisional = { ...draft, token: token ?? "?", entry: draft.entry ?? (draft.signal === null ? { type: "at_start" as const } : null) };
-  const c = completePlan(provisional, parsed.assumed ?? []);
+  // Defaults show before the sentence is finished, so a missing token or buy is filled in to compute them.
+  const named = { ...draft, token: token ?? "?" };
+  const c = completePlan(named.signal === null ? { ...named, entry: named.entry ?? { type: "at_start" } } : named, parsed.assumed ?? []);
   const lines = cardLines(draft, c.ok ? c.defaulted : [], parsed.assumed ?? []).filter((l) => l.role !== "token");
-  // Exit lines list the indicator sells first, then the others.
-  let exitIndex = -1;
 
   return (
     <section className={compact ? "card compact" : "card"} aria-label="What I'll test">
@@ -125,8 +116,7 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
       <ol className="rules">
         {lines.map((line, i) => {
           if (line.role === "repeat" || line.role === "period") return null;
-          const exit = line.role === "exit" ? draft.exits[++exitIndex - draft.signal_exits.length] : undefined;
-          const tone: Tone = line.role === "exit" ? exitTone(exit) : line.role === "token" || line.role === "size" ? "tok" : line.role;
+          const tone: Tone = line.role === "exit" ? exitTone(line.exit) : line.role === "token" || line.role === "size" ? "tok" : line.role;
           return (
             <li key={i} className={`rule ${tone}`}>
               <Glyph tone={tone} />

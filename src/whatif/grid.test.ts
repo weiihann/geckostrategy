@@ -11,7 +11,6 @@ function grid(sentence: string): Variants {
   return v;
 }
 
-/** Every cell with its row and column value. */
 function cells(v: Variants): { r: number; c: number; plan: Plan; sentence: string }[] {
   return v.cells.map((cell, i) => {
     if (cell === null) throw new Error(`cell ${i} did not read back`);

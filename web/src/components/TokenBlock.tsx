@@ -1,4 +1,3 @@
-/** The token a card tests and the pool that prices it, with the picker to choose another pool. */
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { TokenCandidate } from "../../../src/core/result";
@@ -26,7 +25,6 @@ interface Props {
   readonly candidates: Resource<readonly TokenCandidate[]>;
   readonly pool: string | null;
   readonly pickerOpen: boolean;
-  /** The pool can't change here, as on a rule card after its run. */
   readonly locked: boolean;
   readonly examples: readonly string[];
   readonly kind: "demo" | "live";

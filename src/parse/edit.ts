@@ -1,7 +1,3 @@
-/**
- * Editing the sentence instead of the draft. `setValue` rewrites the span that produced one value, or appends a
- * clause the parser reads back when the trader never typed it.
- */
 import type { LevelOp, Signal } from "../core/strategy";
 import type { ParseResult } from "../core/parse";
 import { PREPOSITION_COMPARATORS, SUBORDINATORS } from "./lexicon";
@@ -30,7 +26,6 @@ function opOf(v: string): LevelOp {
   return OP_INPUT[w] ?? (w.startsWith("<") ? "<=" : w.startsWith(">") ? ">=" : "touch");
 }
 
-/** The number in what the trader typed, or null when there is none. */
 function numberOf(v: string): number | null {
   const n = Number(v.replace(/[^\d.]/g, ""));
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -58,13 +53,11 @@ function sizePhrase(v: string, currency: "USD" | "SOL" | null): string {
   return /^[\d.,]+$/.test(v) ? (currency === "SOL" ? `${v} SOL` : `$${v}`) : v;
 }
 
-/** The word before a position, skipping the "when" and "if" that open a condition. */
 function subjectBefore(text: string, pos: number): string {
   const words = text.slice(0, pos).trim().split(/\s+/).filter((w) => !SUBORDINATORS.has(w.toLowerCase().replace(/[^a-z']/g, "")));
   return (words[words.length - 1] ?? "").toLowerCase().replace(/[^a-z']/g, "");
 }
 
-/** A bare number the trader typed, without a unit word, so a new one can be added. */
 function bareNumber(v: string): string | null {
   const w = v.trim().toLowerCase().replace(/\s*(hours?|days?|weeks?|months?)\s*$/, "");
   return /^[\d.,]+$/.test(w) ? w : null;
@@ -73,7 +66,6 @@ function bareNumber(v: string): string | null {
 const DURATION_RE = /^([\d.]+)\s*-?\s*(h|hrs?|hours?|d|days?|w|weeks?)?$/;
 const UNIT_HOURS: Record<string, number> = { h: 1, d: 24, w: 168 };
 
-/** The hours in what the trader typed or the card shows: `72`, `3 days`, `7-day`, `24h`. A bare number is hours. */
 function hoursIn(v: string): number | null {
   const m = DURATION_RE.exec(v.trim().toLowerCase());
   const n = m ? numberOf(m[1] ?? "") : null;
@@ -86,7 +78,6 @@ function replacement(text: string, sp: { readonly start: number; readonly end: n
   const empty = sp.start === sp.end;
   switch (key) {
     case "every_hours": {
-      // A bare number is hours; "day", "2 weeks" or "15 minutes" go back as typed for the parser to read.
       const w = v.trim().toLowerCase().replace(/^every\s+/, "");
       const h = (/^[\d.]+$/.test(w) ? numberOf(w) : null) ?? SCHEDULE_WORDS[w];
       return `every ${h === undefined ? w : scheduleText(h)}`;
@@ -116,7 +107,6 @@ function replacement(text: string, sp: { readonly start: number; readonly end: n
     case "lookback_hours": {
       const h = hoursIn(v);
       if (h === null) return v;
-      // "24h high", "high" or "high over the last week" all stay a high with a new window.
       if (span.split(/\s+/).some((w) => HIGHS.has(w.toLowerCase().replace(/[^a-z]/g, "")))) return `${durationText(h, true)} high`;
       return `${empty ? " " : ""}over the last ${durationText(h)}`;
     }
@@ -126,13 +116,11 @@ function replacement(text: string, sp: { readonly start: number; readonly end: n
   }
 }
 
-/** The signal a path points into: "/signal/length" or "/signal_exits/0/side". */
 function signalAt(draft: ParseResult["draft"], path: string): Signal | undefined {
   const m = /^\/signal_exits\/(\d+)\//.exec(path);
   return m ? draft.signal_exits[Number(m[1])] : (draft.signal ?? undefined);
 }
 
-/** Words that say which way a signal fires, and the word that says the other way in their place. */
 const SIDE_SWAP: Record<string, { readonly above: string; readonly below: string }> = {
   bullish: { above: "bullish", below: "bearish" }, bearish: { above: "bullish", below: "bearish" },
   golden: { above: "golden", below: "death" }, death: { above: "golden", below: "death" },
@@ -140,7 +128,6 @@ const SIDE_SWAP: Record<string, { readonly above: string; readonly below: string
   oversold: { above: "overbought", below: "oversold" }, overbought: { above: "overbought", below: "oversold" },
 };
 
-/** The new words for one signal parameter in the span that set it, or at the spot where the parser assumed it. */
 function signalReplacement(text: string, sp: { readonly start: number; readonly end: number }, path: string, v: string, draft: ParseResult["draft"]): string {
   const key = path.slice(path.lastIndexOf("/") + 1);
   const span = text.slice(sp.start, sp.end);
@@ -189,7 +176,6 @@ function signalReplacement(text: string, sp: { readonly start: number; readonly 
   }
 }
 
-/** The clause to append for a value the trader never typed. */
 function appended(text: string, path: string, v: string, draft: ParseResult["draft"]): string {
   const key = path.slice(path.lastIndexOf("/") + 1);
   const bare = bareNumber(v);
@@ -231,7 +217,6 @@ export function setValue(text: string, parsed: ParseResult, path: string, value:
   for (const sp of spans) {
     const signal = path.startsWith("/signal");
     const raw = signal ? signalReplacement(text, sp, path, v, parsed.draft) : replacement(text, sp, path, v, parsed.draft);
-    // A signal value going in where nothing was typed gets a space on each side it lacks.
     const put = signal && sp.start === sp.end
       ? `${/\S/.test(text.charAt(sp.start - 1)) ? " " : ""}${raw}${/[^\s,.;:!?]/.test(text.charAt(sp.start)) ? " " : ""}`
       : raw;

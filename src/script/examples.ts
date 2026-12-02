@@ -2,13 +2,8 @@ import type { Period, Script, Size } from "../core/strategy";
 import { parseStrategy } from "../parse/parse";
 import { completePlan } from "./templates";
 
-/**
- * Scripts on tokens in the demo bundle, so the app shows a script run with no model key. The RSI and the average
- * cross are what the parser builds from their prompts, with no model. The others are hand-written for prompts the
- * parser cannot read, examples a person wrote against the toolkit, not a model's output.
- */
+/** Scripts on tokens in the demo bundle, so the app shows a script run with no model key. */
 export interface ExampleScript {
-  /** What a trader would type for it. */
   readonly prompt: string;
   readonly script: Script;
 }
@@ -16,7 +11,6 @@ export interface ExampleScript {
 const SIZE: Size = { amount: 1000, currency: "USD" };
 const PERIOD: Period = { type: "last_days", days: 90 };
 
-/** The script the parser builds from `prompt`. An example that stops being a template is a bug, so it throws. */
 function fromPrompt(prompt: string): ExampleScript {
   const parsed = parseStrategy(prompt, { now: new Date("2026-12-02T00:00:00Z") });
   const done = completePlan(parsed.draft, parsed.assumed);

@@ -1,20 +1,15 @@
-/**
- * Programs built from the sentence, with no model. A template is an indicator signal that buys, the sells the trader
- * gave, and whether to buy again. These pure functions turn its parameters into the program source the script runtime
- * runs, with the summary and assumptions the card shows. Every program uses only the toolkit and tags every order.
- */
 import { priceText } from "../core/format";
 import {
   complete, DEFAULT_PERIOD, DEFAULT_SIZE, defaultExit, TEMPLATE_REPEAT, type Average, type Defaulted, type Draft, type Exit,
   type Plan, type Script, type Side, type Signal, type Template,
 } from "../core/strategy";
 import { durationText, portionText } from "../parse/render";
+import { MAX_TAG } from "./orders";
 
 const averageName = (a: Average): string => `${a.length}-hour ${a.kind.toUpperCase()}`;
 const sideWord = (side: Side, trigger: "cross" | "state"): string =>
   trigger === "cross" ? `crosses ${side}` : side === "above" ? "is at or above" : "is at or below";
 
-/** What a signal watches, as a plain clause: "the 14-hour RSI is at or below 30". */
 function signalText(signal: Signal): string {
   switch (signal.type) {
     case "rsi": return `the ${signal.length}-hour RSI ${sideWord(signal.side, signal.trigger)} ${signal.level}`;
@@ -29,7 +24,6 @@ function signalText(signal: Signal): string {
 
 const said = (side: Side, trigger: "cross" | "state"): string => (trigger === "cross" ? `crossed ${side}` : side);
 
-/** A tag for a signal's order that reads as what fired it, such as "RSI 14 under 30". At most 40 characters. */
 function signalTag(signal: Signal): string {
   switch (signal.type) {
     case "rsi": return `RSI ${signal.length} ${signal.trigger === "cross" ? `crossed ${signal.side}` : signal.side === "below" ? "under" : "over"} ${signal.level}`;
@@ -72,7 +66,6 @@ class Source {
   readonly names = new Map<string, string>();
   readonly tags = new Set<string>();
 
-  /** A `const` for `expr`, declared once per call and named after it. */
   value(expr: string, name: string): string {
     const found = this.names.get(expr);
     if (found !== undefined) return found;
@@ -84,8 +77,11 @@ class Source {
   }
 
   tag(text: string): string {
-    let unique = text.slice(0, 36);
-    for (let n = 2; this.tags.has(unique); n++) unique = `${text.slice(0, 33)} ${n}`;
+    let unique = text.slice(0, MAX_TAG);
+    for (let n = 2; this.tags.has(unique); n++) {
+      const suffix = ` ${n}`;
+      unique = text.slice(0, MAX_TAG - suffix.length) + suffix;
+    }
     this.tags.add(unique);
     return JSON.stringify(unique);
   }
@@ -140,7 +136,6 @@ function macd(t, fast, slow, length) {
 }`,
 } as const;
 
-/** A signal as an expression true on the bar it fires, or as the price level of a band that rests an order. */
 function condition(src: Source, signal: Signal): { readonly kind: "event"; readonly expr: string } | { readonly kind: "band"; readonly level: string } {
   switch (signal.type) {
     case "rsi": {
@@ -205,7 +200,7 @@ function exitCode(src: Source, exit: Exit): string {
   }
 }
 
-/** The source, summary and assumptions for a template. `assumed` names the parameters the sentence left out. */
+/** `assumed` names the parameters the sentence left out. */
 function buildTemplate(template: Template, assumed: readonly string[], defaulted: readonly Defaulted[]): Pick<Script, "source" | "summary" | "assumptions"> {
   const src = new Source();
   const { signal } = template;
@@ -323,7 +318,6 @@ export function completePlan(draft: Draft, assumed: readonly string[] = []): Pla
     if (fallback !== null) signalExits = [fallback];
   }
   const template: Template = { signal: draft.signal, signal_exits: signalExits, exits: draft.exits, repeat: draft.repeat ?? TEMPLATE_REPEAT };
-  // Hourly bars, with the parameters kept so the card can show and change them.
   const script: Script = { token: draft.token, ...buildTemplate(template, assumed, defaulted), size: draft.size ?? DEFAULT_SIZE, period: draft.period ?? DEFAULT_PERIOD, template };
   return { ok: true, plan: { kind: "script", script }, defaulted };
 }

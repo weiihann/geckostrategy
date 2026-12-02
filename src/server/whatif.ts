@@ -1,8 +1,3 @@
-/**
- * The what-if grid on live data: a stored run's sentence at nearby values, each variant run on the hourly candles the
- * run already loaded. The run's own pages answer from the cache, so a grid costs next to no credits. Cells take the
- * hour's timing and price impact on the pool's liquidity; a click runs the cell in full.
- */
 import { WHATIF_BUDGET, type WhatIfResponse } from "../core/api";
 import { makeQuote, sizeUsd, timeline } from "../engine";
 import type { Market, Timeline } from "../engine/api";
@@ -17,7 +12,6 @@ import { storedRun } from "./run";
 
 export const APPROX = "Cells time fills to the hour and price impact on the pool's liquidity. A click runs one in full.";
 
-/** The grid for run `id` and the sentence that made it. Null when the run is unknown. */
 export async function whatIf(deps: ServerDeps, id: string, sentence: string, signal?: AbortSignal): Promise<WhatIfResponse | null> {
   const stored = storedRun(deps, id);
   if (stored === null) return null;

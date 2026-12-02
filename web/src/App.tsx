@@ -1,4 +1,3 @@
-/** The app: the home prompt, then the composer on top, the strategy card on the left, the stage on the right. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { KeyRound } from "lucide-react";
 import type { RunError, TokenCandidate } from "../../src/core/result";
@@ -59,7 +58,6 @@ function Header({ kind, brand, hasKey, onKey }: { kind: "demo" | "live"; brand: 
   );
 }
 
-/** What went wrong, or what Claude said the data can't test, with the way back to the idea. */
 function ProblemStage({ problem, onBack, onKey }: { problem: Problem; onBack: () => void; onKey: () => void }) {
   const [title, body]: [string, string] =
     problem.kind === "cannot" ? ["The data can't test this", problem.text]
@@ -83,7 +81,6 @@ function ProblemStage({ problem, onBack, onKey }: { problem: Problem; onBack: ()
 
 const SEARCH_DEBOUNCE_MS = 400;
 
-/** `value`, once it has held still for `ms`. */
 function useDebounced<T>(value: T, ms: number): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
@@ -95,7 +92,6 @@ function useDebounced<T>(value: T, ms: number): T {
 
 interface Props {
   readonly source: DataSource;
-  /** A run reopened from the lab URL, or null for a fresh lab. */
   readonly restored: Tested | null;
 }
 
@@ -190,7 +186,6 @@ export function App({ source, restored }: Props) {
     if (resume) void lab.write(lab.text, { key: nextKey, model }, pool);
   }, [agent, dialog, lab, pool]);
 
-  // A finished run gets the page's attention.
   const resultRef = useRef<HTMLDivElement>(null);
   const prevPhase = useRef<Phase>(phase);
   useEffect(() => {

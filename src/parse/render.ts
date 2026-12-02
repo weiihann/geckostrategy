@@ -1,7 +1,3 @@
-/**
- * The strategy card: one plain sentence per rule, with every value editable. A value part carries the JSON pointer
- * it sets, so the card edits it through `setValue` and the sentence stays the single source of truth.
- */
 import { DEFAULT_PERIOD, defaultExit, type Defaulted, type Draft, type Exit, type LevelOp, type Portion, type Side, type Signal } from "../core/strategy";
 import type { CardLine, CardPart } from "../core/parse";
 import { compactUsd, priceText, usdAmount, usdWholeAmount } from "../core/format";
@@ -12,7 +8,6 @@ const value = (t: string, path: string, defaulted: boolean): CardPart => ({ kind
 export function opWord(op: LevelOp): string {
   return op === "touch" ? "touches" : op === "<=" ? "drops to" : "rises above";
 }
-/** A gain as traders say it: `2x` for 100, `5x` for 400, or `+30%` when it is not a whole multiple. */
 export function gainText(pct: number): string {
   return pct % 100 === 0 ? `${1 + pct / 100}x` : `+${pct}%`;
 }
@@ -28,13 +23,11 @@ export function portionText(p: Portion): string {
   return `${Math.round(p * 1000) / 10}%`;
 }
 
-/** A size as people say it: `2 SOL`, `$200`, `$1,000`, and cents only when there are any. */
 export function sizeText(amount: number, currency: "USD" | "SOL"): string {
   if (currency === "SOL") return `${amount} SOL`;
   return Number.isInteger(amount) ? usdWholeAmount(amount) : usdAmount(amount);
 }
 
-/** A schedule as people say it, after "every": `day`, `week`, `4 hours`, `2 weeks`, `15 minutes`. */
 export function scheduleText(hours: number): string {
   const unit = (n: number, word: string) => (n === 1 ? word : `${n} ${word}s`);
   if (hours % 168 === 0) return unit(hours / 168, "week");
@@ -43,10 +36,7 @@ export function scheduleText(hours: number): string {
   return unit(Math.round(hours * 60), "minute");
 }
 
-/**
- * How many buys a schedule makes over its period, or over the default period `complete` fills in when none was
- * typed. Null for any other entry or `since_launch`, which has no fixed length.
- */
+/** Over the default period when none was typed. Null for `since_launch`, which has no fixed length. */
 export function scheduledBuys(draft: Pick<Draft, "entry" | "period">): { readonly buys: number; readonly days: number } | null {
   const entry = draft.entry;
   const period = draft.period ?? DEFAULT_PERIOD;
@@ -60,10 +50,7 @@ export function buysText(plan: { readonly buys: number; readonly days: number })
   return `${plan.buys.toLocaleString("en-US")} buys over ${plan.days} day${plan.days === 1 ? "" : "s"}`;
 }
 
-/**
- * A duration as traders say it: whole days in days, `3 days` or `7-day` before a noun. A single day stays `24 hours`,
- * since traders say 24h.
- */
+/** A single day stays `24 hours`, since traders say 24h. */
 export function durationText(hours: number, adjective = false): string {
   const days = hours % 24 === 0 && hours !== 24;
   const n = days ? hours / 24 : hours;
@@ -86,7 +73,6 @@ function exitParts(e: Exit, n: number): CardPart[] {
   const p = `/exits/${n}`;
   const portion = value(portionText(e.type === "price" || e.type === "market_cap" || e.type === "gain_pct" ? e.portion : 1), `${p}/portion`, false);
   switch (e.type) {
-    // A sell on the way down is a stop, as the engine treats it: "stop at $0.10".
     case "price": return levelParts(e.op === "<=" ? "Stop: sell " : "Sell ", portion, "price", e.op, e.usd, false, p);
     case "market_cap": return levelParts("Sell ", portion, "market cap", e.op, e.usd, true, p);
     case "gain_pct": return [text("Sell "), portion, text(" at "), value(gainText(e.pct), `${p}/pct`, false)];
@@ -215,11 +201,10 @@ export function cardLines(draft: Draft, defaulted: readonly Defaulted[] = [], as
   const signal = draft.signal;
   draft.signal_exits.forEach((x, n) => lines.push({ role: "exit", parts: [text("Sell everything"), ...signalParts(x, `/signal_exits/${n}`, isAssumed, signal)] }));
   if (draft.exits.length === 0 && draft.signal_exits.length === 0) {
-    // A signal implies its own sell, such as the cross back. The card shows it as a default the trader can retype.
     const implied = signal === null ? null : defaultExit(signal);
     lines.push({ role: "exit", parts: implied === null ? [text("Sell "), value("nothing yet", "/exits", isDefault("exits"))] : [text("Sell everything "), value(`when ${signalPhrase(implied)}`, "/exits", isDefault("exits"))] });
   } else {
-    draft.exits.forEach((e, n) => lines.push({ role: "exit", parts: exitParts(e, n) }));
+    draft.exits.forEach((e, n) => lines.push({ role: "exit", parts: exitParts(e, n), exit: e }));
   }
   if (entry?.type !== "schedule") {
     const repeat = draft.repeat ?? (signal === null ? "once" : "every_time");

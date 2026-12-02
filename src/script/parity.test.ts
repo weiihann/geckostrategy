@@ -2,22 +2,17 @@ import { describe, expect, test } from "bun:test";
 import type { Candle, Fill, RunResult } from "../core/result";
 import { complete, type Plan, type Strategy } from "../core/strategy";
 import { ledger, makeQuote, timeline } from "../engine";
-import type { Ledger, Market, Timeline, Zoom, ZoomRequest } from "../engine/api";
+import type { Ledger, Market, Timeline, ZoomRequest } from "../engine/api";
+import { settle } from "../engine/fixtures";
 import { parseStrategy } from "../parse";
 import { createDemoSource } from "../../web/src/data/demo/index";
 import { memoryStore } from "../../web/src/data/demo/store";
 import { scriptTimelineFn } from "./adapter";
 import { loadQuickJS } from "./sandbox";
 
-/**
- * A rule and the script that says the same thing must fill the same. Each pair runs through the same quote, ledger
- * and zoom loop, and every fill is compared field by field. The one allowed difference is the reason a market order
- * carries: a script's is `signal`, where the engine names why the rule bought or sold at the open.
- */
-
 const AS_OF = new Date("2026-12-02T04:00:00Z");
 const FIELDS = ["side", "ts", "reason", "timing", "gap", "ambiguous", "marketPrice", "avgPrice", "tokens", "feeUsd", "impactUsd"] as const satisfies readonly (keyof Fill)[];
-/** What the engine calls a fill at the open that a script places as a market order. */
+/** Engine reasons for a fill at the open. A script's market order reports `signal` instead, the one allowed difference. */
 const MARKET_REASONS = new Set(["schedule", "entry", "time"]);
 
 const same = (a: unknown, b: unknown): boolean =>
@@ -25,7 +20,6 @@ const same = (a: unknown, b: unknown): boolean =>
 const show = (x: unknown): string => (typeof x === "number" && x > 1e12 ? new Date(x).toISOString().slice(0, 16) : String(x));
 const fillsOf = (trades: RunResult["trades"]): Fill[] => trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
 
-/** Every difference between two runs' fills, then the count of fills and the P&L when they differ. */
 function differences(engine: Pick<Ledger, "trades" | "metrics">, script: Pick<Ledger, "trades" | "metrics">): string[] {
   const a = fillsOf(engine.trades);
   const b = fillsOf(script.trades);
@@ -44,10 +38,8 @@ function differences(engine: Pick<Ledger, "trades" | "metrics">, script: Pick<Le
 }
 
 /**
- * Parser sentences next to the script that says the same. The first seven are the demo's examples, the rest the
- * parser's, with GOAT and PENGU, which the bundle lacks, swapped for POPCAT at levels inside its range. Two engine
- * conventions the parser hides show here. A touch entry takes its side from the period's first price, and a touch
- * exit is a take profit above the entry and a stop below it.
+ * Two engine conventions the parser hides show here: a touch entry takes its side from the period's first price, and
+ * a touch exit is a take profit above the entry and a stop below it.
  */
 const ONCE_TOUCH = (entry: string, exits: string) => `export default function onBar(t) {
   if (t.positions > 0 && t.position === null) return;
@@ -171,11 +163,7 @@ describe("a script fills as the rule it says fills, on the demo bundle", () => {
   }
 });
 
-/**
- * A synthetic market with every finer candle the engine can ask for: a seeded random walk on 15-second candles,
- * rolled up into minutes and hours, with a few hours missing. The demo bundle has no minute candles, so this is where
- * the two paths are compared on minute and 15-second timing.
- */
+/** The demo bundle has no minute candles, so this seeded walk is where the two paths meet on minute and 15-second timing. */
 const HOUR = 3600;
 const T0 = 1_780_000_000 - (1_780_000_000 % HOUR);
 
@@ -212,21 +200,6 @@ function synthetic(seed: number, hours: number, missing: ReadonlySet<number>) {
     second.set(hourTs, secs);
   }
   return { hourly, zoomFor: (r: ZoomRequest): readonly Candle[] => (r.timing === "minute" ? minute : second).get(r.hour) ?? [] };
-}
-
-/** The server's zoom loop without the network: call `decide` until it answers `done`, adding each hour it asks for. */
-function settle(decide: (market: Market) => Timeline, base: Omit<Market, "zoom">, zoomFor: (r: ZoomRequest) => readonly Candle[]) {
-  const zoom = new Map<number, Zoom>();
-  const market: Market = { ...base, zoom };
-  let answer = decide(market);
-  while (answer.kind === "zoom") {
-    for (const r of answer.requests) {
-      const had = zoom.get(r.hour);
-      zoom.set(r.hour, r.timing === "minute" ? { minute: zoomFor(r), second: had?.second ?? null } : { minute: had?.minute ?? [], second: zoomFor(r) });
-    }
-    answer = decide(market);
-  }
-  return { intents: answer.intents, market };
 }
 
 const base = { token: "SYN", size: { amount: 1000, currency: "USD" }, period: { type: "last_days", days: 28 } } satisfies Pick<Strategy, "token" | "size" | "period">;

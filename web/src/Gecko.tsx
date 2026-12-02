@@ -1,4 +1,3 @@
-/** GeckoStrategy's mark: a gecko seen from above, tail curling right, in the one accent colour. */
 export function Gecko({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true" className="gecko">

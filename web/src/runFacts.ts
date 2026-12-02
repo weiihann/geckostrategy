@@ -1,11 +1,10 @@
-/** Facts about a run the chart and the timeline both need: the worst point on paper and the hold line. */
 import type { RunResult } from "../../src/core/result";
 import { candleSeries, pairSeries, type Series } from "./chart";
 
 export interface RunFacts {
   readonly candles: Series;
   readonly equity: { readonly ts: Float64Array; readonly v: Float64Array };
-  /** The worst fall of equity from its running peak, as a fraction of the most invested. */
+  /** The worst fall of equity from its running peak, in percent of the most invested. */
   readonly drawdown: { readonly ts: number; readonly pct: number } | null;
   /** Equity of holding from the first candle to the last, ending on the engine's `holdPct`. */
   readonly hold: Float64Array;

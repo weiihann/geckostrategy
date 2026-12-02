@@ -1,4 +1,3 @@
-/** The price levels a strategy names, as prices the chart can draw. Market cap levels need the token's supply. */
 import type { Draft, Exit } from "../../src/core/strategy";
 import { compactUsd } from "../../src/core/format";
 import { dollars } from "./text";
@@ -12,7 +11,7 @@ export interface Level {
 }
 
 export interface LevelContext {
-  /** The price a percent exit is measured from: the first fill's price after a run, the first candle's open before one. */
+  /** The price a percent exit is measured from: the first fill's price after a run; before one, the typed entry price or the first candle's close. */
   readonly entryPrice: number | null;
   /** Tokens, or null when unknown, so market cap levels stay undrawn. */
   readonly supply: number | null;
@@ -22,7 +21,7 @@ function capPrice(usd: number, ctx: LevelContext): number | null {
   return ctx.supply ? usd / ctx.supply : null;
 }
 
-/** Above the entry is a take profit, below it a stop. Without an entry price the comparison op decides. */
+/** A touch is a take profit above the entry and a stop below it. Without an entry price it draws as a take profit. */
 function sideOf(usd: number, op: "<=" | ">=" | "touch", ctx: LevelContext): "tp" | "stop" {
   if (op === "<=") return "stop";
   if (op === ">=" || ctx.entryPrice === null) return "tp";
@@ -55,7 +54,6 @@ export function gainWord(pct: number): string {
 /** The rule parts a chart draws. A strategy fits, and so does a draft whose entry is still missing. */
 export type Drawable = Pick<Draft, "entry" | "exits">;
 
-/** Entry and exit levels in price order, or as far as the context lets them be drawn. */
 export function levelsOf(strategy: Drawable, ctx: LevelContext): Level[] {
   const out: Level[] = [];
   const e = strategy.entry;
@@ -72,7 +70,6 @@ export function levelsOf(strategy: Drawable, ctx: LevelContext): Level[] {
   return out.sort((a, b) => a.usd - b.usd);
 }
 
-/** Levels the context could not draw, as the trader's words, so the chart can say what is missing. */
 export function undrawn(strategy: Drawable, ctx: LevelContext): string[] {
   const out: string[] = [];
   const e = strategy.entry;

@@ -1,4 +1,3 @@
-/** The sentence input: a transparent textarea over a tinted mirror, one tint per clause, with Tab-completed ghost text. */
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Sparkles } from "lucide-react";
 import type { ParseResult, Span } from "../../../src/core/parse";
@@ -12,7 +11,6 @@ interface Segment {
   readonly cls: string;
 }
 
-/** Which rule an exit span belongs to, so a take profit and a stop get their own tints. */
 function exitTone(draft: Draft, span: Span): "tp" | "stop" | "time" {
   const m = /^\/exits\/(\d+)/.exec(span.path ?? "");
   const x = m ? draft.exits[Number(m[1])] : undefined;
@@ -22,19 +20,18 @@ function exitTone(draft: Draft, span: Span): "tp" | "stop" | "time" {
   return "tp";
 }
 
-/** Non-overlapping tinted ranges. Refusals win over spans, spans over unread words. */
+/** At the same start, a refusal wins over a span and a span over an unread word. */
 export function segments(text: string, parsed: ParseResult): Segment[] {
-  const all: Segment[] = [
-    ...parsed.refusals.map((r) => ({ start: r.start, end: r.end, cls: "refused" as const })),
-    ...parsed.spans.map((s): Segment => ({ start: s.start, end: s.end, cls: s.role === "exit" ? exitTone(parsed.draft, s) : s.role })),
-    ...parsed.unread.map((u) => ({ start: u.start, end: u.end, cls: "unread" as const })),
+  const all = [
+    ...parsed.refusals.map((r) => ({ start: r.start, end: r.end, cls: "refused", rank: 0 })),
+    ...parsed.spans.map((s) => ({ start: s.start, end: s.end, cls: s.role === "exit" ? exitTone(parsed.draft, s) : s.role, rank: 1 })),
+    ...parsed.unread.map((u) => ({ start: u.start, end: u.end, cls: "unread", rank: 2 })),
   ];
-  all.sort((a, b) => a.start - b.start || (a.cls === "refused" ? -1 : 0) - (b.cls === "refused" ? 1 : 0));
+  all.sort((a, b) => a.start - b.start || a.rank - b.rank);
   const out: Segment[] = [];
   let pos = 0;
   for (const s of all) {
-    // An empty span marks nothing, and would share its start with the span after it.
-    if (s.end <= s.start || s.start < pos) continue;
+    if (s.start < pos) continue;
     out.push(s);
     pos = s.end;
   }
@@ -54,7 +51,6 @@ interface Props {
   readonly value: string;
   readonly parsed: ParseResult;
   readonly canRun: boolean;
-  /** The empty state: larger type. */
   readonly hero: boolean;
   readonly placeholder: string;
   readonly onChange: (text: string) => void;

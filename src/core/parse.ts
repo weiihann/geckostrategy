@@ -1,4 +1,4 @@
-import type { Draft } from "./strategy";
+import type { Draft, Exit } from "./strategy";
 
 /**
  * What the plain-English parser returns. The sentence stays the single source of truth: the card edits a value by
@@ -51,4 +51,6 @@ export type CardPart =
 export interface CardLine {
   readonly role: SpanRole;
   readonly parts: readonly CardPart[];
+  /** The rule an exit line shows. Absent on a signal sell and on the line that says there is none. */
+  readonly exit?: Exit;
 }

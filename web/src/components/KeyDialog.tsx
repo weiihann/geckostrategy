@@ -1,4 +1,3 @@
-/** The Anthropic key dialog. It says where the key goes, saves it with a model choice, and removes it. */
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, X } from "lucide-react";
 import { KeySchema, MODEL_LABELS, ModelSchema, type AgentSettings, type ModelId } from "../agent/key";

@@ -1,4 +1,3 @@
-/** Completions for the end of the sentence, and the examples that show the range of the language. */
 import type { Exit } from "../core/strategy";
 import { parseStrategy } from "./parse";
 
@@ -22,7 +21,6 @@ const lastWord = (s: string) => s.trim().split(/\s+/).pop() ?? "";
 
 const lastClause = (text: string) => text.split(/[.,;:]|\b(?:and|then|or)\b/).pop() ?? "";
 
-/** Whether the last clause sells, so "sell when" offers exits and "buy when" offers entries. */
 function afterSell(text: string): boolean {
   const clause = lastClause(text);
   return /\b(?:sell|exit|take|tp|trim|dump)\b/i.test(clause) && !/\bbuy\b/i.test(clause);
@@ -30,8 +28,8 @@ function afterSell(text: string): boolean {
 
 /**
  * Up to four ways to finish the sentence, to append verbatim at the caret. A phrase ending in `$` waits for a number.
- * A finished sentence gets none, since anything glued after its period reads wrong.
- * Suggested `now` is only used to parse; nothing in a suggestion depends on the date.
+ * A finished sentence gets none, since anything glued after its period reads wrong. `new Date()` feeds only the
+ * parse; no suggestion depends on the date.
  */
 export function suggest(text: string): string[] {
   const trimmed = text.trimEnd();

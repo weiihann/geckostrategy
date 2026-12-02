@@ -1,9 +1,4 @@
-/**
- * The what-if grid: the trader's sentence at nearby values of its two main settings, so a result that holds across
- * values reads apart from one that came from a lucky number. Every variant is the sentence with those values edited,
- * so a cell and the full run its click starts are the same plan. The server and the demo share these pure functions
- * and differ only in where the candles and costs come from.
- */
+/** A cell is the sentence with two values edited, so the cell and the full run its click starts are the same plan. */
 import type { WhatIf, WhatIfAxis, WhatIfCell } from "../core/api";
 import { compactUsd, pct, priceText } from "../core/format";
 import type { Metrics, Note } from "../core/result";
@@ -19,7 +14,6 @@ type Unit = WhatIfAxis["unit"];
 const round = (x: number): number => (x >= 10 ? Math.round(x) : Math.round(x * 10) / 10);
 const scale = (factors: readonly number[], fit: (x: number) => number) => (v: number) => factors.map((f) => fit(v * f));
 
-/** Five values around the trader's, theirs in the middle. Levels and counts step, sizes scale. */
 const SPREAD: Record<Unit, (v: number) => number[]> = {
   level: (v) => [v - 10, v - 5, v, v + 5, v + 10],
   pct: scale([0.5, 0.75, 1, 1.25, 1.5], round),
@@ -43,7 +37,6 @@ function axis(path: string, label: string, unit: Unit, own: number, valid: (v: n
   return { path, label, unit, values, own: values.indexOf(own) };
 }
 
-/** A value as the grid shows it: "30", "20%", "$0.19", "$27M", "2x". */
 export function axisValue(a: WhatIfAxis, v: number): string {
   switch (a.unit) {
     case "pct": return `${v}%`;
@@ -54,7 +47,7 @@ export function axisValue(a: WhatIfAxis, v: number): string {
   }
 }
 
-/** A value as the sentence takes it. A price below a cent is written out, since the screener notation does not parse. */
+/** A price below a cent is written out, since the screener notation does not parse. */
 function typed(a: WhatIfAxis, v: number): string {
   switch (a.unit) {
     case "usd": return v >= 0.01 ? priceText(v) : v.toFixed(Math.min(20, 3 - Math.floor(Math.log10(v)))).replace(/0+$/, "");
@@ -65,7 +58,6 @@ function typed(a: WhatIfAxis, v: number): string {
 
 type Role = "tp" | "stop";
 
-/** Whether an exit takes profit or stops a loss. A touch level is a stop below a price or cap entry, else a take profit. */
 function roleOf(exit: Exit, entry: Entry | null): Role | null {
   switch (exit.type) {
     case "gain_pct": return "tp";
@@ -89,7 +81,6 @@ function exitAxis(exit: Exit, i: number, role: Role): WhatIfAxis | null {
   }
 }
 
-/** The first take profit and the first stop the sentence gave. */
 function exitAxes(exits: readonly Exit[], entry: Entry | null): { readonly tp: WhatIfAxis | null; readonly stop: WhatIfAxis | null } {
   let tp: WhatIfAxis | null = null;
   let stop: WhatIfAxis | null = null;
@@ -114,11 +105,7 @@ function entryAxis(entry: Entry): WhatIfAxis | null {
 type Axes = readonly [WhatIfAxis, WhatIfAxis];
 const pair = (a: WhatIfAxis | null, b: WhatIfAxis | null): Axes | null => (a !== null && b !== null ? [a, b] : null);
 
-/**
- * The two settings a plan's grid varies. A rule: its take profit and stop, else its entry level and whichever it has.
- * An indicator: the RSI's buy and sell levels, the two averages, a band's length and width, else its main setting and
- * a take profit or stop. Only values the sentence carries count, so a sell the trader never typed is never an axis.
- */
+/** Only values the sentence carries count, so a sell the trader never typed is never an axis. */
 export function axesOf(draft: Draft): Axes | null {
   const { tp, stop } = exitAxes(draft.exits, draft.entry);
   const exit = tp ?? stop;
@@ -143,7 +130,6 @@ export function axesOf(draft: Draft): Axes | null {
   }
 }
 
-/** The value at a JSON pointer into a draft. */
 function valueAt(draft: Draft, path: string): unknown {
   let at: unknown = draft;
   for (const key of path.split("/").slice(1)) at = typeof at === "object" && at !== null ? Reflect.get(at, key) : undefined;
@@ -163,7 +149,6 @@ export interface Variants {
   readonly cells: readonly (Variant | null)[];
 }
 
-/** The sentence a parse reads whole as a plan, or null. */
 function planOf(sentence: string, now: Date): (Variant & { readonly draft: Draft }) | null {
   const parsed = parseStrategy(sentence, { now });
   if (parsed.refusals.length > 0 || parsed.questions.length > 0) return null;
@@ -171,10 +156,6 @@ function planOf(sentence: string, now: Date): (Variant & { readonly draft: Draft
   return done.ok ? { sentence, plan: done.plan, defaulted: done.defaulted, draft: parsed.draft } : null;
 }
 
-/**
- * The sentence at every pair of nearby values, or null when it has no two settings to vary. A cell is the sentence
- * with both values edited, kept only when it reads back as exactly those values.
- */
 export function variantsOf(sentence: string, now: Date): Variants | null {
   const own = planOf(sentence, now);
   const axes = own === null ? null : axesOf(own.draft);
@@ -202,7 +183,7 @@ function same(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).filter((k) => Reflect.get(b, k) !== undefined).length && keys.every((k) => same(Reflect.get(a, k), Reflect.get(b, k)));
 }
 
-/** The variants of the sentence that made `plan`, or null when the sentence does not make it. */
+/** The sentence comes from the client, so the grid stands only when that sentence makes `plan`. */
 export function variantsFor(plan: Plan, sentence: string, now: Date): Variants | null {
   const grid = variantsOf(sentence, now);
   const own = grid?.cells[grid.rows.own * grid.cols.values.length + grid.cols.own];
@@ -217,7 +198,6 @@ export interface OnHours {
   readonly zoomed: number;
 }
 
-/** Calls `decide` until it answers `done`, answering every hour it asks finer candles for with none, then the ledger. */
 export function runOnHours(decide: (market: Market) => Timeline, base: Omit<Market, "zoom">, size: Size, quote: QuoteFn, solUsd: (ts: number) => number): OnHours {
   const zoom = new Map<number, Zoom>();
   const market: Market = { ...base, zoom };
@@ -233,10 +213,6 @@ export function runOnHours(decide: (market: Market) => Timeline, base: Omit<Mark
   return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
 }
 
-/**
- * Prices every variant with `price` and builds the grid. A variant whose script fails is an empty cell. Null when no
- * cell priced.
- */
 export async function priceGrid(
   runId: string,
   variants: Variants,
@@ -270,10 +246,7 @@ export async function priceGrid(
 /** Under this many points above its neighbours, a best cell is never called far from them. */
 const FAR_POINTS = 10;
 
-/**
- * One sentence when the best cell made more than twice what the cells around it average and at least 10 points
- * more, so its return looks like one lucky value. Null otherwise.
- */
+/** Flags a best cell far above the cells around it, whose return may be one lucky value. */
 export function standout(grid: WhatIf): string | null {
   const width = grid.cols.values.length;
   let best = -1;

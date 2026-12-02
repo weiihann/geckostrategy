@@ -1,4 +1,3 @@
-/** Shared chart geometry: width tracking, nice axis ticks, date ticks and path building. */
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -6,7 +5,6 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export const PADL = 44;
 export const PADR = 16;
 
-/** The element's width, updated on resize. 0 before the first measure. */
 export function useWidth<T extends HTMLElement>(): readonly [RefObject<T | null>, number] {
   const ref = useRef<T>(null);
   const [w, setW] = useState(0);
@@ -41,7 +39,6 @@ export function ticks(lo: number, hi: number, count: number): number[] {
   return out;
 }
 
-/** "Oct" on the first of a month, otherwise "18 Sep". */
 export function dateTick(ts: number): string {
   const d = new Date(ts);
   return d.getUTCDate() === 1 ? (MONTHS[d.getUTCMonth()] ?? "") : `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()] ?? ""}`;
@@ -92,7 +89,6 @@ export function slicePath(xs: ArrayLike<number>, ys: ArrayLike<number>, cut: num
   return d;
 }
 
-/** The series' value at `ts`, linear between points. 0 for an empty series. */
 export function valueAt(xs: ArrayLike<number>, ys: ArrayLike<number>, ts: number): number {
   const n = xs.length;
   if (n === 0) return 0;
@@ -107,19 +103,6 @@ export function valueAt(xs: ArrayLike<number>, ys: ArrayLike<number>, ts: number
   }
   const f = (ts - xs[lo]!) / (xs[hi]! - xs[lo]!);
   return ys[lo]! + (ys[hi]! - ys[lo]!) * f;
-}
-
-/** The index of the last point at or before `ts`, or -1. */
-export function indexAt(xs: ArrayLike<number>, ts: number): number {
-  let lo = 0;
-  let hi = xs.length - 1;
-  if (xs.length === 0 || ts < xs[0]!) return -1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (xs[mid]! <= ts) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
 }
 
 /** Candles as typed arrays, so a frame of the replay never allocates objects. */

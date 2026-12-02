@@ -1,30 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle } from "../core/result";
 import type { Size } from "../core/strategy";
-import type { Market, Zoom, ZoomRequest } from "../engine/api";
-import { at, candle, flat, free, HOUR, hourOf, hours, minutes, T0 } from "../engine/fixtures";
+import type { Market } from "../engine/api";
+import { at, candle, flat, free, HOUR, hourOf, hours, minutes, settle, T0 } from "../engine/fixtures";
 import { ledger } from "../engine/ledger";
 import { scriptTimelineFn, type ScriptRun } from "./adapter";
 import { loadQuickJS } from "./sandbox";
 
 const SIZE: Size = { amount: 1000, currency: "USD" };
 const hourly: ScriptRun = { minutes: null, sizeUsd: () => SIZE.amount };
-
-/** Runs a script to `done` as the server's zoom loop does, answering each request with `answer`. */
-async function settle(source: string, market: Market, run: ScriptRun, answer: (r: ZoomRequest) => readonly Candle[] = () => []) {
-  const decide = scriptTimelineFn(await loadQuickJS(), source, run);
-  const zoom = new Map<number, Zoom>();
-  const rounds: ZoomRequest[][] = [];
-  const m: Market = { ...market, zoom };
-  for (let t = decide(m); ; t = decide(m)) {
-    if (t.kind === "done") return { intents: t.intents, market: m, rounds };
-    rounds.push([...t.requests]);
-    for (const r of t.requests) {
-      const had = zoom.get(r.hour);
-      zoom.set(r.hour, r.timing === "minute" ? { minute: answer(r), second: had?.second ?? null } : { minute: had?.minute ?? [], second: answer(r) });
-    }
-  }
-}
 
 const marketOf = (bars: readonly Candle[]): Market => ({ from: bars[0]![0], to: bars.at(-1)![0] + HOUR, hourly: bars, zoom: new Map(), supply: null });
 
@@ -36,7 +20,7 @@ describe("a script's walk", () => {
   if (t.position?.buys === 2) t.sellLimit({ fromEntry: 10 }, { tag: "tp" });
 }`;
     const market = marketOf(hours([candle(1, 1, 1, 1), candle(2, 2, 2, 2), candle(1.5, 1.9, 1.5, 1.9), candle(1.9, 1.9, 1.9, 1.9)]));
-    const { intents, market: m } = await settle(source, market, hourly);
+    const { intents, market: m } = settle(scriptTimelineFn(await loadQuickJS(), source, hourly), market);
     const books = ledger(SIZE, intents, m, free, () => Number.NaN);
     const [trade] = books.trades;
 
@@ -54,7 +38,8 @@ describe("a script's walk", () => {
 
   test("a buy with usd that is not a positive number fails the call with the order it placed", async () => {
     const market = marketOf(flat(3, 1));
-    await expect(settle(`export default function onBar(t) { t.buy({ usd: -5 }); }`, market, hourly)).rejects.toThrow(/onBar at .+"usd":-5.+ at usd/);
+    const decide = scriptTimelineFn(await loadQuickJS(), `export default function onBar(t) { t.buy({ usd: -5 }); }`, hourly);
+    expect(() => settle(decide, market)).toThrow(/onBar at .+"usd":-5.+ at usd/);
   });
 
   test("a minute program acts on the minute after a closed minute bar, and 15-second candles order two exits inside one minute", async () => {
@@ -78,7 +63,8 @@ describe("a script's walk", () => {
   t.sellStop({ fromEntry: -5 }, { tag: "stop" });
 }`;
     const market = marketOf([hourOf(hour0), hourOf(hour1)]);
-    const { intents, rounds } = await settle(source, market, { minutes: [...hour0, ...hour1], sizeUsd: () => SIZE.amount }, (r) => (r.timing === "second" ? seconds : []));
+    const decide = scriptTimelineFn(await loadQuickJS(), source, { minutes: [...hour0, ...hour1], sizeUsd: () => SIZE.amount });
+    const { intents, rounds } = settle(decide, market, (r) => (r.timing === "second" ? seconds : []));
 
     expect(rounds).toEqual([[{ hour: T0, timing: "second" }]]);
     expect(intents.map((i) => [i.side, i.tag, i.ts / 1000 - T0, i.timing, i.ambiguous])).toEqual([
@@ -100,7 +86,7 @@ describe("a script's walk", () => {
   const d = t.daily.at(0);
   t.buy({ tag: d === undefined ? String(t.daily.length) : [t.daily.length, d.time, d.open, d.high, d.low, d.close].join(" ") });
 }`;
-    const { intents } = await settle(source, marketOf(bars), hourly);
+    const { intents } = settle(scriptTimelineFn(await loadQuickJS(), source, hourly), marketOf(bars));
     const tagAt = (k: number) => intents.find((i) => i.ts === (T0 + k * HOUR) * 1000)?.tag;
 
     expect(tagAt(0)).toBe("0");

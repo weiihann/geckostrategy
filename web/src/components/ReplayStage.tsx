@@ -1,4 +1,3 @@
-/** The result as a player: a price lane and an equity lane, levels, buy and sell markers, a playhead, a scrubber and a hover readout. */
 import { useMemo, useState, type PointerEvent } from "react";
 import { Play } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
@@ -38,7 +37,6 @@ function markersOf(result: RunResult): Marker[] {
   return out.sort((a, b) => a.ts - b.ts);
 }
 
-/** What the strategy was doing at `ts`, in words, from the fills alone. */
 export function positionAt(result: RunResult, ts: number): string {
   const sym = result.token.symbol;
   const started = result.trades.filter((t) => (t.buys[0]?.ts ?? Infinity) <= ts);
@@ -116,7 +114,6 @@ function movingLevelsOf(result: RunResult, s: Series): MovingLevel[] {
   });
 }
 
-/** The steps up to `cut`, held flat to the playhead. */
 function stepPath(steps: Steps, cut: number, x: (ts: number) => number, y: (v: number) => number): string {
   let d = "";
   for (const [ts, v] of steps) {

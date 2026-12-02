@@ -1,11 +1,6 @@
 import { z } from "zod";
 
 /**
- * The strategy language. One Solana token, one entry rule, any number of exit rules.
- * The parser writes it, the engine runs it, and the web app renders it.
- */
-
-/**
  * How a level fires.
  * - `touch`: the first time the price reaches the level from either side. For an entry the side comes from the
  *   price at the period start. For an exit it comes from the entry price, so a level above the entry is a take
@@ -36,7 +31,7 @@ export const EntrySchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("rise_within"), pct: z.number().positive().max(100_000), within_hours: hours }),
   /**
    * Buy `size` every `every_hours` from the period start, whatever the position holds. `repeat` does not apply.
-   * At least one minute apart, Jupiter's shortest DCA interval. The server also caps how many buys one run makes.
+   * At least one minute apart, Jupiter's shortest DCA interval.
    */
   z.strictObject({ type: z.literal("schedule"), every_hours: z.number().min(1 / 60).max(24 * 730) }),
 ]);
@@ -83,7 +78,6 @@ const barCount = z.number().int().min(1).max(MAX_SIGNAL_BARS);
 
 /** A moving average of hourly closes. */
 export const AverageSchema = z.strictObject({ kind: z.enum(["sma", "ema"]), length: barCount });
-/** Which side of its threshold a signal fires on. */
 export const SideSchema = z.enum(["above", "below"]);
 /** `cross` fires on the bar that crosses to `side`. `state` fires on every bar that is on `side`. */
 export const TriggerSchema = z.enum(["cross", "state"]);
@@ -95,9 +89,7 @@ export const TriggerSchema = z.enum(["cross", "state"]);
 export const SignalSchema = z.discriminatedUnion("type", [
   /** Wilder's RSI of `length` closes against `level`. */
   z.strictObject({ type: z.literal("rsi"), length: barCount, level: z.number().gt(0).lt(100), side: SideSchema, trigger: TriggerSchema }),
-  /** The `fast` average against the `slow` one. A golden cross is the 50 SMA crossing above the 200 SMA. */
   z.strictObject({ type: z.literal("ma_cross"), fast: AverageSchema, slow: AverageSchema, side: SideSchema, trigger: TriggerSchema }),
-  /** The close against an average. */
   z.strictObject({ type: z.literal("price_ma"), average: AverageSchema, side: SideSchema, trigger: TriggerSchema }),
   /** The price touching a Bollinger band: the `length` SMA, `mult` standard deviations of the closes away. */
   z.strictObject({ type: z.literal("bollinger"), length: barCount.min(2), mult: z.number().positive().max(10), band: z.enum(["lower", "middle", "upper"]) }),
@@ -109,10 +101,7 @@ export const SignalSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("streak"), color: z.enum(["green", "red"]), count: z.number().int().min(1).max(48) }),
 ]);
 
-/**
- * The parameters of a program built from the sentence with no model. `signal` buys, `signal_exits` and `exits` sell,
- * and `repeat` says whether it buys again after a full exit. The card edits these and the source follows.
- */
+/** Parameters of a program the parser builds with no model. Its source is generated from them. */
 export const TemplateSchema = z.strictObject({
   signal: SignalSchema,
   signal_exits: z.array(SignalSchema).max(4),
@@ -148,13 +137,11 @@ export type Side = z.infer<typeof SideSchema>;
 export type Signal = z.infer<typeof SignalSchema>;
 export type Template = z.infer<typeof TemplateSchema>;
 
-/** A template buys again after each full exit unless the sentence says once. */
 export const TEMPLATE_REPEAT: Repeat = "every_time";
 
-/** The other side: a sell on the cross back is the buy's side flipped. */
 export const oppositeSide = (side: Side): Side => (side === "above" ? "below" : "above");
 
-/** The sell a signal implies when the sentence gives none: the RSI's other extreme, the cross back, the middle band. */
+/** The sell a signal implies when the sentence gives none. */
 export function defaultExit(signal: Signal): Signal | null {
   switch (signal.type) {
     case "rsi": return { ...signal, level: 100 - signal.level, side: signal.level < 50 ? "above" : "below", trigger: "state" };
@@ -167,14 +154,14 @@ export function defaultExit(signal: Signal): Signal | null {
 }
 
 /**
- * A strategy as a program: JavaScript a model wrote against the toolkit in src/script/toolkit.ts, for the prompts the
- * parser cannot read. `source` exports `default function onBar(t)` and may export `onFill(t)`. The token, size and
- * period sit outside the program, so the card can change them without rewriting it.
+ * A strategy as a program against the toolkit in src/script/toolkit.ts. `source` exports `default function onBar(t)`
+ * and may export `onFill(t)`. The token, size and period sit outside the program, so the card can change them
+ * without rewriting it.
  */
 export const ScriptSchema = z.strictObject({
   token: z.string().trim().min(1).max(64),
   source: z.string().min(1).max(16_000),
-  /** What the program does, one plain sentence per line, written with it. The card shows these. */
+  /** What the program does, one plain sentence per line. */
   summary: z.array(z.string().trim().min(1).max(300)).min(1).max(12),
   /** Choices the prompt left open that the program made, such as a 14-bar RSI. */
   assumptions: z.array(z.string().trim().min(1).max(300)).max(12),
@@ -190,41 +177,42 @@ export type Script = z.infer<typeof ScriptSchema>;
 /** The longest period a minute program may cover, and the default period for one that names none. */
 export const MINUTE_MAX_DAYS = 14;
 
-/** What a run runs: a rule the parser read, or a program a model wrote. */
 export const PlanSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("rule"), strategy: StrategySchema }),
   z.strictObject({ kind: z.literal("script"), script: ScriptSchema }),
 ]);
 export type Plan = z.infer<typeof PlanSchema>;
 
-/**
- * What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. An
- * indicator idea sets `signal` instead of `entry`, and its indicator sells go in `signal_exits`.
- */
-export const DraftSchema = z.strictObject({
+const draftFields = {
   token: z.string().trim().min(1).max(64).nullable(),
-  entry: EntrySchema.nullable(),
-  signal: SignalSchema.nullable(),
   exits: z.array(ExitSchema).max(8),
   signal_exits: z.array(SignalSchema).max(4),
   size: SizeSchema.nullable(),
   repeat: RepeatSchema.nullable(),
   period: PeriodSchema.nullable(),
-});
+};
+
+/**
+ * What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. An
+ * indicator idea sets `signal` instead of `entry`, and its indicator sells go in `signal_exits`.
+ */
+export const DraftSchema = z.union([
+  z.strictObject({ ...draftFields, entry: EntrySchema.nullable(), signal: z.null() }),
+  z.strictObject({ ...draftFields, entry: z.null(), signal: SignalSchema }),
+]);
 export type Draft = z.infer<typeof DraftSchema>;
 
 export const DEFAULT_SIZE: Size = { amount: 1000, currency: "USD" };
 export const DEFAULT_REPEAT: Repeat = "once";
 export const DEFAULT_PERIOD: Period = { type: "last_days", days: 90 };
 
-/** A field the engine filled because the trader did not say it. The card marks each one. */
+/** A field `complete` filled because the trader did not say it. */
 export type Defaulted = "size" | "repeat" | "period" | "exits";
 
 export type Completion =
   | { readonly ok: true; readonly strategy: Strategy; readonly defaulted: readonly Defaulted[] }
   | { readonly ok: false; readonly missing: readonly ("token" | "entry")[] };
 
-/** Turns a draft into a runnable strategy, or names what is still missing. */
 export function complete(draft: Draft): Completion {
   const missing: ("token" | "entry")[] = [];
   if (draft.token === null) missing.push("token");
@@ -249,7 +237,6 @@ export function complete(draft: Draft): Completion {
   };
 }
 
-/** Base64url JSON for a URL query parameter, such as the strategy and period of a run or preview. */
 export function encodeParam(value: Strategy | Period | Size): string {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   let binary = "";
@@ -257,7 +244,6 @@ export function encodeParam(value: Strategy | Period | Size): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-/** The inverse of `encodeParam`, validated by `schema`. Null for anything that does not decode to a valid value. */
 export function decodeParam<T>(encoded: string, schema: z.ZodType<T>): T | null {
   try {
     const binary = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"));

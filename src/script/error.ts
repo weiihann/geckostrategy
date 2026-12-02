@@ -7,14 +7,12 @@ import { utc } from "../core/format";
 
 export type ScriptErrorKind = "load" | "runtime" | "timeout" | "memory" | "orders";
 
-/** The call a script was in when it failed, so the message names the bar. */
 export interface ScriptCall {
   /** Unix seconds: the hour's open for `onBar`, the fill's candle for `onFill`. */
   readonly now: number;
   readonly event: "bar" | "fill";
 }
 
-/** Why a script stopped, in words a trader or a model can act on. */
 export class ScriptError extends Error {
   readonly kind: ScriptErrorKind;
   /** The failure on its own, without the bar. */

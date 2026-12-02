@@ -1,4 +1,3 @@
-/** The verdict, the replay, the what-if grid, the timeline, the risk strip and the run's notes for one finished run. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
@@ -9,7 +8,6 @@ import { int, usd } from "../text";
 
 const REDUCED = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** One rAF loop drives `t` from 0 to 1. Reduced motion jumps to the end. */
 function usePlayhead(key: string) {
   const [t, setT] = useState(1);
   const [playing, setPlaying] = useState(false);
@@ -75,7 +73,6 @@ function RiskStrip({ r }: { r: RunResult }) {
 interface Props {
   readonly result: RunResult;
   readonly playKey: string;
-  /** The what-if grid, under the replay. */
   readonly whatIf?: ReactNode;
 }
 

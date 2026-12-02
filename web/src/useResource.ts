@@ -19,14 +19,19 @@ export function useResource<T>(load: () => Promise<T>, deps: ReadonlyArray<unkno
   const [state, setState] = useState<State<T>>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const previousDeps = useRef<ReadonlyArray<unknown> | null>(null);
+  const latest = useRef(load);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  useEffect(() => {
+    latest.current = load;
+  });
 
   useEffect(() => {
     const silent = sameDeps(previousDeps.current, deps);
     previousDeps.current = deps;
     if (!silent) setState({ status: "loading" });
     let active = true;
-    load().then(
+    latest.current().then(
       (data) => {
         if (active) setState({ status: "ready", data });
       },
@@ -37,8 +42,6 @@ export function useResource<T>(load: () => Promise<T>, deps: ReadonlyArray<unkno
     return () => {
       active = false;
     };
-    // `load` closes over `deps`; listing them is what re-runs it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, attempt]);
 
   return { ...state, retry };

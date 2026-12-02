@@ -15,20 +15,18 @@ import type { Position } from "./toolkit";
 export interface Limits {
   /** Unix ms after which the interpreter stops. */
   readonly deadline: number;
-  /** What a script that reaches the deadline is told. */
-  readonly timeout: string;
+  readonly timeoutMessage: string;
   readonly memoryBytes: number;
   readonly stackBytes: number;
 }
 
-/** One pass over the bars. A run that zooms replays the script once per pass. */
-export const DEFAULT_MS = 2_000;
+export const PASS_MS = 2_000;
 export const DEFAULT_MEMORY_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_STACK_BYTES = 512 * 1024;
 
-export const limitsFrom = (now: number, ms = DEFAULT_MS, timeout = `The script ran past its time limit of ${ms / 1000} s.`): Limits => ({
+export const limitsFrom = (now: number, ms = PASS_MS, timeoutMessage = `The script ran past its time limit of ${ms / 1000} s.`): Limits => ({
   deadline: now + ms,
-  timeout,
+  timeoutMessage,
   memoryBytes: DEFAULT_MEMORY_BYTES,
   stackBytes: DEFAULT_STACK_BYTES,
 });
@@ -42,14 +40,12 @@ export interface Sandbox {
   push(bars: readonly Candle[], days: readonly Candle[]): void;
   /** Calls the script's `onBar` at a bar's open, or its `onFill` after a fill, and returns the orders it placed. */
   step(now: number, position: Position | null, positions: number, event: "bar" | "fill"): readonly Order[];
-  /** The script exports `onFill`, so it places orders again after each fill. */
-  readonly reacts: boolean;
+  readonly hasOnFill: boolean;
   dispose(): void;
 }
 
 let quickjs: Promise<QuickJSWASMModule> | null = null;
 
-/** Loads the WebAssembly module once per process or page. */
 export function loadQuickJS(): Promise<QuickJSWASMModule> {
   quickjs ??= newQuickJSWASMModuleFromVariant(variant);
   return quickjs;
@@ -69,7 +65,6 @@ Math.random = function () { throw new Error("Math.random is not available: a scr
 })();
 `;
 
-/** `Name: message (script.js:3:7)`, from the interpreter's error object, cut to `MAX_DETAIL`. */
 function errorText(raw: unknown): string {
   if (raw === null || typeof raw !== "object" || !("message" in raw)) return String(raw).slice(0, MAX_DETAIL);
   const name = "name" in raw ? String(raw.name) : "Error";
@@ -80,18 +75,16 @@ function errorText(raw: unknown): string {
   return `${name}: ${String(raw.message)}${at}`.slice(0, MAX_DETAIL);
 }
 
-/** The interpreter's own error, in the words of the limit that stopped it. */
 function failure(ctx: QuickJSContext, handle: QuickJSHandle, limits: Limits): ScriptError {
   const raw: unknown = ctx.dump(handle);
   handle.dispose();
   const text = errorText(raw);
-  if (text.includes("interrupted") || Date.now() >= limits.deadline) return new ScriptError("timeout", limits.timeout);
+  if (text.includes("interrupted") || Date.now() >= limits.deadline) return new ScriptError("timeout", limits.timeoutMessage);
   if (text.includes("out of memory") || raw === null) return new ScriptError("memory", `The script ran out of its ${limits.memoryBytes / 1024 / 1024} MB of memory.`);
   if (text.includes("stack overflow")) return new ScriptError("memory", "The script recursed too deep.");
   return new ScriptError("runtime", text);
 }
 
-/** The first problem with the orders a call placed, with the offending order, so a model sees what it sent. */
 function ordersText(raw: unknown, issue: { readonly path: readonly PropertyKey[]; readonly message: string } | undefined): string {
   const index = typeof issue?.path[0] === "number" ? issue.path[0] : null;
   const order = index !== null && Array.isArray(raw) ? JSON.stringify(raw[index]).slice(0, 160) : null;
@@ -146,8 +139,8 @@ export function openSandbox(qjs: QuickJSWASMModule, source: string, supply: numb
   const onFill = ctx.getProp(exports, "onFill");
   if (exports !== loaded.value) exports.dispose();
   loaded.value.dispose();
-  const reacts = ctx.typeof(onFill) === "function";
-  if (ctx.typeof(onBar) !== "function" || !(reacts || ctx.typeof(onFill) === "undefined")) {
+  const hasOnFill = ctx.typeof(onFill) === "function";
+  if (ctx.typeof(onBar) !== "function" || !(hasOnFill || ctx.typeof(onFill) === "undefined")) {
     onBar.dispose();
     onFill.dispose();
     dispose();
@@ -168,7 +161,7 @@ export function openSandbox(qjs: QuickJSWASMModule, source: string, supply: numb
   };
 
   return {
-    reacts,
+    hasOnFill,
     push(bars, days) {
       if (bars.length > 0 || days.length > 0) call(pushFn, [ctx.newString(JSON.stringify(bars)), ctx.newString(JSON.stringify(days))]);
     },

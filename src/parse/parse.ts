@@ -1,8 +1,4 @@
 /**
- * The plain-English parser. It walks the sentence clause by clause, and every clause it reads sets part of the
- * draft and records the span that set it. The sentence stays the single source of truth: the card edits a value
- * by rewriting its span, so the text and the draft can never disagree.
- *
  * A word that is filler ("I want to", "and", "into") is read and sets nothing. A word that looks meaningful and
  * sets nothing is unread. A clause the language cannot express is a refusal that names the clause and the reason.
  */
@@ -14,10 +10,10 @@ import {
   type Tok, type ValueRead, type Ymd,
 } from "./tokens";
 import {
-  ABOVE_PHRASES, AT_START_PHRASES, BELOW_PHRASES, BUY_VERBS, CANDLE_WORDS, CAP_SUBJECTS, CONNECTORS, COPULAS, DOWN_PHRASES,
-  FILLER, HOLDER_WORDS, INDICATORS, LAUNCH_PHRASES, LEVERAGE_WORDS, NEWS_WORDS, PORTION_WORDS, PREPOSITION_COMPARATORS,
-  PRICE_SUBJECTS, PRONOUNS, REPEAT_EVERY, REPEAT_ONCE, SELL_VERBS, SHORT_VERBS, STOP_VERBS, SUBORDINATORS,
-  TOUCH_PHRASES, TRAIL_VERBS, UP_PHRASES, VOLUME_WORDS, WINDOW_PREFIXES,
+  ABOVE_PHRASES, AT_START_PHRASES, BELOW_PHRASES, BUY_VERBS, CANDLE_WORDS, CAP_SUBJECTS, CONNECTORS, COPULAS, COST_AFTER,
+  COST_BEFORE, DOWN_PHRASES, FILLER, HOLDER_WORDS, INDICATORS, LAUNCH_PHRASES, LEVERAGE_WORDS, NEWS_WORDS, PORTION_WORDS,
+  PREPOSITION_COMPARATORS, PRICE_SUBJECTS, PRONOUNS, REPEAT_EVERY, REPEAT_ONCE, SELL_VERBS, SHORT_VERBS, STOP_VERBS,
+  SUBORDINATORS, TOUCH_PHRASES, TRAIL_VERBS, UP_PHRASES, VOLUME_WORDS, WINDOW_PREFIXES,
 } from "./lexicon";
 import { MAX_SCHEDULED_BUYS } from "../core/strategy";
 import { buysText, scheduledBuys } from "./render";
@@ -50,7 +46,6 @@ type Cond = { readonly pieces: readonly Piece[] } & (
   | { readonly kind: "rise"; readonly pct: number; readonly within: number }
   | { readonly kind: "gain" | "loss" | "trailing"; readonly pct: number }
   | { readonly kind: "after"; readonly hours: number }
-  /** An indicator idea. Its parameters carry their own token ranges, as paths inside the signal. */
   | { readonly kind: "signal"; readonly signal: Signal; readonly parts: readonly SignalPiece[]; readonly assumedParts: readonly string[] }
 );
 
@@ -58,7 +53,6 @@ type Subject =
   | { readonly kind: "none" | "pronoun" | "price" | "market_cap" }
   | { readonly kind: "token"; readonly name: string; readonly from: number; readonly to: number };
 
-/** A token as the trader named it, where a buy names its token or as the subject of a condition. */
 interface Mention {
   readonly name: string;
   readonly lower: string;
@@ -79,9 +73,7 @@ interface State {
   readonly stems: readonly string[];
   readonly now: Date;
   token: string | null;
-  entry: Entry | null;
-  /** An indicator entry. At most one of `entry` and `signal` is set. */
-  signal: Signal | null;
+  buy: { entry: Entry | null; signal: null } | { entry: null; signal: Signal };
   readonly exits: Exit[];
   readonly signalExits: Signal[];
   size: Size | null;
@@ -126,25 +118,18 @@ const LOWS = new Set(["low", "lows", "bottom", "floor"]);
 const ENTRY_WORDS = new Set(["from", "below", "under", "above", "over", "my", "the", "entry", "buy", "bought", "price", "average", "where", "i", "in", "of", "cost", "basis"]);
 /** Time units never name a token. Money units such as SOL can, when no number precedes them. */
 const TIME_WORDS = new Set(["seconds", "second", "sec", "secs", "minutes", "minute", "min", "mins", "hours", "hour", "hr", "hrs", "days", "day", "weeks", "week", "months", "month", "years", "year"]);
-/** Prepositions that open a time exit or a window: "after 6 hours", "in an hour". */
 const PREPS = new Set(["after", "in", "for", "within", "by", "over", "inside"]);
 const SIZE_LEADS = new Set(["size", "position", "using", "use", "with"]);
 const NO_SUBJECT = new Set(["the", "its", "a", "my"]);
-/** "20ma", "ema20", "rsi14": an indicator with its length in one word. */
 const INDICATOR_TOKEN_RE = /^(?:\d+(?:ma|sma|ema|dma|wma)s?|(?:ma|sma|ema|dma|wma|rsi)\d+)$/;
 const AVERAGES = new Set(["average", "averages", "avg"]);
-/** "my average" and "average entry" are the trader's own cost, which a gain or a loss is measured from. */
-const COST_BEFORE = new Set(["my", "our", "cost"]);
-const COST_AFTER = new Set(["entry", "entries", "cost", "buy", "buys", "fill", "fills", "basis"]);
 /** "bullish engulfing": a mood names a candle only right before one. */
 const CANDLE_MOODS = new Set(["bullish", "bearish"]);
 const CANDLE_COLORS = new Set(["green", "red"]);
-/** Verbs that give a candle its color: "closes green", "turns red". */
 const COLOR_VERBS = new Set([
   "close", "closes", "closed", "closing", "turn", "turns", "turned", "turning", "flip", "flips", "flipped", "flipping",
   "go", "goes", "went", "going", "stay", "stays", "stayed", "end", "ends", "ended", "print", "prints", "printed", "it's",
 ]);
-/** Words after a number that make it a count of bars, as in "the 14 period". */
 const BAR_WORDS = new Set(["period", "periods", "bar", "bars"]);
 
 /** Words a token cannot be called here, because the language reads them as something else. */
@@ -197,7 +182,6 @@ function unmark(s: State, from: number, to: number): void {
   for (let k = from; k < to; k++) s.read[k] = false;
 }
 
-/** The words a failed condition read go back to unread, except the filler. */
 function unmarkWords(s: State, from: number, to: number): void {
   for (let k = from; k < to; k++) {
     const w = lw(s, k);
@@ -265,7 +249,7 @@ function skipToBoundary(s: State, i: number): number {
   return j;
 }
 
-/** Steps over words that belong to no rule, up to four, so a stray adverb never hides the comparison. They stay unread. */
+/** Steps over up to four words that belong to no rule, so a stray adverb never hides the comparison. Filler it passes is read; other words stay unread. */
 function skipJunk(s: State, i: number): number {
   let j = i;
   while (!atBoundary(s, j) && matchGroup(s, j) === null && readValue(s.toks, j) === null && !COPULAS.has(lw(s, j)) && j - i < 4) {
@@ -321,7 +305,6 @@ function matchSet(s: State, i: number, phrases: ReadonlySet<string>): number {
   return 0;
 }
 
-/** The token a word names, or null when the word is not a token. A `$` prefix is dropped; a mint address is kept whole. */
 function tokenName(t: Tok | undefined): string | null {
   if (!t) return null;
   const w = t.lower;
@@ -330,14 +313,12 @@ function tokenName(t: Tok | undefined): string | null {
   return w.startsWith("$") ? t.text.slice(1) : t.text;
 }
 
-/** An indicator at `k`: "EMA", "the 50 MAs", "20ma", or an average that is not the trader's own entry. */
 function indicatorAt(s: State, k: number): boolean {
   const w = lw(s, k);
   if (INDICATORS.has(w) || (w.endsWith("s") && INDICATORS.has(w.slice(0, -1))) || INDICATOR_TOKEN_RE.test(w)) return true;
   return AVERAGES.has(w) && !COST_BEFORE.has(lw(s, k - 1)) && !COST_AFTER.has(lw(s, k + 1));
 }
 
-/** A word that names a candle anywhere: "doji", "candles", "bullish engulfing". */
 function candleWordAt(s: State, k: number): boolean {
   const w = lw(s, k);
   return CANDLE_WORDS.has(w) || (CANDLE_MOODS.has(w) && CANDLE_WORDS.has(lw(s, k + 1)));
@@ -354,7 +335,6 @@ function candleAt(s: State, k: number): boolean {
   return COLOR_VERBS.has(prev) || COPULAS.has(prev) || TIME_WORDS.has(next) || BAR_WORDS.has(next);
 }
 
-/** What a condition word depends on when the engine cannot read it: an indicator, a candle, volume, holders or news. */
 function outsideAt(s: State, k: number): RefusalKind | null {
   const w = lw(s, k);
   return indicatorAt(s, k) ? "indicator"
@@ -369,7 +349,6 @@ function isPctValue(v: ValueRead | null): boolean {
   return v !== null && (v.value.num.suffix === "pct" || v.value.unit === "pct");
 }
 
-/** A number of hours, days or weeks, as `20 hours` or `24h`. */
 function isDuration(v: ValueRead): boolean {
   const u = v.value.unit;
   const suffix = v.value.num.suffix;
@@ -403,15 +382,12 @@ function exitOf(cond: Cond, portion: Portion): Exit | null {
   }
 }
 
-/** Retires the entry, a rule or a signal, so the one that follows replaces it. */
 function clearEntry(s: State): void {
-  if (s.entry !== null) retire(s, "/entry");
-  if (s.signal !== null) retire(s, "/signal");
-  s.entry = null;
-  s.signal = null;
+  if (s.buy.entry !== null) retire(s, "/entry");
+  if (s.buy.signal !== null) retire(s, "/signal");
+  s.buy = { entry: null, signal: null };
 }
 
-/** A signal's parameters, as spans under `prefix`. An empty range is where the card inserts a value never typed. */
 function pushSignal(s: State, cond: Cond & { kind: "signal" }, role: SpanRole, prefix: string): void {
   for (const p of cond.parts) pushSpan(s, p.from, p.to, role, `${prefix}/${p.path}`);
   for (const p of cond.assumedParts) s.assumed.push(`${prefix}/${p}`);
@@ -424,11 +400,11 @@ function setEntry(s: State, cond: Cond, clauseFrom: number, clauseTo: number, re
   if (!entry && cond.kind !== "signal") return;
   clearEntry(s);
   if (cond.kind === "signal") {
-    s.signal = cond.signal;
+    s.buy = { entry: null, signal: cond.signal };
     pushSignal(s, cond, "entry", "/signal");
     pushSpan(s, clauseFrom, clauseTo, "entry", "/signal");
   } else {
-    s.entry = entry;
+    s.buy = { entry, signal: null };
     for (const p of cond.pieces) pushPiece(s, p, "entry", "/entry");
     pushSpan(s, clauseFrom, clauseTo, "entry", "/entry");
   }
@@ -462,7 +438,7 @@ function pushExit(s: State, cond: Cond, portion: Portion, portionPiece: Piece | 
   }
 }
 
-/** A time exit: "after 6 hours", "the next day". `from` includes the preposition when there is one. */
+/** `from` includes the preposition when there is one. */
 function pushTime(s: State, clauseFrom: number, from: number, d: Duration): number {
   pushExit(s, { kind: "after", hours: d.hours, pieces: [{ key: "hours", from, to: d.to }] }, 1, null, clauseFrom, d.to, clauseFrom, d.to, { kind: "none" });
   return d.to;
@@ -487,10 +463,9 @@ function setPeriod(s: State, period: Period, from: number, to: number, pieces: r
   pushSpan(s, from, to, "period", "/period");
 }
 
-/** Buying at the first candle. With `launch`, the same words also make the period run since launch. */
 function setStart(s: State, clauseFrom: number, phraseFrom: number, to: number, launch: boolean): void {
   clearEntry(s);
-  s.entry = { type: "at_start" };
+  s.buy = { entry: { type: "at_start" }, signal: null };
   pushSpan(s, clauseFrom, to, "entry", "/entry");
   if (launch) setPeriod(s, { type: "since_launch" }, phraseFrom, to);
 }
@@ -505,12 +480,11 @@ function setSchedule(s: State, clauseFrom: number, every: number, d: Duration): 
   clearEntry(s);
   // A whole number of minutes stays exact, so 60 seconds meets the one-minute floor instead of missing it by a rounding.
   const whole = Math.round(minutes);
-  s.entry = { type: "schedule", every_hours: Math.abs(minutes - whole) < 1e-9 ? whole / 60 : d.hours };
+  s.buy = { entry: { type: "schedule", every_hours: Math.abs(minutes - whole) < 1e-9 ? whole / 60 : d.hours }, signal: null };
   pushSpan(s, clauseFrom, d.to, "entry", "/entry");
   pushSpan(s, every, d.to, "entry", "/entry/every_hours");
 }
 
-/** A length of time: `48 hours`, `2 days`, `7d`, `an hour`, `the next day`, `daily`. */
 function readDuration(s: State, i: number, bare: boolean): Duration | null {
   const t = s.toks[i];
   if (!t) return null;
@@ -555,7 +529,6 @@ function readDuration(s: State, i: number, bare: boolean): Duration | null {
   return null;
 }
 
-/** A lookback window with its leading words, as `on the day`, `over the last week` or `24h`. */
 function readWindow(s: State, i: number): Duration | null {
   let j = i;
   while (WINDOW_PREFIXES.has(lw(s, j))) j++;
@@ -563,11 +536,7 @@ function readWindow(s: State, i: number): Duration | null {
   return d ? { hours: d.hours, from: i, to: d.to } : null;
 }
 
-/**
- * Reads one condition from `i0`: an optional subject, a comparison such as `hits`, `dips under` or `breaks above`,
- * a value, and the window after it. What it means depends on the role: a 10% fall is a dip to buy in an entry
- * and a stop in an exit.
- */
+/** What a condition means depends on the role: a 10% fall is a dip to buy in an entry and a stop in an exit. */
 function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, refFrom: number, bias: Bias): CondResult {
   let i = i0;
   let subject: Subject = { kind: "none" };
@@ -709,7 +678,6 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
       piece = { key: "lookback", from: win.from, to: win.to };
       return win.to;
     };
-    // "from its 24h high", "from the top of the last 3 days", or just "below its high".
     let m2 = lw(s, i) === "from" || lw(s, i) === "off" ? i + 1 : i;
     while (FILLER.has(lw(s, m2))) m2++;
     const win = readWindow(s, m2);
@@ -740,7 +708,6 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
     if (assumed) s.assumed.push("/entry/lookback_hours");
     cond = { kind: "drop", pct: cond.pct, lookback, pieces };
   } else if (cond.kind === "rise") {
-    // "in an hour" after the rise, or "from its low" with a window before the low.
     let m3 = lw(s, i) === "from" || lw(s, i) === "off" ? i + 1 : i;
     while (FILLER.has(lw(s, m3))) m3++;
     const lowWin = readWindow(s, m3);
@@ -803,7 +770,6 @@ function isSizeStart(s: State, i: number): boolean {
   return v !== null && (v.value.num.dollars || v.value.unit === "sol" || v.value.unit === "usd");
 }
 
-/** How much an exit sells: `half`, `a third`, `the rest`, `initials`, `25%`, `1/3`. */
 function readPortion(s: State, i: number, allowPct = true): { readonly portion: Portion; readonly to: number; readonly word: boolean } | null {
   const w = lw(s, i);
   const t = s.toks[i];
@@ -882,7 +848,6 @@ interface DateRead {
   readonly now: boolean;
 }
 
-/** `2025-03-01`, `January`, `March 5`, `March 2025`, `2025`, `today`. A month alone has day 1. */
 function readDate(s: State, i: number): DateRead | null {
   const t = s.toks[i];
   if (!t) return null;
@@ -980,7 +945,6 @@ function buyClause(s: State, i: number): number {
     const x = lw(s, j);
     if (atBoundary(s, j)) break;
     if (SUBORDINATORS.has(x) && !(x === "once" && !looksLikeCondition(s, j + 1))) {
-      // "whenever" opens the condition and repeats the entry every time.
       if (x === "whenever") setRepeat(s, "every_time", j, j + 1);
       mark(s, j, j + 1);
       const r = readCondition(s, j + 1, "entry", "touch", j, null);
@@ -1061,7 +1025,6 @@ function sellClause(s: State, i: number): number {
     return i;
   }
   mark(s, verbStart, j);
-  // A time exit: "sell it the next day", "sell in 48 hours", "sell it in a week".
   let k = j;
   while (FILLER.has(lw(s, k)) && !PREPS.has(lw(s, k))) k++;
   if (PREPS.has(lw(s, k))) {
@@ -1130,7 +1093,6 @@ function stopClause(s: State, i: number): number {
   return r.i;
 }
 
-/** A trailing stop. Everything from the verb to the clause's end belongs to it: "ride the rest with a 25% trailing stop". */
 function trailClause(s: State, i: number): number {
   const end = skipToBoundary(s, i);
   let pct = 0;
@@ -1216,9 +1178,9 @@ function durationClause(s: State, i: number): number {
   return d ? pushTime(s, i, i, d) : i;
 }
 
-/** "over the last 30 days" on its own sets the window of a dip entry. */
+/** "over the last 30 days" on its own sets the window a dip or rise entry assumed. */
 function windowClause(s: State, i: number): number {
-  const entry = s.entry;
+  const entry = s.buy.entry;
   const assumed = entry?.type === "drop_from_high" ? "/entry/lookback_hours" : entry?.type === "rise_within" ? "/entry/within_hours" : null;
   if (assumed === null || !s.assumed.includes(assumed)) {
     // Nothing waits for a window, so "over the last 30 days" is the period.
@@ -1236,12 +1198,11 @@ function windowClause(s: State, i: number): number {
   const win = readWindow(s, i);
   if (!win) return i;
   retire(s, assumed);
-  s.entry = entry?.type === "drop_from_high" ? { ...entry, lookback_hours: win.hours } : entry !== null && entry.type === "rise_within" ? { ...entry, within_hours: win.hours } : null;
+  s.buy = { entry: entry?.type === "drop_from_high" ? { ...entry, lookback_hours: win.hours } : entry?.type === "rise_within" ? { ...entry, within_hours: win.hours } : null, signal: null };
   pushSpan(s, win.from, win.to, "entry", assumed);
   return win.to;
 }
 
-/** A portion leads its own exit: "the rest at 5x", "half at 2x". */
 function portionClause(s: State, i: number): number {
   const p = readPortion(s, i);
   if (!p) return i;
@@ -1270,7 +1231,7 @@ function refuseClause(s: State, i: number, kind: RefusalKind): number {
   return end;
 }
 
-const hasEntry = (s: State): boolean => s.entry !== null || s.signal !== null;
+const hasEntry = (s: State): boolean => s.buy.entry !== null || s.buy.signal !== null;
 
 /** A verb after its condition, as in "RSI below 25 buy, above 60 sell". It belongs to the clause when the clause ends there. */
 function postfixVerb(s: State, at: number): "entry" | "exit" | null {
@@ -1279,7 +1240,6 @@ function postfixVerb(s: State, at: number): "entry" | "exit" | null {
   return BUY_VERBS.has(sw) ? "entry" : SELL_VERBS.has(sw) ? "exit" : null;
 }
 
-/** A clause that opens on an indicator: "golden cross on JUP", "RSI below 25 buy", "volume 3x average". */
 function signalClause(s: State, i: number): number {
   const end = skipToBoundary(s, i);
   let role: Role = hasEntry(s) ? "exit" : "entry";
@@ -1306,7 +1266,6 @@ function tokenClause(s: State, i: number): number {
   return i + 1;
 }
 
-/** A condition with no verb of its own: "when it hits $0.12, buy" or "at $0.18" after the entry. */
 function bareCondition(s: State, i: number): number {
   let j = i;
   while (SUBORDINATORS.has(lw(s, j))) {
@@ -1332,7 +1291,6 @@ function looksLikeCondition(s: State, i: number): boolean {
   return tokenName(s.toks[j]) !== null && (COPULAS.has(lw(s, j + 1)) || matchGroup(s, j + 1) !== null);
 }
 
-/** A lone word is the token at the start of the text, after a sentence mark, after a preposition such as "on", or in a list. */
 function isTokenMention(s: State, i: number): boolean {
   const t = s.toks[i];
   if (!t || tokenName(t) === null) return false;
@@ -1355,7 +1313,6 @@ function conditionFollows(s: State, at: number): boolean {
 const DROP_NOUNS = new Set(["drop", "fall", "dip", "decline", "correct", "pull", "crash", "dump", "slide", "retrace", "pullback"]);
 const RISE_NOUNS = new Set(["rise", "pump", "jump", "gain", "rally", "spike", "surge", "increase", "bump", "pop", "move", "run"]);
 
-/** "25% drop in 24 hours": the percent leads, the noun says which way, and the window after it bounds it. */
 function percentClause(s: State, i: number): number {
   const v = readValue(s.toks, i);
   if (!v || !isPctValue(v) || v.value.num.sign === 1 || hasEntry(s)) return i;
@@ -1367,7 +1324,7 @@ function percentClause(s: State, i: number): number {
   const win = readWindow(s, v.end + 1);
   const to = win ? win.to : v.end + 1;
   mark(s, i, to);
-  s.entry = down ? { type: "drop_from_high", pct, lookback_hours: win?.hours ?? 24 } : { type: "rise_within", pct, within_hours: win?.hours ?? 24 };
+  s.buy = { entry: down ? { type: "drop_from_high", pct, lookback_hours: win?.hours ?? 24 } : { type: "rise_within", pct, within_hours: win?.hours ?? 24 }, signal: null };
   pushPiece(s, { key: "pct", from: i, to: v.end }, "entry", "/entry");
   pushPiece(s, { key: down ? "lookback" : "within", from: win ? win.from : to, to: win ? win.to : to }, "entry", "/entry");
   pushSpan(s, i, to, "entry", "/entry");
@@ -1484,14 +1441,13 @@ function finish(s: State): ParseResult {
     else if (m.target === "exit" && !removals.includes(m.index)) removals.push(m.index);
   }
   if (unsetEntry) {
-    s.entry = null;
-    s.signal = null;
+    s.buy = { entry: null, signal: null };
     dropSpans(s, "/entry");
     dropSpans(s, "/signal");
   }
   removals.sort((a, b) => b - a).forEach((n) => removeExit(s, n));
   // A template buys on its signal, so a sell on an indicator needs one. After a price or time entry it is refused.
-  if (s.entry !== null && s.signalExits.length > 0) {
+  if (s.buy.entry !== null && s.signalExits.length > 0) {
     for (let n = 0; n < s.signalExits.length; n++) {
       const sp = s.spans.find((x) => x.path === `/signal_exits/${n}`);
       if (!sp) continue;
@@ -1515,7 +1471,7 @@ function finish(s: State): ParseResult {
           : `Leverage and perpetuals are not supported. Test buying ${token} with cash instead? If so, say when it should buy and sell.`
         : `When should it buy? For example "buy when it hits $0.12", "buy at launch" or "buy when it drops 20% from its 24h high".`);
     }
-    const plan = scheduledBuys({ entry: s.entry, period: s.period });
+    const plan = scheduledBuys({ entry: s.buy.entry, period: s.period });
     if (plan !== null && plan.buys > MAX_SCHEDULED_BUYS) {
       questions.push(`That makes ${buysText(plan)}. A run makes at most ${MAX_SCHEDULED_BUYS.toLocaleString("en-US")}. Make the interval longer or the period shorter.`);
     }
@@ -1538,7 +1494,7 @@ function finish(s: State): ParseResult {
     }
   }
   return {
-    draft: { token, entry: s.entry, signal: s.signal, exits: s.exits, signal_exits: s.signalExits, size: s.size, repeat: s.repeat, period: s.period },
+    draft: { token, ...s.buy, exits: s.exits, signal_exits: s.signalExits, size: s.size, repeat: s.repeat, period: s.period },
     spans: s.spans.filter((sp) => sp.start < sp.end).sort((a, b) => a.start - b.start),
     refusals: s.refusals,
     unread,
@@ -1552,7 +1508,7 @@ export function parseStrategy(text: string, options: { now: Date }): ParseResult
   const toks = tokenize(text);
   const s: State = {
     text, toks, stems: toks.map((t) => stem(t.lower)), now: options.now,
-    token: null, entry: null, signal: null, exits: [], signalExits: [], size: null, repeat: null, period: null,
+    token: null, buy: { entry: null, signal: null }, exits: [], signalExits: [], size: null, repeat: null, period: null,
     spans: [], refusals: [], read: toks.map(() => false), assumed: [], tokenMentions: [], subjectMentions: [],
     lastSubject: "none", lastSignal: null, inherited: null, entryRefused: false, exitRefused: false, entryRefusal: null,
   };

@@ -1,4 +1,3 @@
-/** Before a run: the token's price history with the strategy's levels drawn, in the dark stage. */
 import { useMemo } from "react";
 import type { Candle } from "../../../src/core/result";
 import type { Resource } from "../useResource";
@@ -16,7 +15,6 @@ interface Props {
   readonly candles: Resource<readonly Candle[]> | null;
   readonly levels: readonly Level[];
   readonly undrawn: readonly string[];
-  /** A message that replaces the chart, such as a token outside the demo. */
   readonly note?: { readonly title: string; readonly body?: string } | null;
 }
 

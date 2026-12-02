@@ -1,4 +1,3 @@
-/** The lab's state: the sentence, its parse, how Run treats it, the one current run, and the run in flight. */
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { Progress, ProgressStep } from "../../src/core/api";
 import type { ParseResult } from "../../src/core/parse";
@@ -35,11 +34,6 @@ export type RunState =
   | { readonly status: "running"; readonly title: string; readonly steps: readonly Progress[]; readonly script: ShownScript | null }
   | { readonly status: "problem"; readonly problem: Problem; readonly script: ShownScript | null };
 
-/**
- * What Run does with the sentence. A rule or an indicator template the parser can run, runs with no key, even with
- * words it skipped, which `unread` names for the card's hint. A refused part, or a sentence it can't finish, goes to
- * Claude as a script, or asks for a key first. A finished sentence with an open question waits for the answer.
- */
 export type Route =
   | { readonly kind: "plan"; readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly unread: readonly string[] }
   | { readonly kind: "write" }
@@ -79,11 +73,9 @@ export interface Lab {
   setText(text: string): void;
   setPool(pool: string | null): void;
   setPickerOpen(open: boolean): void;
-  /** Runs a sentence the parser reads whole, a rule or a template, and makes it the current run once it finishes. */
   runSentence(text: string, pool: string | null): Promise<void>;
-  /** Runs a script as it is, with no model call: an example, or the shown script with a new size, period or pool. */
   runScript(shown: ShownScript, pool: string | null): Promise<void>;
-  /** Has Claude write a script for the sentence, then runs it, repairing it up to twice. */
+  /** Has Claude write a script for the sentence, then runs it, repairing it up to `MAX_FIXES` times. */
   write(text: string, settings: AgentSettings & { readonly key: string }, pool: string | null): Promise<void>;
   dismiss(): void;
 }
@@ -126,7 +118,6 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     setRun((r) => (r.status === "running" ? { ...r, steps: upsert(r.steps, progress) } : r));
   }, []);
 
-  /** Finds the token's pool, keeping the trader's pick when it prices that token, then runs the plan on it. */
   const runPlan = useCallback(
     async (plan: Plan, defaulted: readonly Defaulted[], preferred: string | null, onProgress: (p: Progress) => void): Promise<RunOutcome> => {
       const name = plan.kind === "rule" ? plan.strategy.token : plan.script.token;
@@ -156,7 +147,6 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
       const p = parseStrategy(nextText, { now });
       const r = routeOf(nextText, p, completePlan(p.draft, p.assumed), false);
       if (r.kind !== "plan") return;
-      // The sentence is the source of truth: whatever runs is what the composer and card show.
       const token = begin(nextText, "Testing the rule", null);
       const outcome = await runPlan(r.plan, r.defaulted, chosenPool, progressFor(token));
       settle(token, nextText, outcome, null);

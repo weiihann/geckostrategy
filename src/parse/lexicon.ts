@@ -1,7 +1,3 @@
-/**
- * The words of the language. Every phrase here is in stem form, so the parser matches a phrase by stemming
- * each word of the sentence and comparing it word by word.
- */
 import { stem } from "./tokens";
 
 export const CONNECTORS = new Set(["and", "then", "or", "also", "but"]);
@@ -21,12 +17,10 @@ export const FILLER = new Set([
   "as", "soon",
 ]);
 
-/** Words that open a condition and are read as part of it. */
 export const SUBORDINATORS = new Set(["when", "if", "once", "whenever", "after", "until"]);
 
 export const BUY_VERBS = new Set(["buy", "ape", "long", "enter", "accumulate", "dca", "stack", "grab", "bite"]);
 
-/** `take profit` and `tp` read a price level as a cross up; the others read it as a touch. */
 export const SELL_VERBS = new Set(["sell", "exit", "dump", "trim", "offload", "close", "take", "tp"]);
 
 export const STOP_VERBS = new Set(["stop", "stoploss", "stop-loss", "sl", "cut", "invalidation"]);
@@ -52,7 +46,6 @@ export const HOLDER_WORDS = new Set(["holders", "holder", "whales", "whale", "de
 
 export const NEWS_WORDS = new Set(["news", "sentiment", "hype", "fear", "greed", "social", "twitter", "influencer", "influencers", "trending", "buzz"]);
 
-/** `is`, `'s` inside it's, and the other verbs that sit between a subject and its comparison. */
 export const COPULAS = new Set(["is", "are", "was", "were", "would", "has", "have", "had", "gets", "get", "becomes", "become", "stands", "sits", "trades"]);
 
 export const PRICE_SUBJECTS = new Set(["price", "prices"]);
@@ -61,17 +54,15 @@ export const CAP_SUBJECTS = new Set(["mcap", "marketcap", "market", "cap", "caps
 
 export const PRONOUNS = new Set(["it", "its", "it's", "its'", "they", "them"]);
 
-/** `every time` and friends repeat the entry; `once` and friends run it once. */
 export const REPEAT_EVERY = new Set(["everytime", "always", "again", "repeatedly", "constantly"]);
 
 export const REPEAT_ONCE = new Set(["once", "one-time", "single"]);
 
-/** Window words after a percent, as in "down 15% on the day" or "over the last week". */
 export const WINDOW_PREFIXES = new Set(["on", "in", "over", "during", "within", "for", "the", "last", "past", "this", "my", "of"]);
 
 const phrases = (s: string): string[][] => s.split("|").map((p) => p.split(" ").map(stem));
 
-/** Reaching a level from either side. `at` takes the op of its clause: a touch for a buy or a sell, a cross up for a take profit. */
+/** `at` takes the op of its clause: a touch for a buy or a sell, `>=` for a take profit, `<=` for a stop. */
 export const TOUCH_PHRASES = phrases("hit|reach|touch|cross|get to|go to|went to|arrive at|land at|come to|at|=");
 
 export const BELOW_PHRASES = phrases(
@@ -88,7 +79,6 @@ export const DOWN_PHRASES = phrases("drop|dropped|fall|fell|decline|dip|dipped|c
 /** A rise by a percent, with no level. */
 export const UP_PHRASES = phrases("pump|pumped|rise|rose|gain|jump|spike|moon|climb|climbed|increase|up|rally|surge|+");
 
-/** Comparators written as a preposition. A card edit swaps these for another preposition, never a verb. */
 export const PREPOSITION_COMPARATORS = new Set(["at", "under", "below", "above", "over", "beneath", "past", "beyond", "<", ">", "<=", ">=", "="]);
 
 export const PORTION_WORDS = new Set(["half", "third", "thirds", "quarter", "fourth", "fourths", "fifth", "rest", "initials", "initial", "two", "three"]);
@@ -96,3 +86,7 @@ export const PORTION_WORDS = new Set(["half", "third", "thirds", "quarter", "fou
 export const AT_START_PHRASES = new Set(["at the start", "at start", "at the beginning", "from the start", "from day one", "right away", "immediately", "from the beginning", "now", "right now", "asap", "at market", "at the market", "at market price", "at the current price", "straight away"]);
 
 export const LAUNCH_PHRASES = new Set(["at launch", "since launch", "from launch", "at the launch", "since its launch", "from its launch", "since it launched"]);
+
+/** "my average" and "average entry" are the trader's own cost, which a gain or a loss is measured from. */
+export const COST_BEFORE = new Set(["my", "our", "cost"]);
+export const COST_AFTER = new Set(["entry", "entries", "cost", "buy", "buys", "fill", "fills", "basis", "price"]);

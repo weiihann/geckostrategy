@@ -1,8 +1,3 @@
-/**
- * The plain-English parser, pure and deterministic, with no model and no key. `parseStrategy` reads a sentence into
- * a draft, `cardLines` renders the strategy card, `setValue` changes the sentence so the draft
- * follows, and `suggest` finishes what the trader is typing.
- */
 export { parseStrategy } from "./parse";
 export { cardLines, gainText, opWord, portionText } from "./render";
 export { setValue } from "./edit";

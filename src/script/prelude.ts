@@ -6,10 +6,6 @@ import type { Bar, Bars, BuyOptions, Level, Line, OrderOptions, Position, SellOp
  *
  * Look-ahead is impossible by construction: the host hands bars in through `__push` only once they have closed, and
  * no other data enters. Indicators are computed here, incrementally, from those bars alone.
- *
- * Installs `__push(barsJson, daysJson)`, which appends closed bars and closed UTC days as
- * `[time, open, high, low, close, volume]` rows, and `__step(now, positionJson, positions, event)`, which calls the
- * script's `__onBar` at a bar's open or its `__onFill` after a fill, and returns its orders as JSON.
  */
 export function installRuntime(g: Record<string, unknown>, maxOrders: number, supply: number | null): void {
   const MAX_INDICATORS = 64;
@@ -42,7 +38,6 @@ export function installRuntime(g: Record<string, unknown>, maxOrders: number, su
     if (!(source in cols)) throw new RangeError(`No price source named ${source}.`);
   };
 
-  /** Builds an indicator once, catches it up on the bars so far, and keeps it current from then on. */
   function indicator(key: string, make: (values: number[]) => (i: number) => void): Line {
     const found = indicators.get(key);
     if (found !== undefined) return found.line;

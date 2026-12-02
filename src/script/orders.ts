@@ -7,7 +7,8 @@ import { z } from "zod";
 
 const level = z.union([z.number().positive().finite(), z.strictObject({ fromEntry: z.number().gt(-100).lte(100_000) })]);
 const portion = z.union([z.number().gt(0).lte(1), z.literal("rest")]);
-const tag = z.string().max(40).optional();
+export const MAX_TAG = 40;
+const tag = z.string().max(MAX_TAG).optional();
 /** USD a buy spends. Without it the buy spends the run's size. */
 const usd = z.number().positive().finite().optional();
 

@@ -96,6 +96,21 @@ export function run(
   throw new Error("timeline never settled");
 }
 
+/** Runs any timeline to `done` as the server's zoom loop does, with a fresh zoom map and no round cap. */
+export function settle(decide: (market: Market) => Timeline, base: Omit<Market, "zoom">, answer: Answer = noCandles) {
+  const zoom = new Map<number, Zoom>();
+  const market: Market = { ...base, zoom };
+  const rounds: ZoomRequest[][] = [];
+  for (let t = decide(market); ; t = decide(market)) {
+    if (t.kind === "done") return { intents: t.intents, market, rounds };
+    const round = rounds.push([...t.requests]) - 1;
+    for (const r of t.requests) {
+      const had = zoom.get(r.hour);
+      zoom.set(r.hour, r.timing === "minute" ? { minute: answer(r, round), second: had?.second ?? null } : { minute: had?.minute ?? [], second: answer(r, round) });
+    }
+  }
+}
+
 /** A quote with no fee and no impact: tokens = usd / marketPrice. */
 export const free: QuoteFn = (intent) => ({ kind: "filled", avgPrice: intent.marketPrice, feeUsd: 0, impactUsd: 0, impact: { method: "liquidity", liquidityUsd: 0 } });
 

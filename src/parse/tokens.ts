@@ -1,7 +1,4 @@
-/**
- * The words of a sentence, and the numbers, durations and dates a word can hold. The parser works on these
- * tokens, so every position it reports is a token index until it becomes a character span.
- */
+/** Parser positions are token indexes until they become character spans. */
 
 export interface Tok {
   readonly start: number;
@@ -15,7 +12,6 @@ const PUNCT = new Set([",", ".", ";", ":", "!", "?", "(", ")", "[", "]", '"', "â
 const isDigit = (c: string) => c >= "0" && c <= "9";
 const isSpace = (c: string) => c !== "" && c.trim() === "";
 
-/** A comma or dot between two digits belongs to a number, as in 1,000 or 0.12. */
 function joinsDigits(text: string, at: number): boolean {
   const c = text.charAt(at);
   return (c === "," || c === ".") && isDigit(text.charAt(at - 1)) && isDigit(text.charAt(at + 1));
@@ -50,7 +46,6 @@ export function tokenize(text: string): Tok[] {
 
 export type Suffix = "k" | "m" | "b" | "x" | "pct" | "h" | "d" | "w";
 
-/** A number as typed: `$1,000`, `100M`, `2x`, `-10%`, `24h`. */
 export interface Num {
   readonly amount: number;
   readonly dollars: boolean;
@@ -87,7 +82,6 @@ export function readNum(t: Tok): Num | null {
   };
 }
 
-/** `1/3` as a fraction of a whole, or null. */
 export function readFraction(t: Tok): number | null {
   const m = /^(\d{1,2})\/(\d{1,2})$/.exec(t.lower);
   if (!m) return null;
@@ -96,7 +90,6 @@ export function readFraction(t: Tok): number | null {
   return n > 0 && d > 1 && n < d ? n / d : null;
 }
 
-/** 1k, 1M and 1B as thousands, millions and billions; anything else as 1. */
 export function multiplier(suffix: Suffix | null): number {
   return suffix === "k" ? 1e3 : suffix === "m" ? 1e6 : suffix === "b" ? 1e9 : 1;
 }
@@ -122,7 +115,6 @@ const HOURS_PER: Record<Unit, number> = {
   seconds: 1 / 3600, minutes: 1 / 60, hours: 1, days: 24, weeks: 168, months: 30 * 24, years: 365 * 24,
 };
 
-/** Hours in one of a time unit. Money and percent units are not time, so they give 0. */
 export function hoursPer(unit: Unit): number {
   return HOURS_PER[unit];
 }
@@ -138,7 +130,6 @@ export interface ValueRead {
   readonly end: number;
 }
 
-/** A number and the unit word that follows it, as `2 SOL`, `48 hours` or `12 cents`. */
 export function readValue(toks: readonly Tok[], i: number): ValueRead | null {
   const t = toks[i];
   if (!t) return null;
@@ -151,7 +142,6 @@ export function readValue(toks: readonly Tok[], i: number): ValueRead | null {
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
-/** 1 for January through 12 for December, for a full or three-letter month name. */
 export function monthIndex(w: string): number | null {
   const full = MONTHS.indexOf(w);
   if (full >= 0) return full + 1;
@@ -191,7 +181,6 @@ const undouble = (b: string) => {
   return n >= 2 && b.charAt(n - 1) === b.charAt(n - 2) && !isVowel(b.charAt(n - 1)) ? b.slice(0, -1) : b;
 };
 
-/** The bare form of a verb, so hits, hit, hitting and hitt match one table entry. */
 export function stem(w: string): string {
   if (w.length > 4 && w.endsWith("ing")) return undouble(w.slice(0, -3));
   if (w.length > 3 && w.endsWith("ed")) return undouble(w.slice(0, -2));

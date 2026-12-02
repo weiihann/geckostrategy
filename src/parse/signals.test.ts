@@ -3,10 +3,6 @@ import { complete, type Average, type Exit, type Signal } from "../core/strategy
 import { completePlan } from "../script/templates";
 import { cardLines, parseStrategy, setValue, type ParseResult } from "./index";
 
-/**
- * The indicator ideas a template runs with no model, as traders type them, and the ones it refuses so they go to a
- * model. Every sentence that reads must read whole: no refusal, no unread word, and a plan that is a template.
- */
 const now = new Date("2026-12-02T12:00:00Z");
 const parse = (text: string): ParseResult => parseStrategy(text, { now });
 
@@ -33,7 +29,6 @@ interface Read {
 }
 
 const READS: readonly Read[] = [
-  // RSI levels.
   { text: "buy WIF when RSI hits 30 and sell when it hits 70", signal: rsi(30, "below"), sells: [rsi(70, "above")] },
   { text: "RSI below 25 buy, above 60 sell", signal: rsi(25, "below"), sells: [rsi(60, "above")], token: null },
   { text: "Buy TRUMP when RSI is below 30 and sell when it's above 70.", signal: rsi(30, "below"), sells: [rsi(70, "above")] },
@@ -46,7 +41,6 @@ const READS: readonly Read[] = [
   { text: "Buy WIF when RSI crosses above 30, trailing stop 10%", signal: rsi(30, "above", "cross"), exits: [trail(10)] },
   { text: "When RSI hits 30, buy WIF", signal: rsi(30, "below") },
   { text: "Buy TRUMP when RSI is below 30 then sell at 2x", signal: rsi(30, "below"), exits: [gain(100)] },
-  // Averages crossing.
   { text: "golden cross on JUP", signal: cross(sma(50), sma(200)) },
   { text: "Buy WIF on a golden cross, sell on a death cross", signal: cross(sma(50), sma(200)), sells: [cross(sma(50), sma(200), "below")] },
   { text: "buy JUP when the 20 EMA crosses above the 50", signal: cross(ema(20), ema(50)) },
@@ -58,30 +52,25 @@ const READS: readonly Read[] = [
   { text: "Buy WIF when the 20 EMA is above the 50 SMA", signal: cross(ema(20), sma(50), "above", "state") },
   { text: "Buy WIF on a 9/21 EMA cross", signal: cross(ema(9), ema(21)) },
   { text: "Buy WIF when the 50 SMA crosses below the 20 SMA", signal: cross(sma(50), sma(20), "below") },
-  // The price against an average.
   { text: "buy BONK when price closes above the 50 hour average, stop 8%", signal: priceMa(sma(50), "above"), exits: [loss(8)] },
   { text: "Buy WIF when price crosses above the 50 SMA", signal: priceMa(sma(50), "above") },
   { text: "Buy BONK when it dips under the 20 MA", signal: priceMa(sma(20), "below") },
   { text: "Buy WIF when it reclaims the 20 day average", signal: priceMa(sma(480), "above") },
   { text: "Buy JUP when the price is above its 50 hour average", signal: priceMa(sma(50), "above", "state") },
   { text: "Buy SOL when it's above its 20 period average and sell when it's below it", signal: priceMa(sma(20), "above", "state"), sells: [priceMa(sma(20), "below", "state")] },
-  // Bollinger band touches.
   { text: "Buy WIF when it hits the lower Bollinger band", signal: bands("lower") },
   { text: "Buy WIF when it touches the lower band, sell at the upper band", signal: bands("lower"), sells: [bands("upper")] },
   { text: "Buy BONK when it closes below the lower Bollinger band and sell at the middle band", signal: bands("lower"), sells: [bands("middle")] },
   { text: "Buy WIF when it touches the lower 30-period 2.5-sigma Bollinger band", signal: bands("lower", 30, 2.5) },
-  // MACD crossing its signal.
   { text: "Buy WIF when MACD crosses above its signal line", signal: macd("above") },
   { text: "Buy WIF when the MACD crosses", signal: macd("above") },
   { text: "Buy JUP on a bullish MACD cross, sell on a bearish MACD cross", signal: macd("above"), sells: [macd("below")] },
   { text: "Buy WIF when MACD 8 21 5 crosses above the signal", signal: macd("above", 8, 21, 5) },
-  // Volume spikes.
   { text: "Buy BONK when volume is 3x average", signal: volume(3) },
   { text: "volume 3x average", signal: volume(3), token: null },
   { text: "Buy WIF when vol spikes 3x", signal: volume(3) },
   { text: "Buy WIF when volume doubles", signal: volume(2) },
   { text: "Buy BONK when volume is 5 times its 48 hour average, sell after 6 hours", signal: volume(5, 48), exits: [after(6)] },
-  // Green and red candles in a row.
   { text: "buy WIF after 3 green candles, sell after 12 hours", signal: streak(3, "green"), exits: [after(12)] },
   { text: "Buy WIF after three green candles", signal: streak(3, "green") },
   { text: "Buy WIF after 3 red candles in a row", signal: streak(3, "red") },
@@ -92,7 +81,6 @@ const READS: readonly Read[] = [
   { text: "Buy WIF when RSI is below 30, sell after 3 red candles", signal: rsi(30, "below"), sells: [streak(3, "red")] },
 ];
 
-/** Indicator ideas no template runs, and the words each refusal gives. */
 const REFUSES: readonly (readonly [string, string])[] = [
   ["Buy WIF when it touches VWAP", "uses an indicator no template computes"],
   ["Buy WIF when the Ichimoku cloud turns green", "uses an indicator no template computes"],

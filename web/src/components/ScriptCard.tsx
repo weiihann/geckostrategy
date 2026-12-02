@@ -1,7 +1,3 @@
-/**
- * The card for a script: what the program does in plain sentences, what it assumed, the token and its pool, the size
- * and period, and the code itself. A new size, period or pool runs the same script again without asking Claude.
- */
 import { useRef, useState } from "react";
 import { ChevronRight, Code2, FlaskConical, Sparkles } from "lucide-react";
 import type { TokenCandidate } from "../../../src/core/result";
@@ -73,7 +69,6 @@ interface Props {
   readonly examples: readonly string[];
   readonly kind: "demo" | "live";
   readonly compact: boolean;
-  /** The card shows the script the current result ran. */
   readonly tested: boolean;
   readonly now: Date;
   readonly onPool: (address: string) => void;
@@ -84,7 +79,6 @@ interface Props {
 
 export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onChange }: Props) {
   const { script, defaulted } = shown;
-  // A bundled example rather than one Claude wrote. The card never calls an example Claude's.
   const example = EXAMPLE_SCRIPTS.some((e) => e.script.source === script.source);
   return (
     <section className={compact ? "card script-card compact" : "card script-card"} aria-label="The script I'll test">

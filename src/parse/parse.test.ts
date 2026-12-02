@@ -7,10 +7,6 @@ import {
 import { BUY_VERBS, CONNECTORS, FILLER, SELL_VERBS, STOP_VERBS, TRAIL_VERBS } from "./lexicon";
 import { isPunct, tokenize, type Tok } from "./tokens";
 
-/**
- * The sentences a caller can type, and what the parser makes of each. A row checks the draft fields it names, the
- * refused clauses in order, the unread words in order, and the number of questions.
- */
 const now = new Date("2026-12-02T12:00:00Z");
 const parse = (text: string): ParseResult => parseStrategy(text, { now });
 
@@ -45,8 +41,6 @@ interface Row {
 const WIF = "Buy WIF at $0.12";
 
 const TABLE: readonly Row[] = [
-  // The 16 phrasings of the 2 Dec model probe. Four read "sell at X" and "reaches" as a touch, and DCA leaves repeat null,
-  // as the wording rules say; the model's drafts there differ.
   { text: "I want to buy WIF when its price hits $0.12 and sell when it hits $0.18.", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.18)] } },
   { text: "Buy BONK if it drops 20% from its 24h high, take profit at +30%, stop loss -10%. $500 per trade, every time.", draft: { token: "BONK", entry: drop(20, 24), exits: [gain(30), loss(10)], repeat: "every_time", size: usd(500) } },
   { text: "DCA $50 into JUP every day for the last 3 months.", draft: { token: "JUP", entry: schedule(24), exits: [], repeat: null, period: days(90), size: usd(50) } },
@@ -64,7 +58,6 @@ const TABLE: readonly Row[] = [
   { text: "Take initials at 2x, ride the rest with a 25% trailing stop. Entry: buy MEW at $0.004.", draft: { token: "MEW", entry: price(0.004), exits: [gain(100, 0.5), trail(25)] } },
   { text: "Buy GOAT whenever it's down 15% on the day and sell it the next day", draft: { token: "GOAT", entry: drop(15, 24), exits: [after(24)], repeat: "every_time" } },
 
-  // Prices and tokens.
   { text: "Buy WIF at 12 cents, sell at 15 cents", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.15)] } },
   { text: "buy dogwifhat at 0.0000234", draft: { token: "dogwifhat", entry: price(0.0000234) } },
   { text: "Buy $WIF at 0.12", draft: { token: "WIF", entry: price(0.12) } },
@@ -73,14 +66,12 @@ const TABLE: readonly Row[] = [
   { text: "WIF: buy at $0.12 and sell at $0.18", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.18)] } },
   { text: "Buy at $0.12 and sell at $0.18 on WIF", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.18)] } },
 
-  // Sizes.
   { text: "Buy WIF with 500 USDC when it hits $0.12", draft: { token: "WIF", entry: price(0.12), size: usd(500) } },
   { text: "Buy WIF at $0.12 with $1,000 per trade", draft: { size: usd(1000) } },
   { text: "Buy 2 SOL of WIF at $0.12", draft: { token: "WIF", entry: price(0.12), size: sol(2) } },
   { text: "Buy 0.5 SOL worth of WIF at $0.12", draft: { entry: price(0.12), size: sol(0.5) } },
   { text: "Buy 500 WIF when it hits $0.12", draft: { token: "WIF", entry: price(0.12), size: usd(500) } },
 
-  // Market caps and multiples.
   { text: "Buy WIF when its market cap hits 500k", draft: { entry: cap(5e5) } },
   { text: "Buy WIF when mcap crosses 1B", draft: { entry: cap(1e9) } },
   { text: "Buy WIF when the market cap breaks above $2.5M", draft: { entry: cap(2.5e6, ">=") } },
@@ -94,7 +85,6 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF, take profit at $0.20", draft: { entry: null, exits: [sell(0.2, ">=")] }, questions: 1 },
   { text: "Buy WIF, sell at 30%", draft: { entry: null, exits: [gain(30)] }, questions: 1 },
 
-  // Stops.
   { text: `${WIF}, stop loss 10%`, draft: { exits: [loss(10)] } },
   { text: `${WIF}, stop at -15%`, draft: { exits: [loss(15)] } },
   { text: `${WIF}, cut losses at 20%`, draft: { exits: [loss(20)] } },
@@ -103,20 +93,17 @@ const TABLE: readonly Row[] = [
   { text: `${WIF}, trail 20%`, draft: { exits: [trail(20)] } },
   { text: `${WIF}, sell with a 25% trailing stop`, draft: { exits: [trail(25)] } },
 
-  // Time.
   { text: `${WIF}, sell after 48 hours`, draft: { exits: [after(48)] } },
   { text: `${WIF}, sell after 2 days`, draft: { exits: [after(48)] } },
   { text: `${WIF}, sell the next day`, draft: { exits: [after(24)] } },
   { text: `${WIF}, sell it in a week`, draft: { exits: [after(168)] } },
   { text: `${WIF}, sell after 7 days`, draft: { exits: [after(168)] } },
 
-  // Repeat.
   { text: `${WIF}, every time`, draft: { repeat: "every_time" } },
   { text: `${WIF}, once`, draft: { repeat: "once" } },
   { text: "Whenever WIF hits $0.12, buy $500", draft: { token: "WIF", entry: price(0.12), repeat: "every_time", size: usd(500) } },
   { text: "Once it hits $0.12, buy WIF once", draft: { token: "WIF", entry: price(0.12), repeat: "once" } },
 
-  // Schedule.
   { text: "Buy WIF every day", draft: { entry: schedule(24) } },
   { text: "Buy WIF every 4 hours", draft: { entry: schedule(4) } },
   { text: "DCA into WIF weekly", draft: { entry: schedule(168) } },
@@ -124,7 +111,6 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF every 15 minutes", draft: { entry: schedule(0.25), period: null }, questions: 1 },
   { text: "Buy WIF every 2 days, last 30 days", draft: { entry: schedule(48), period: days(30) } },
 
-  // Period.
   { text: `${WIF} for the last 30 days`, draft: { period: days(30) } },
   { text: `${WIF} over the past week`, draft: { period: days(7) } },
   { text: `${WIF}, last 6 months`, draft: { period: days(180) } },
@@ -137,7 +123,6 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF at launch", draft: { token: "WIF", entry: start, period: launch } },
   { text: "Buy WIF at the start", draft: { token: "WIF", entry: start, period: null } },
 
-  // Dip and rise entries.
   { text: "Buy WIF when it drops 20% from its high", draft: { entry: drop(20, 24) }, assumed: ["/entry/lookback_hours"] },
   { text: "Buy WIF when it drops 20% from its 7-day high", draft: { entry: drop(20, 168) } },
   { text: "Buy WIF when it's down 15% on the day", draft: { entry: drop(15, 24) } },
@@ -145,20 +130,17 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when it rises 5% within 24 hours", draft: { entry: rise(5, 24) } },
   { text: "Buy WIF when it jumps 10%", draft: { entry: rise(10, 24) }, assumed: ["/entry/within_hours"] },
 
-  // Comparison words.
   { text: "Buy WIF when it goes over $1 and sell when it falls below $0.8", draft: { entry: price(1, ">="), exits: [sell(0.8, "<=")] } },
   { text: "Buy WIF when it's under $0.12, sell above $0.18, stop below $0.10", draft: { entry: price(0.12, "<="), exits: [sell(0.18, ">="), sell(0.1, "<=")] } },
   { text: "Buy WIF when it dips to $0.12 and sells when it reaches $0.18", draft: { entry: price(0.12, "<="), exits: [sell(0.18)] } },
   { text: "Buy WIF when its market cap reaches $1M or after 6 hours", draft: { entry: cap(1e6) } },
   { text: `${WIF}, sell when its market cap reaches $1M or after 6 hours`, draft: { exits: [sellCap(1e6), after(6)] } },
 
-  // The examples, each a range of the language in one sentence.
   { text: "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.18), sell(0.1, "<=")] } },
   { text: "Buy BONK if it drops 20% from its 24h high, take profit at 30%, stop loss 10%, $500 per buy.", draft: { token: "BONK", entry: drop(20, 24), exits: [gain(30), loss(10)], size: usd(500) } },
   { text: "Ape 2 SOL into POPCAT when mcap hits 100M, sell half at 2x and the rest at 5x.", draft: { token: "POPCAT", entry: cap(1e8), exits: [gain(100, 0.5), gain(400, "rest")], size: sol(2) } },
   { text: "Buy WIF at launch, sell when its market cap hits $1M or after 6 hours.", draft: { token: "WIF", entry: start, exits: [sellCap(1e6), after(6)], period: launch } },
   { text: "Buy GOAT whenever it's down 15% on the day and sell it the next day.", draft: { token: "GOAT", entry: drop(15, 24), exits: [after(24)], repeat: "every_time" } },
-  // The 12 phrasings the root tried on 3 Dec.
   { text: "buy bonk if it falls 30% from the top of the last 3 days, take profit 50%, stop 20%", draft: { token: "bonk", entry: drop(30, 72), exits: [gain(50), loss(20)] } },
   { text: "ape $200 into WIF now and sell when it doubles", draft: { token: "WIF", entry: start, exits: [gain(100)], size: usd(200) } },
   { text: "When JUP breaks above $1.10 buy 5 SOL worth, trailing stop of 12%, every time it happens", draft: { token: "JUP", entry: price(1.1, ">="), exits: [trail(12)], size: sol(5), repeat: "every_time" } },
@@ -171,19 +153,16 @@ const TABLE: readonly Row[] = [
   { text: "Buy GOAT when RSI < 30", draft: { token: "GOAT", entry: null, signal: rsi(30, "below") }, assumed: ["/signal/length"] },
   { text: "buy at launch, sell at 5x or after 12 hours", draft: { token: null, entry: start, exits: [gain(400), after(12)], period: launch }, questions: 1 },
   { text: "Buy WIF with 10x leverage", draft: { token: "WIF", entry: null }, refusals: ["Buy WIF with 10x leverage"], questions: 1 },
-  // A percent after "take profit" is the gain, not a portion.
   { text: `${WIF}, tp 50%`, draft: { exits: [gain(50)] } },
   { text: `${WIF}, take profit +50%`, draft: { exits: [gain(50)] } },
   { text: `${WIF}, take profits at 50%`, draft: { exits: [gain(50)] } },
   { text: `${WIF}, sell at +50%`, draft: { exits: [gain(50)] } },
   { text: `${WIF}, sell at 50% profit`, draft: { exits: [gain(50)] } },
-  // "now" and its friends buy at the start; "buy the dip" is an idiom, never a token.
   { text: "buy WIF right away, sell at 2x", draft: { token: "WIF", entry: start, exits: [gain(100)] } },
   { text: "Buy WIF immediately and sell when it doubles", draft: { token: "WIF", entry: start, exits: [gain(100)] } },
   { text: "Buy the dip on WIF when it drops 20% from its 7-day high", draft: { token: "WIF", entry: drop(20, 168) } },
   { text: "buy WIF when it's 20% below its high", draft: { token: "WIF", entry: drop(20, 24) }, assumed: ["/entry/lookback_hours"] },
   { text: "Buy WIF every 2 weeks", draft: { entry: schedule(336) } },
-  // The engine buys at most once a minute and at most 1,000 times a run; the parser says so before the run.
   { text: "Buy WIF every 30 seconds", draft: { token: "WIF", entry: null }, refusals: ["every 30 seconds"], questions: 1 },
   { text: "Buy WIF every 30 sec, last 30 days", draft: { entry: null, period: days(30) }, refusals: ["every 30 sec"], questions: 1 },
   { text: "Buy WIF every 60 seconds for the last 7 days", draft: { entry: schedule(1 / 60), period: days(7) }, questions: 1 },
@@ -191,12 +170,9 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF every hour from 2025-03-01 to 2025-04-30", draft: { entry: schedule(1), period: range("2025-03-01", "2025-04-30") }, questions: 1 },
   { text: "Buy WIF every 15 minutes since launch", draft: { entry: schedule(0.25), period: launch } },
   { text: "Buy WIF every day for the last 90 days", draft: { entry: schedule(24), period: days(90) } },
-  // A rule that a later rule replaces goes back to unread, so the input shows which one won.
   { text: "Buy WIF at $0.12, buy at $0.20", draft: { entry: price(0.2) }, unread: ["at $0.12"] },
   { text: "Buy WIF at $0.12 with $500 and $600", draft: { entry: price(0.12), size: usd(600) }, unread: ["$500"] },
-  // Indicators a template reads, and refusals.
   { text: "Buy WIF when RSI is below 30", draft: { token: "WIF", entry: null, signal: rsi(30, "below") }, assumed: ["/signal/length"] },
-  // A percent or a multiple after an indicator clause is about the price, a bare number about the indicator.
   { text: "Buy TRUMP when RSI is below 30 and sell at 2x", draft: { token: "TRUMP", signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
   { text: "Buy TRUMP when RSI is below 30 then sell at 2x", draft: { signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
   { text: "Buy TRUMP when RSI is below 30, sell at 2x", draft: { signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
@@ -217,7 +193,6 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when the news is good", draft: { entry: null }, refusals: ["when the news is good"], questions: 1 },
   { text: "Buy WIF when sentiment turns positive", draft: { entry: null }, refusals: ["when sentiment turns positive"], questions: 1 },
   { text: "Buy WIF if it drops 20% from its all-time high", draft: { entry: null }, refusals: ["if it drops 20% from its all-time high"], questions: 1 },
-  // A number that counts hours or bars is never a price, and an average or a candle streak is a signal.
   { text: "Buy WIF when the 20 hour average crosses the 50 hour average", draft: { token: "WIF", signal: { type: "ma_cross", fast: { kind: "sma", length: 20 }, slow: { kind: "sma", length: 50 }, side: "above", trigger: "cross" } }, assumed: ["/signal/side"] },
   { text: "Buy JUP when it closes green two hours in a row", draft: { token: "JUP", signal: { type: "streak", color: "green", count: 2 } } },
   { text: "Buy JUP when the Ichimoku cloud turns green", draft: { token: "JUP", signal: null }, refusals: ["when the Ichimoku cloud turns green"], questions: 1 },
@@ -225,12 +200,10 @@ const TABLE: readonly Row[] = [
   { text: `${WIF}, stop after 3 days`, draft: { entry: price(0.12), exits: [] }, unread: ["3 days"] },
   { text: "Buy WIF for 2 days", draft: { entry: null, size: null }, unread: ["2 days"], questions: 1 },
   { text: `${WIF}, stop loss 10% below my average`, draft: { exits: [loss(10)] } },
-  // A level in SOL is refused, never read as dollars. A size in SOL stays a size.
   { text: "Buy WIF at 1 sol", draft: { token: "WIF", entry: null }, refusals: ["at 1 sol"], questions: 1 },
   { text: "Buy 2 SOL of WIF when it hits 0.5 SOL", draft: { token: "WIF", entry: null, size: sol(2) }, refusals: ["when it hits 0.5 SOL"], questions: 1 },
   { text: `${WIF}, sell at 2 SOL`, draft: { entry: price(0.12), exits: [] }, refusals: ["sell at 2 SOL"], questions: 1 },
 
-  // Filler and unread words.
   { text: "I want to buy WIF when it hits $0.12 and then sell at $0.18", draft: { entry: price(0.12), exits: [sell(0.18)] } },
   { text: "Buy WIF quickly when it hits $0.12", draft: { token: "WIF", entry: price(0.12) }, unread: ["quickly"] },
   { text: "Buy WIF when it hits $0.12 but I'm nervous", draft: { entry: price(0.12) }, unread: ["nervous"] },
@@ -238,7 +211,6 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when the moon is full", draft: { entry: null }, unread: ["moon is full"], questions: 1 },
 ];
 
-/** Indicator, volume and candle-pattern phrasings across tokens and verbs. None may become a price the trader did not write. */
 const SWEEP: readonly string[] = [
   "Buy WIF when the 20 hour average crosses the 50 hour average",
   "Buy WIF when the 20 hour moving average crosses above the 50 hour moving average",
@@ -322,7 +294,6 @@ describe("the sentence table", () => {
 });
 
 describe("indicator, volume and candle phrasings never become a price", () => {
-  // A level the trader wrote as money: a dollar sign, cents, or a currency word.
   const WRITTEN_PRICE = /\$|\bcents?\b|\bdollars?\b|\busdc?\b|\bbucks?\b/i;
 
   test("covers at least 40 phrasings", () => {
@@ -338,7 +309,6 @@ describe("indicator, volume and candle phrasings never become a price", () => {
         const level = r.spans.find((sp) => sp.path === `${path}/usd`);
         expect(level ? text.slice(level.start, level.end) : `${path} has no typed level`).toMatch(WRITTEN_PRICE);
       }
-      // Each is read as an indicator signal, refused, or left unfinished with its words unread.
       const unfinished = !complete(r.draft).ok && r.unread.length > 0;
       const signal = r.draft.signal !== null || r.draft.signal_exits.length > 0;
       expect(r.refusals.length > 0 || unfinished || signal).toBe(true);
@@ -581,10 +551,8 @@ describe("questions", () => {
 });
 
 describe("no silent drops", () => {
-  // Words the parser may read without producing a value: the filler, the connectors, and the verbs that open a clause.
   const READ_WITHOUT_A_VALUE = new Set([...FILLER, ...CONNECTORS, ...BUY_VERBS, ...SELL_VERBS, ...STOP_VERBS, ...TRAIL_VERBS, "hold"]);
   const covers = (ranges: readonly { readonly start: number; readonly end: number }[], t: Tok) => ranges.some((r) => r.start <= t.start && t.end <= r.end);
-  // The words no span, refusal, unread range or filler covers, and every empty span: a span always covers typed words.
   const uncovered = (text: string): string[] => {
     const r = parse(text);
     const empty = r.spans.filter((sp) => sp.start >= sp.end).map((sp) => `empty span ${sp.path ?? ""} at ${sp.start}`);

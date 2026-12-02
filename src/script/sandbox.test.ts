@@ -132,7 +132,7 @@ export default function onBar(t) { t.sell({ portion: 0.5 }); }`);
   });
 });
 
-/** sma, ema, rsi, atr, highest, lowest at bar `i`, computed from scratch each time. */
+/** Computed from scratch at each bar, to check the incremental indicators. */
 function reference(i: number, closes: readonly number[]): number[] {
   const n = i + 1;
   const sma = n >= 10 ? closes.slice(n - 10, n).reduce((a, b) => a + b, 0) / 10 : Number.NaN;
