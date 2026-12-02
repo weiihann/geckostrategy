@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { SOL_MINT, USDC_MINT } from "../../../src/core/jupiter";
 import { inspect, type Expectation } from "./inspect";
-import { approve, solTransfer, TOKEN_PROGRAM, transfer, transferChecked, txOf, type Ix } from "./testTx";
+import { approve, solTransfer, TOKEN_PROGRAM, transfer, transferChecked, txOf, type Ix } from "./fakeTx";
 
 const WALLET = "BQ72nSv9f3PRyRKCBnHLVrerrv37CYTHm5h3s9VSGQDV";
 const VAULT = "7nE9GJoYHNmtaQvTQpota3KV2oz4pQ2dA6nvYK8EUJHV";

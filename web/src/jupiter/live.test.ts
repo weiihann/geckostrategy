@@ -5,7 +5,7 @@ import type { LevelOp } from "../../../src/core/strategy";
 import { jupiterRoutes } from "../../../src/server/jupiter";
 import { base58, crossedLevels, JupiterFailure, jupiterApi, place, signBase64, signIn, ticketFor, type Market, type Signer } from "./live";
 import type { JupiterOrder } from "./plan";
-import { base64Of, transferChecked, txOf } from "./testTx";
+import { base64Of, transferChecked, txOf } from "./fakeTx";
 
 const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const WALLET = "BQ72nSv9f3PRyRKCBnHLVrerrv37CYTHm5h3s9VSGQDV";

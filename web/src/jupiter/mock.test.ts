@@ -1,0 +1,91 @@
+import { describe, expect, test } from "bun:test";
+import { SOL_MINT } from "../../../src/core/jupiter";
+import type { Size } from "../../../src/core/strategy";
+import { jupiterRoutes } from "../../../src/server/jupiter";
+import { cancel, JupiterFailure, jupiterApi, place, signIn, ticketFor, type JupiterApi, type Steps } from "./live";
+import { chooseFlow, MOCK_WALLET, mockJupiter, type JupiterFlow } from "./mock";
+import type { JupiterOrder } from "./plan";
+
+const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
+const LAST = 1.5;
+const NOW = Date.parse("2026-12-02T00:00:00Z");
+const usd: Size = { amount: 100, currency: "USD" };
+const sol: Size = { amount: 1, currency: "SOL" };
+
+describe("the mock flow, from sign-in to cancel", () => {
+  const cases: readonly [string, JupiterOrder, Size][] = [
+    ["a limit buy in dollars", { kind: "limit_buy", entry: { usd: 1.2, op: "touch" } }, usd],
+    ["a limit buy in SOL", { kind: "limit_buy", entry: { usd: 1.2, op: "<=" } }, sol],
+    ["a buy that arms a pair", { kind: "otoco", entry: { usd: 1.2, op: "touch" }, takeProfit: { kind: "above", pct: 100 }, stop: { kind: "below", pct: 20 } }, usd],
+    ["a take profit on held tokens", { kind: "take_profit", trigger: { kind: "price", usd: 3 } }, usd],
+    ["a stop on held tokens", { kind: "stop", trigger: { kind: "below", pct: 10 } }, usd],
+    ["a take profit and stop pair", { kind: "oco", takeProfit: { kind: "price", usd: 3 }, stop: { kind: "price", usd: 1 } }, sol],
+    ["a trailing stop", { kind: "trailing_stop", pct: 15 }, usd],
+    ["a DCA", { kind: "dca", everyHours: 24, rounds: 4 }, usd],
+  ];
+
+  test.each(cases)("%s", async (_, order, size) => {
+    const mock = mockJupiter({ mint: WIF, lastPrice: LAST });
+    const steps: string[] = [];
+    const session = await signIn(mock.api, mock.signer, mock.address);
+    const s: Steps = { api: mock.api, signer: mock.signer, address: mock.address, token: session.accessToken, onStep: (t) => steps.push(t) };
+    const prices = await mock.api.prices([WIF, SOL_MINT]);
+    const ticket = ticketFor(order, size, { mint: WIF, tokenUsd: prices[WIF]?.usdPrice ?? 0, decimals: 6, solUsd: prices[SOL_MINT]?.usdPrice ?? 0 }, NOW);
+
+    // `place` runs the real inspect on the mock deposit, so a deposit that failed the checks would throw here.
+    const placed = await place(s, ticket);
+    expect(mock.orders()).toEqual([{ id: placed.id, family: ticket.family, inputMint: ticket.order.inputMint, inputAmount: ticket.order.inputAmount }]);
+
+    const withdrawn = await cancel(s, ticket.family, placed.id);
+    expect(withdrawn.id).toBe(placed.id);
+    expect(mock.orders()).toEqual([]);
+    expect(steps).toEqual([
+      "Opening your Jupiter vault",
+      "Preparing the deposit",
+      "Approve the deposit in Phantom",
+      "Placing the order",
+      "Stopping the order",
+      "Approve the withdrawal in Phantom",
+      "Returning the funds to your wallet",
+    ]);
+
+    const again = await cancel(s, ticket.family, placed.id).catch((e: unknown) => e);
+    expect(again).toBeInstanceOf(JupiterFailure);
+  });
+
+  test("the mock wallet is a fixed, clearly fake address, and prices come from the run's last price", async () => {
+    const mock = mockJupiter({ mint: WIF, lastPrice: LAST });
+    expect(mock.address).toBe(MOCK_WALLET);
+    expect(mock.address.startsWith("MockWa11etNotReaL")).toBe(true);
+    expect((await mock.api.prices([WIF, SOL_MINT]))[WIF]?.usdPrice).toBe(LAST);
+  });
+});
+
+describe("chooseFlow", () => {
+  /** An api that must never be asked for anything. */
+  const refuse = () => Promise.reject(new Error("the server was called"));
+  const untouched: JupiterApi = { prices: refuse, challenge: refuse, verify: refuse, vault: refuse, craft: refuse, placePrice: refuse, placeDca: refuse, cancel: refuse, confirmCancel: refuse };
+  const jupiterWith = (replies: () => Response) =>
+    Object.assign(async () => replies(), { preconnect: () => {} });
+  const serverApi = (apiKey: string | null, reply: () => Response) => {
+    const server = jupiterRoutes({ apiKey, fetch: jupiterWith(reply) });
+    return jupiterApi((url, init) => Promise.resolve(server.request(url, init)), "");
+  };
+  const priced = () => Response.json({ [WIF]: { usdPrice: 2, decimals: 6 }, [SOL_MINT]: { usdPrice: 150, decimals: 9 } });
+
+  const cases: readonly [string, "demo" | "live", JupiterApi, JupiterFlow["kind"], "demo" | "no_key" | null][] = [
+    ["demo data plays on the mock without asking the server", "demo", untouched, "mock", "demo"],
+    ["a live server without a key plays on the mock", "live", serverApi(null, priced), "mock", "no_key"],
+    ["a live server with a key runs the real flow, never the mock", "live", serverApi("k", priced), "live", null],
+    ["a live server whose Jupiter fails blocks rather than pretending", "live", serverApi("k", () => Response.json({ error: "down" }, { status: 500 })), "blocked", null],
+    ["a live server with a key and no price for the token blocks", "live", serverApi("k", () => Response.json({})), "blocked", null],
+  ];
+
+  test.each(cases)("%s", async (_, sourceKind, api, kind, why) => {
+    const flow = await chooseFlow({ sourceKind, api, mint: WIF, lastPrice: LAST });
+    expect(flow.kind).toBe(kind);
+    expect(flow.kind === "mock" ? flow.why : null).toBe(why);
+    if (flow.kind === "mock") expect(flow.market.tokenUsd).toBe(LAST);
+    if (flow.kind === "live") expect(flow.market.tokenUsd).toBe(2);
+  });
+});

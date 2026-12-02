@@ -1,4 +1,7 @@
-/** Test helper: builds legacy transactions byte by byte, the shape Jupiter's documented withdrawal example has. */
+/**
+ * Builds legacy transactions byte by byte, the shape of Jupiter's documented withdrawal example: the mock Jupiter's
+ * deposits and withdrawals, and the tests' cases. Signatures stay zeroed; nothing here can land on chain.
+ */
 import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
