@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Metrics, Skip } from "../core/result";
-import type { Strategy } from "../core/strategy";
+import type { Exit, Strategy } from "../core/strategy";
 import type { Market, QuoteFn } from "./api";
 import { makeQuote } from "./costs";
 import { HOUR, T0, candle, free, hours, market, run, solAt20, sparse, strategy } from "./fixtures";
 import { ledger } from "./ledger";
+import { mergeNotes } from "./notes";
 
 /** The timeline's intents on hourly candles alone, then the books under `quote`. */
 const books = (s: Strategy, m: Market, quote: QuoteFn = free) => ledger(s, run(s, m).intents, m, quote, solAt20);
@@ -180,6 +181,23 @@ describe("ledger", () => {
     expect(l.skips).toEqual([skip]);
     expect(l.trades.map((t) => [t.open, Math.round(t.valueUsd * 1e9) / 1e9, Math.round(t.pnlUsd * 1e9) / 1e9])).toEqual(trades);
     expect(l.metrics).toMatchObject(metrics);
+  });
+
+  // Buys fill free; every sell meets $2,000 of liquidity, $1,000 a side, so a sell of 1,000 tokens is over 5% and refused.
+  const sellsTooBig: QuoteFn = (intent, amount) => (intent.side === "sell" ? makeQuote({ feeBps: 0, liquidityUsd: 2_000 }) : free)(intent, amount);
+  test.each<{ name: string; exits: Exit[]; ledgerNotes: string[] }>([
+    { name: "the stop is refused for size, so only the ledger knows it is held", exits: [{ type: "loss_pct", pct: 10 }], ledgerNotes: ["still_holding", "marked_at_exit"] },
+    { name: "a half take profit is refused for size, and the timeline already holds the rest", exits: [{ type: "gain_pct", pct: 100, portion: 0.5 }], ledgerNotes: ["still_holding", "marked_at_exit"] },
+    { name: "no sell was tried, so the timeline alone names it", exits: [], ledgerNotes: [] },
+  ])("a position held at the end is named once: $name", ({ exits, ledgerNotes }) => {
+    const s = strategy({ type: "at_start" }, exits);
+    const m = market(hours([candle(1, 1.05, 0.98, 1), candle(0.8, 2.1, 0.75, 2)]));
+    const t = run(s, m);
+    const l = ledger(s, t.intents, m, sellsTooBig, solAt20);
+    expect(l.trades.map((x) => x.open)).toEqual([true]);
+    expect(l.notes.map((n) => n.code)).toEqual(ledgerNotes);
+    const codes = mergeNotes(t.notes, l.notes).map((n) => n.code);
+    expect(codes.filter((c) => c === "still_holding" || c === "marked_at_exit").sort()).toEqual(["marked_at_exit", "still_holding"]);
   });
 
   test("after a refused buy, the next position is the first trade", () => {

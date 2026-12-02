@@ -12,6 +12,7 @@ import { utc } from "../core/format";
 import type { Candle, Fill, Metrics, Skip, Trade } from "../core/result";
 import type { Strategy } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
+import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 import { periodCandles } from "./timeline";
 
 const HOUR = 3600;
@@ -34,6 +35,8 @@ interface Book {
   unrealizedUsd: number;
   firstTs: number | null;
   lastSellTs: number;
+  /** A sell was refused, so the tokens may be held to the end without the timeline knowing. */
+  stuck: boolean;
 }
 
 const newBook = (): Book => ({
@@ -48,6 +51,7 @@ const newBook = (): Book => ({
   unrealizedUsd: 0,
   firstTs: null,
   lastSellTs: 0,
+  stuck: false,
 });
 
 /**
@@ -130,6 +134,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     const q = quote(intent, { tokens });
     if (q.kind === "refused") {
       skips.push({ ts: intent.ts, side: "sell", text: `The sell at ${utc(intent.ts)} could not fill, so the tokens are still held. ${q.text}` });
+      book.stuck = true;
       continue;
     }
     const usd = tokens * q.avgPrice;
@@ -148,10 +153,12 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
   const trades: Trade[] = [];
   /** The exit value of everything still held, which is also the last equity point's held value. */
   let markedUsd = 0;
+  let stuckAtEnd = false;
   for (const [n, book] of books) {
     if (book.firstTs === null) continue;
     const open = book.tokens > EMPTY;
     if (open) {
+      stuckAtEnd ||= book.stuck;
       const marked = exitValue(quote, n, book.tokens, periodEndMs, lastClose);
       markedUsd += marked;
       book.valueUsd += marked;
@@ -234,5 +241,6 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     stopsHit,
     timeInMarketPct: periodMs > 0 ? Math.min(100, (heldMs / periodMs) * 100) : 0,
   };
-  return { trades, skips, equity, metrics };
+  // The timeline names a position held at the end; one held only because its sell was refused is the ledger's to name.
+  return { trades, skips, equity, metrics, notes: stuckAtEnd ? [STILL_HOLDING, MARKED_AT_EXIT] : [] };
 };

@@ -16,6 +16,7 @@ import { compactUsd, priceText } from "../core/format";
 import type { Candle, FillReason, Note } from "../core/result";
 import type { Portion, Strategy } from "../core/strategy";
 import type { Intent, Market, Timeline, TimelineFn, Zoom, ZoomRequest } from "./api";
+import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 
 const HOUR = 3600;
 /** Portions are decimals a trader typed, so a position is closed when what its exits sold comes this close to 1. */
@@ -468,7 +469,7 @@ function apply(ctx: Context, st: State, plan: Plan, v: View): void {
  * order. A dead pool stops printing candles, but the clock keeps running: each fires at its own time, or at `from`
  * when it was already due, at `close`, the last traded price before it.
  */
-function clock(ctx: Context, st: State, from: number, until: number, close: number): void {
+function clock(ctx: Context, st: State, from: number, until: number, close: number, timing: Timing): void {
   if (until <= from) return;
   const e = ctx.strategy.entry;
   while (!st.done) {
@@ -484,13 +485,13 @@ function clock(ctx: Context, st: State, from: number, until: number, close: numb
     const buyAt = e.type === "schedule" ? st.scheduleAt : Number.POSITIVE_INFINITY;
     // A sell and a buy at one time go in the order an open takes them: the sell first.
     if (pos !== null && exit !== null && exit.at < until && exit.at <= buyAt) {
-      const text = `${exit.hours} hours after the first buy. No trade in that hour, so it sold at the last traded price.`;
+      const text = `${exit.hours} hours after the first buy. No trade in that ${timing}, so it sold at the last traded price.`;
       const sell: Sell = { price: close, gap: false, atOpen: true, index: exit.index, reason: "time", cls: "time", level: close, portion: "rest", text, undecided: false, ambiguous: false };
-      fireSell(ctx, st, pos, sell, Math.max(exit.at, from), "hour");
+      fireSell(ctx, st, pos, sell, Math.max(exit.at, from), timing);
     } else if (e.type === "schedule" && buyAt < until) {
       const ts = Math.max(buyAt, from);
-      const text = `The scheduled buy, every ${e.every_hours} hours. No trade in that hour, so it bought at the last traded price.`;
-      fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text }, ts, "hour");
+      const text = `The scheduled buy, every ${e.every_hours} hours. No trade in that ${timing}, so it bought at the last traded price.`;
+      fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text }, ts, timing);
       do st.scheduleAt += e.every_hours * HOUR;
       while (st.scheduleAt <= ts);
     } else return;
@@ -547,10 +548,19 @@ function walkFine(
 ): "second" | undefined {
   const { candles, timing } = fine;
   const end = hour[0] + HOUR;
+  // A fine candle holds only its own width, the spacing of the fetch, so a pool that stops printing them mid-hour leaves
+  // the rest of the hour to the clock.
+  let width = Number.POSITIVE_INFINITY;
+  for (let j = 1; j < candles.length; j++) {
+    const gap = candles[j]![0] - candles[j - 1]![0];
+    if (gap > 0) width = Math.min(width, gap);
+  }
+  if (width === Number.POSITIVE_INFINITY) width = timing === "minute" ? 60 : 1;
   let high: number | null = null;
   let low: number | null = null;
   for (let j = 0; j < candles.length; j++) {
     const c = candles[j]!;
+    const next = j + 1 < candles.length ? candles[j + 1]![0] : end;
     const beforeHigh = (hours: number): number | null => {
       const h = hourWindow(hourly, i, hours, true);
       return h === null ? high : high === null ? h : Math.max(h, high);
@@ -561,7 +571,7 @@ function walkFine(
     };
     const view: View = {
       candle: c,
-      end: j + 1 < candles.length ? candles[j + 1]![0] : end,
+      end: Math.min(c[0] + width, next),
       timing,
       first: first && j === 0,
       beforeHigh,
@@ -573,6 +583,7 @@ function walkFine(
     high = high === null ? c[2] : Math.max(high, c[2]);
     low = low === null ? c[3] : Math.min(low, c[3]);
     if (st.done) return undefined;
+    clock(ctx, st, Math.min(c[0] + width, next), next, c[4], timing);
   }
   return undefined;
 }
@@ -622,7 +633,7 @@ export const timeline: TimelineFn = (strategy, market) => {
   for (let i = start; i < end; i++) {
     const hour = hourly[i]!;
     const prev = hourly[i - 1];
-    if (i > start && prev !== undefined) clock(ctx, st, prev[0] + HOUR, hour[0], prev[4]);
+    if (i > start && prev !== undefined) clock(ctx, st, prev[0] + HOUR, hour[0], prev[4], "hour");
     if (st.done) break;
     const zoom = market.zoom.get(hour[0]);
     const fine = zoom === undefined ? null : fineCandles(zoom, hour);
@@ -654,7 +665,7 @@ export const timeline: TimelineFn = (strategy, market) => {
     if (st.done) break;
   }
   const last = hourly[end - 1];
-  if (end > start && last !== undefined) clock(ctx, st, last[0] + HOUR, market.to, last[4]);
+  if (end > start && last !== undefined) clock(ctx, st, last[0] + HOUR, market.to, last[4], "hour");
 
   // The walk reached the end but asked for minutes along the way; those come back before the final answer.
   if (requests.length > 0) return { kind: "zoom", requests };
@@ -674,13 +685,6 @@ export const timeline: TimelineFn = (strategy, market) => {
       text: "At the start buys when the first candle closes, because a new pool's first print is a seed trade no one can buy at.",
     });
   }
-  if (st.pos !== null) {
-    notes.push({ level: "info", code: "still_holding", text: "The last position was still held at the end of the period, so it is valued, not sold." });
-    notes.push({
-      level: "info",
-      code: "marked_at_exit",
-      text: "Positions still held are valued at what selling them at the last close would return, after fee and impact.",
-    });
-  }
+  if (st.pos !== null) notes.push(STILL_HOLDING, MARKED_AT_EXIT);
   return { kind: "done", intents: st.intents, notes };
 };

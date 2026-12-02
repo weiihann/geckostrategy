@@ -16,7 +16,7 @@ import type {
   TokenInfo,
 } from "../../../../src/core/result";
 import type { Period, Strategy } from "../../../../src/core/strategy";
-import { ledger, makeQuote, timeline, transfer } from "../../../../src/engine";
+import { ledger, makeQuote, mergeNotes, timeline, transfer } from "../../../../src/engine";
 import type { Intent, Ledger, Market, QuoteFn, Zoom } from "../../../../src/engine/api";
 import type { DataSource } from "../source";
 import { bundle, unpackCandles, type BundledToken } from "./bundle";
@@ -117,7 +117,8 @@ function simulate(strategy: Strategy, span: Span, hourly: readonly Candle[], sup
     for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
     answer = timeline(strategy, market);
   }
-  return { intents: answer.intents, notes: answer.notes, books: ledger(strategy, answer.intents, market, quote, solUsd), zoomed: zoom.size };
+  const books = ledger(strategy, answer.intents, market, quote, solUsd);
+  return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
 }
 
 /** A short random id for share links. */

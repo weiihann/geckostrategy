@@ -85,6 +85,8 @@ export interface Ledger {
   /** `[unix ms, USD]`: cash plus the marked position, starting at 0. */
   readonly equity: readonly (readonly [number, number])[];
   readonly metrics: Metrics;
+  /** What the ledger did that the timeline could not know, such as a refused sell that left a position open to the end. */
+  readonly notes: readonly Note[];
 }
 
 /** Pure. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused buy becomes a skip and its position never opens. */

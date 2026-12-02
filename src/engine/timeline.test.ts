@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle } from "../core/result";
+import type { Strategy } from "../core/strategy";
 import type { Intent, Zoom, ZoomRequest } from "./api";
 import { HOUR, T0, at, candle, flat, hourOf, hours, market, minutes, run, sparse, strategy } from "./fixtures";
 import { timeline } from "./timeline";
@@ -286,6 +287,42 @@ describe("timeline", () => {
       ["sell", sell[0], sell[1], "time", false, false],
     ]);
     expect(r.intents[1]?.text).toBe(text);
+  });
+
+  // ServerOwner2's repro: minutes 0 to 12 trade, ending at $1.40, then nothing for the rest of the hour or after it.
+  // Whatever is due after minute 12 fires at its own time at $1.40, never at the open of minute 12.
+  const stoppedMinutes = minutes(0, 1, [[0, 1, 1, 1, 1], [12, 1.3, 1.45, 1.3, 1.4]]).slice(0, 13);
+  test.each<{ name: string; s: Strategy; intents: ReturnType<typeof brief>; texts: string[] }>([
+    {
+      name: "minute candles end before the deadline",
+      // Bought when minute 0 closes, so the half-hour exit is due at minute 31.
+      s: strategy({ type: "at_start" }, [{ type: "after_hours", hours: 0.5 }]),
+      intents: [
+        ["buy", atMinute(0, 1), 1, "entry", false, false],
+        ["sell", atMinute(0, 31), 1.4, "time", false, false],
+      ],
+      texts: ["The close of the first candle of the period", "0.5 hours after the first buy. No trade in that minute, so it sold at the last traded price."],
+    },
+    {
+      name: "minute candles end before the scheduled time",
+      s: strategy({ type: "schedule", every_hours: 0.5 }, []),
+      intents: [
+        ["buy", 0, 1, "schedule", false, false],
+        ["buy", 0.5, 1.4, "schedule", false, false],
+        ["buy", 1, 1.4, "schedule", false, false],
+        ["buy", 1.5, 1.4, "schedule", false, false],
+      ],
+      texts: [
+        "The scheduled buy, every 0.5 hours",
+        "The scheduled buy, every 0.5 hours. No trade in that minute, so it bought at the last traded price.",
+        "The scheduled buy, every 0.5 hours. No trade in that hour, so it bought at the last traded price.",
+        "The scheduled buy, every 0.5 hours. No trade in that hour, so it bought at the last traded price.",
+      ],
+    },
+  ])("the clock runs where trading stopped: $name", ({ s, intents, texts }) => {
+    const r = run(s, { ...market([hourOf(stoppedMinutes)], zoomed(0, stoppedMinutes)), to: hourAt(2) });
+    expect(brief(r.intents)).toEqual(intents);
+    expect(r.intents.map((i) => i.text)).toEqual(texts);
   });
 
   test("scheduled buys keep the clock in a pool that stopped trading, at the last traded price", () => {

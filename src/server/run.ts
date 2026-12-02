@@ -7,7 +7,7 @@ import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
 import type { Defaulted, Strategy } from "../core/strategy";
-import { fitPoolDepth, ledger, makeQuote, type PoolTrade } from "../engine";
+import { fitPoolDepth, ledger, makeQuote, mergeNotes, type PoolTrade } from "../engine";
 import type { Intent } from "../engine/api";
 import { BudgetError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
@@ -194,7 +194,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const fallback = fills.filter((f) => f.ts >= TRADES_FROM_MS && f.ts < endFrom && f.impact.method === "liquidity").length;
   const wide = fills.filter((f) => widened.has(f.ts) && f.impact.method === "pool_trades").length;
   const notes: Note[] = [
-    ...sim.answer.notes,
+    ...mergeNotes(sim.answer.notes, books.notes),
     ...(poolInfo.feeBps === null ? [{ level: "info" as const, code: "default_fee", text: "CoinGecko lists no fee for this pool, so each swap pays 25 bps." }] : []),
     ...(span.clamped
       ? [{ level: "info" as const, code: "period_clamped", text: `The pool was created on ${day.format(createdAt)}, so the period starts there.` }]
