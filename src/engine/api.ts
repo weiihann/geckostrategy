@@ -97,11 +97,3 @@ export type LedgerFn = (
   quote: QuoteFn,
   solUsd: (ts: number) => number,
 ) => Ledger;
-
-/** A rule the stress test can rerun on other tokens, with sentences on how it was converted. */
-export type Transfer =
-  | { readonly ok: true; readonly strategy: Strategy; readonly conversion: readonly string[] }
-  | { readonly ok: false; readonly reason: string };
-
-/** Pure. Fixed price levels become percents from `entryPrice`, the source run's first entry, and the entry becomes at launch. */
-export type TransferFn = (strategy: Strategy, entryPrice: number | null) => Transfer;

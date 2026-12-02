@@ -95,7 +95,7 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
 
   const db = new Database(options.dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL");
-  // The recorder timer and an ingest may hold the file; wait instead of failing.
+  // The server and a script may hold the file at once; wait instead of failing.
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec(`
     CREATE TABLE IF NOT EXISTS pages (
@@ -240,7 +240,7 @@ export interface MeterOptions {
 
 /**
  * A view of the client that counts the credits one piece of work spends and refuses calls past `budget`. The process
- * cap protects the plan; this keeps one run or stress test from eating what every other request needs. A credit is
+ * cap protects the plan; this keeps one run from eating what every other request needs. A credit is
  * taken before the call and given back when the cache answers, so calls started together cannot all pass the check.
  * Once one call is refused, every call still queued is cancelled.
  */

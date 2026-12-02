@@ -98,52 +98,9 @@ describe("stored runs", () => {
   test("a run comes back by id, and an unknown id does not", async () => {
     const demo = source();
     const { result } = await runSentence(EXAMPLES[0] ?? "", demo);
-    // The WIF example names no period, so a share link must still mark the 90 days as a default.
+    // The WIF example names no period, so a reloaded run must still mark the 90 days as a default.
     expect((await demo.getRun(result.id))?.defaulted).toContain("period");
     expect(await demo.getRun(result.id)).toEqual(result);
     expect(await demo.getRun("nope")).toBeNull();
-  });
-
-  test("a stored run stresses across every bundled launch", async () => {
-    const demo = source();
-    const { result } = await runSentence(EXAMPLES[0] ?? "", demo);
-    const progress: Progress[] = [];
-    const outcome = await demo.stress({ runId: result.id, size: { amount: 1000, currency: "USD" } }, (p) => progress.push(p));
-    if (!outcome.ok) throw new Error(outcome.error.message);
-    const { universe, rows, summary, strategy } = outcome.result;
-    expect(rows.length).toBe(universe.pools);
-    expect(summary.tested + summary.stopped + summary.skipped).toBe(universe.pools);
-    expect(strategy.size).toEqual({ amount: 1000, currency: "USD" });
-    expect(progress.at(-1)?.text).toBe(`Tested ${universe.pools} of ${universe.pools}`);
-    // The WIF levels become a buy at launch, and the demo's launch buy is an hour coarse, so the result must say so.
-    const codes = (outcome.result.notes ?? []).map((n) => n.code);
-    expect(codes).toContain("entry_speed");
-    expect(outcome.result.notes?.find((n) => n.code === "entry_speed")?.text).toContain("hourly candles only");
-    expect(codes).toContain("unpriced_launches");
-  });
-
-  test("launches that stopped trading before the buy count as stopped, apart from skipped", async () => {
-    const demo = source();
-    const { result } = await runSentence(EXAMPLES[0] ?? "", demo);
-    const outcome = await demo.stress({ runId: result.id, size: { amount: 100, currency: "USD" } }, () => {});
-    if (!outcome.ok) throw new Error(outcome.error.message);
-    const { rows, summary, universe } = outcome.result;
-    const stopped = rows.filter((r) => r.kind === "stopped");
-    // The bundled sample holds 40 launches drained before an at-launch buy could fill. They are rugs, not orders too big to fill.
-    expect(stopped.length).toBe(40);
-    expect(summary.stopped).toBe(40);
-    expect(summary.tested + summary.stopped + summary.skipped).toBe(universe.pools);
-  });
-
-  test("a smaller size fills more of the same launches than a larger one", async () => {
-    const demo = source();
-    const { result } = await runSentence(EXAMPLES[0] ?? "", demo);
-    const tested = async (amount: number) => {
-      const outcome = await demo.stress({ runId: result.id, size: { amount, currency: "USD" } }, () => {});
-      if (!outcome.ok) throw new Error(outcome.error.message);
-      expect(outcome.result.strategy.size.amount).toBe(amount);
-      return outcome.result.summary.tested;
-    };
-    expect(await tested(100)).toBeGreaterThan(await tested(1000));
   });
 });

@@ -548,47 +548,6 @@ export async function allTokenDetails(
   return { kind: "ok", data: out };
 }
 
-/** Most pools one multi request may name. */
-export const POOLS_PER_MULTI = 30;
-
-/** What a pool holds at the moment the page was fetched. */
-export interface PoolReserves {
-  /** Unix ms when CoinGecko answered, so a reserve is never mistaken for one read at another time. */
-  fetchedAt: number;
-  reserves: { pool: PoolAddress; reserveUsd: number | null }[];
-}
-
-/** `/onchain/networks/solana/pools/multi/{addresses}`: the current reserve of up to 30 pools for one credit. */
-export async function poolReserves(client: CoinGeckoGet, args: { pools: readonly PoolAddress[] }, options: GetOptions = {}): Promise<ApiResult<PoolReserves>> {
-  if (args.pools.length > POOLS_PER_MULTI) throw new Error(`At most ${POOLS_PER_MULTI} pools per request, got ${args.pools.length}`);
-  const page = await client.get(`${SOL}/pools/multi/${args.pools.join(",")}`, {}, options);
-  if (page.status !== 200) return { kind: "error", status: page.status, body: page.body };
-  const rows = z
-    .looseObject({ data: z.array(z.looseObject({ attributes: z.looseObject({ address: poolId, reserve_in_usd: optNum }) })) })
-    .parse(page.body);
-  return {
-    kind: "ok",
-    data: { fetchedAt: page.fetchedAt, reserves: rows.data.map((r) => ({ pool: r.attributes.address, reserveUsd: r.attributes.reserve_in_usd })) },
-  };
-}
-
-/** Any number of pools, 30 to a request. `fetchedAt` is the latest answer, so no reserve reads older than it says. */
-export async function allPoolReserves(
-  client: CoinGeckoGet,
-  args: { pools: readonly PoolAddress[] },
-  options: GetOptions = {},
-): Promise<ApiResult<{ fetchedAt: number; reserves: Map<PoolAddress, number | null> }>> {
-  const reserves = new Map<PoolAddress, number | null>();
-  let fetchedAt = 0;
-  for (let i = 0; i < args.pools.length; i += POOLS_PER_MULTI) {
-    const r = await poolReserves(client, { pools: args.pools.slice(i, i + POOLS_PER_MULTI) }, options);
-    if (r.kind === "error") return r;
-    for (const row of r.data.reserves) reserves.set(row.pool, row.reserveUsd);
-    fetchedAt = Math.max(fetchedAt, r.data.fetchedAt);
-  }
-  return { kind: "ok", data: { fetchedAt, reserves } };
-}
-
 /** One pool from the pool search. The base token's symbol and name are not in the answer; `tokenDetail` has them. */
 export interface SearchPool {
   pool: PoolAddress;

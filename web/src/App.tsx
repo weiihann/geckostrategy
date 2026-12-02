@@ -1,13 +1,11 @@
-/** The app: composer on top, the strategy card and versions on the left, the stage on the right. */
+/** The app: composer on top, the strategy card on the left, the stage on the right. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
 import type { TokenCandidate } from "../../src/core/result";
 import { DEFAULT_PERIOD } from "../../src/core/strategy";
 import type { Period } from "../../src/core/strategy";
 import { setValue } from "../../src/parse";
 import type { DataSource } from "./data/source";
-import { useLab } from "./useLab";
-import type { Restored, Version } from "./useLab";
+import { useLab, type Tested } from "./useLab";
 import { labUrl } from "./labUrl";
 import { useResource, type Resource } from "./useResource";
 import { levelsOf, undrawn } from "./levels";
@@ -18,10 +16,6 @@ import { StrategyCard } from "./components/StrategyCard";
 import { PreviewStage } from "./components/PreviewStage";
 import { ProgressSteps } from "./components/ProgressSteps";
 import { ResultView } from "./components/ResultView";
-import { VersionThread } from "./components/VersionThread";
-import { TweakBar } from "./components/TweakBar";
-import { StressPanel } from "./components/StressPanel";
-import { JupiterDrawer } from "./components/JupiterDrawer";
 import { Credit } from "./components/Credit";
 
 type Phase = "empty" | "typing" | "running" | "result" | "error";
@@ -35,7 +29,7 @@ const ERROR_COPY: Record<string, (e: { readonly message: string }) => string> = 
   rate_limited: (e) => e.message,
 };
 
-export function Header({ kind }: { kind: "demo" | "live" }) {
+function Header({ kind }: { kind: "demo" | "live" }) {
   return (
     <header className="top">
       <a className="brand" href="/" onClick={(e) => { e.preventDefault(); location.href = "/"; }}>
@@ -62,7 +56,7 @@ function useDebounced<T>(value: T, ms: number): T {
 interface Props {
   readonly source: DataSource;
   /** A run reopened from the lab URL, or null for a fresh lab. */
-  readonly restored: Restored | null;
+  readonly restored: Tested | null;
 }
 
 export function App({ source, restored }: Props) {
@@ -96,17 +90,16 @@ export function App({ source, restored }: Props) {
   const unknown = token !== null && candidates.status === "ready" && candidates.data.length === 0;
   const unknownNote = unknown && token !== null ? (source.kind === "demo" ? `${token} isn't in this demo. Pick a token it ships with.` : `CoinGecko has no Solana pool for ${token}. Check the symbol or paste the mint address.`) : null;
 
-  const running = lab.versions.find((v) => v.result === null) ?? null;
-  const phase: Phase = lab.run.status === "error" ? "error" : running ? "running" : lab.current?.result ? "result" : lab.text.trim() === "" && lab.versions.length === 0 ? "empty" : "typing";
+  const phase: Phase = lab.run.status === "error" ? "error" : lab.run.status === "running" ? "running" : lab.current ? "result" : lab.text.trim() === "" ? "empty" : "typing";
 
   const runNow = useCallback(() => {
     if (!lab.canRun || !pool) return;
-    void lab.runText(lab.text, { parent: lab.current?.n ?? null, pool });
+    void lab.runText(lab.text, pool);
   }, [lab, pool]);
 
   const onEditValue = useCallback((path: string, value: string) => {
     const next = setValue(lab.text, parsed, path, value);
-    if (phase === "result" && lab.current !== null && lab.text === lab.current.text && pool) void lab.runText(next, { parent: lab.current.n, pool });
+    if (phase === "result" && lab.current !== null && lab.text === lab.current.text && pool) void lab.runText(next, pool);
     else lab.setText(next);
   }, [lab, parsed, phase, pool]);
 
@@ -115,7 +108,7 @@ export function App({ source, restored }: Props) {
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea.input")?.focus());
   }, [lab]);
 
-  // The first finished run, and each new version, gets the page's attention.
+  // A finished run gets the page's attention.
   const resultRef = useRef<HTMLDivElement>(null);
   const prevPhase = useRef<Phase>(phase);
   useEffect(() => {
@@ -124,13 +117,11 @@ export function App({ source, restored }: Props) {
   }, [phase]);
 
   useEffect(() => {
-    const v = lab.current;
-    if (phase !== "result" || !v?.result) return;
-    const url = labUrl(v.result.id, v.text);
+    const tested = lab.current;
+    if (phase !== "result" || !tested) return;
+    const url = labUrl(tested.result.id, tested.text);
     if (`${location.pathname}${location.search}` !== url) history.replaceState(null, "", url);
   }, [phase, lab.current]);
-
-  const stressOpen = lab.stress.status !== "closed";
 
   return (
     <div className="app" data-phase={phase}>
@@ -158,21 +149,12 @@ export function App({ source, restored }: Props) {
                 examples={source.examples}
                 kind={source.kind}
                 compact={phase === "result"}
-                tested={lab.current?.result && lab.current.text === lab.text ? lab.current.n : null}
+                tested={lab.current !== null && lab.current.text === lab.text}
                 now={lab.now}
                 onPool={lab.setPool}
                 onPicker={lab.setPickerOpen}
                 onEditValue={onEditValue}
               />
-              <VersionThread versions={lab.versions} currentN={lab.current?.n ?? null} onSelect={lab.select} />
-              {phase === "result" && (
-                <TweakBar
-                  base={lab.current}
-                  now={lab.now}
-                  busy={running !== null}
-                  onRun={(text, parent) => { if (pool) void lab.runText(text, { parent, pool }); }}
-                />
-              )}
             </div>
             <div className="right" ref={resultRef}>
               {phase === "typing" && (
@@ -190,8 +172,8 @@ export function App({ source, restored }: Props) {
                   canRun={lab.canRun && pool !== null}
                 />
               )}
-              {phase === "running" && running && (
-                <ProgressSteps title={`Testing v${running.n}`} steps={running.steps} />
+              {phase === "running" && lab.run.status === "running" && (
+                <ProgressSteps title="Testing the rule" steps={lab.run.steps} />
               )}
               {phase === "error" && lab.run.status === "error" && (
                 <section className="stage error" role="alert">
@@ -204,35 +186,19 @@ export function App({ source, restored }: Props) {
                   </div>
                 </section>
               )}
-              {phase === "result" && lab.current?.result && (
-                <ResultView
-                  result={lab.current.result}
-                  playKey={`v${lab.current.n}-${lab.current.result.id}`}
-                  onStress={() => { const r = lab.current?.result; if (r) void lab.openStress({ runId: r.id, size: r.strategy.size }); }}
-                  stressOpen={stressOpen}
-                  stressBusy={lab.stress.status === "running"}
-                  onJupiter={() => lab.setDrawer(true)}
-                />
+              {phase === "result" && lab.current && (
+                <ResultView result={lab.current.result} playKey={lab.current.result.id} />
               )}
             </div>
           </div>
         )}
-        <StressPanel
-          stress={lab.stress}
-          ownSize={lab.current?.result?.strategy.size ?? null}
-          onSize={(size) => { const r = lab.current?.result; if (r) void lab.openStress({ runId: r.id, size }); }}
-          onClose={lab.closeStress}
-        />
         {phase !== "empty" && (
           <footer className="foot">
             <span><Credit kind="data" /> on every price and candle. <Credit kind="computed" /> on every fill, fee, impact and return.</span>
-            {source.kind === "demo" && <span className="dim">The demo runs the real engine in this browser on CoinGecko candles bundled at build time. Timing is hourly. A run prices impact from the pool's liquidity. The stress test prices each fill from that pool's own trades. Only a fixed set of tokens is bundled.</span>}
+            {source.kind === "demo" && <span className="dim">The demo runs the real engine in this browser on CoinGecko candles bundled at build time. Timing is hourly. A run prices impact from the pool's liquidity. Only a fixed set of tokens is bundled.</span>}
           </footer>
         )}
       </main>
-      {lab.drawer && lab.current?.result && <JupiterDrawer version={lab.current} sourceKind={source.kind} onClose={() => lab.setDrawer(false)} />}
     </div>
   );
 }
-
-export type { Version };

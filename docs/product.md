@@ -1,6 +1,6 @@
 # GeckoStrategy product
 
-Type a trading idea in plain English. GeckoStrategy runs it on a Solana token's real price history from the CoinGecko API and shows every trade, with the fee and price impact the pool would have charged. If the rule holds up, the trader places it as a Jupiter order from their own wallet.
+Type a trading idea in plain English. GeckoStrategy runs it on a Solana token's real price history from the CoinGecko API and shows every trade, with the fee and price impact the pool would have charged.
 
 ## Who it is for
 
@@ -11,9 +11,9 @@ A Solana trader who sets entries, take-profits and stops by feel. They want to k
 1. **Say it.** One text box. "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10."
 2. **Check it.** As the trader types, a strategy card shows what the engine will run, one plain sentence per rule, with every value editable. The token resolves to a real pool with its logo and liquidity. Values the trader didn't state are marked as defaults. Anything the parser can't read is shown in place, and the Run button waits.
 3. **See it.** A verdict line with profit or loss in dollars and percent next to buy-and-hold. A price chart with the levels drawn and every buy and sell marked. A trade list with the fee and price impact of each fill. Risk numbers: worst drawdown, time in the market, stops hit.
-4. **Tweak it.** The trader types a change, such as "make the stop 15%", or edits a value. Each run stays as a variant, so two versions compare side by side.
-5. **Stress it.** One token flatters a rule, because people test tokens they know survived. The stress test reruns a percent or market-cap rule on every PumpSwap token launched in the last week, dead tokens included, and shows how many made money.
-6. **Place it.** For rules Jupiter can hold, one button turns the tested rule into a Jupiter Trigger order. Phantom signs it.
+4. **Change it.** The trader edits a value on the card or the sentence and runs again. The new result replaces the last one. A reload of the page reopens the current result.
+
+The stress test on fresh PumpSwap launches, Jupiter orders from Phantom and the MCP server for agents live in tag `full-v1`, to be added back.
 
 ## What the engine understands
 
@@ -29,7 +29,7 @@ The parser refuses indicators such as RSI or moving averages, volume and holder 
 
 ## Plain English without a model key
 
-The parser is deterministic TypeScript and runs in the browser. It reads the language above as the trader types, with no model call, no key and no cost. It never guesses. AI agents reach the same engine through the MCP server, where the agent's own model writes the strategy.
+The parser is deterministic TypeScript and runs in the browser. It reads the language above as the trader types, with no model call, no key and no cost. It never guesses.
 
 On 2 Dec a language model read 16 of 16 test phrasings into this schema correctly. The builder wrote and judged those phrasings, so the rate on strangers' phrasing will be lower. A fallback that sends unreadable text to the trader's own model key comes once it has been tested with a real key.
 
@@ -43,12 +43,8 @@ On 2 Dec a language model read 16 of 16 test phrasings into this schema correctl
 
 Every CoinGecko number carries "Data by CoinGecko API". Every number GeckoStrategy derives carries "GeckoStrategy computation".
 
-## Place on Jupiter
-
-Jupiter's Trigger API v2 takes single price orders (limit buy, take-profit, stop, trailing stop), take-profit and stop pairs, an entry followed by a take-profit and stop pair, and DCA. Orders run on mainnet only, need at least $10, and need a free Jupiter API key on the server. The trader's tokens move into a Jupiter vault until the order fills or is cancelled. The drawer shows which parts of the tested rule go live and which can't, such as "after 48 hours" or "a drop of 20% from the high".
-
 ## What happens to the first build
 
-Kept: the CoinGecko client with its cache, throttle and credit cap; the typed endpoints; the fill model with fitted depth and refusals; the hourly recorder of new PumpSwap pools, which feeds the stress test; the Hono server and the MCP endpoint; the web shell, the gecko mark and the attribution.
+Kept: the CoinGecko client with its cache, throttle and credit cap; the typed endpoints; the fill model with fitted depth and refusals; the Hono server; the web shell, the gecko mark and the attribution.
 
-Removed: the universe spec and its engine, the holdout and its Solana memo, the wallet replay page, and the funded server wallet.
+Removed: the universe spec and its engine, the holdout and its Solana memo, the wallet replay page, and the funded server wallet. The hourly recorder of new PumpSwap pools and the MCP endpoint went with the stress test into tag `full-v1`.

@@ -108,8 +108,8 @@ interface Props {
   readonly examples: readonly string[];
   readonly kind: "demo" | "live";
   readonly compact: boolean;
-  /** The version whose sentence the card shows, or null when the sentence has changed since the last run. */
-  readonly tested: number | null;
+  /** The card shows the sentence the current result ran, unchanged since. */
+  readonly tested: boolean;
   readonly now: Date;
   readonly onPool: (address: string) => void;
   readonly onPicker: (open: boolean) => void;
@@ -207,7 +207,7 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
 
   return (
     <section className={compact ? "card compact" : "card"} aria-label="What I'll test">
-      <h2 className="eyebrow">{tested !== null ? `What v${tested} tested` : compact ? "What I'll test next" : "What I'll test"}</h2>
+      <h2 className="eyebrow">{tested ? "What I tested" : compact ? "What I'll test next" : "What I'll test"}</h2>
       {tokenBlock()}
       <ol className="rules">
         {lines.map((line, i) => {

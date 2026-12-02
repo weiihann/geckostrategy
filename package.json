@@ -11,8 +11,6 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@solana/web3.js": "^3.2.1",
     "hono": "^4.13.23",
     "lightweight-charts": "^5.3.0",
     "lucide-react": "^1.85.0",

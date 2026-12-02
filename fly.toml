@@ -12,6 +12,5 @@ primary_region = "sin"
 
 [env]
   PORT = "8787"
-  PUBLIC_URL = "https://geckostrategy.fly.dev"
 
 # Secrets are set with: fly secrets import < .env

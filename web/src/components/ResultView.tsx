@@ -1,6 +1,5 @@
 /** The verdict, the replay, the timeline with its notes, and the risk strip for one finished run. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlaskConical, Link2, ArrowUpRight } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
@@ -79,35 +78,15 @@ function RiskStrip({ r }: { r: RunResult }) {
 interface Props {
   readonly result: RunResult;
   readonly playKey: string;
-  readonly onStress?: () => void;
-  readonly stressOpen?: boolean;
-  readonly stressBusy?: boolean;
-  readonly onJupiter?: () => void;
 }
 
-export function ResultView({ result, playKey, onStress, stressOpen, stressBusy, onJupiter }: Props) {
+export function ResultView({ result, playKey }: Props) {
   const { t, playing, play, scrub } = usePlayhead(playKey);
-  const [copied, setCopied] = useState(false);
-  const link = `${location.origin}/r/${result.id}`;
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
   return (
     <div className="result">
       <div className="rhead">
         <span className="eyebrow">Tested · {result.token.symbol} · {result.token.pool.name}</span>
-        <div className="actions">
-          <button type="button" className="btn" onClick={() => void copy()} title={link}>{copied ? <><Link2 size={14} />Link copied</> : <><Link2 size={14} />Copy link</>}</button>
-          {onStress && <button type="button" className="btn" onClick={onStress} disabled={stressBusy} aria-expanded={stressOpen}><FlaskConical size={14} />{stressBusy ? "Stress testing" : "Stress test"}</button>}
-          {onJupiter && <button type="button" className="btn primary" onClick={onJupiter}>Place on Jupiter<ArrowUpRight size={14} /></button>}
-        </div>
       </div>
       <Verdict r={result} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onPlay={play} />

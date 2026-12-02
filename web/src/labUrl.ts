@@ -1,6 +1,6 @@
 /**
- * The lab's own address, `/?run=<id>&say=<sentence>`, so a reload reopens the lab on that run instead of the
- * read-only share page. The run carries no sentence, so the sentence rides in the URL. /r/<id> stays the share link.
+ * The lab's own address, `/?run=<id>&say=<sentence>`, so a reload reopens the lab on that run. The run carries no
+ * sentence, so the sentence rides in the URL.
  */
 export function labUrl(runId: string, sentence: string): string {
   return `/?${new URLSearchParams({ run: runId, say: sentence }).toString()}`;

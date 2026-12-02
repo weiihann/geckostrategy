@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { complete, StrategySchema, type Draft, type Entry, type Exit, type LevelOp, type Period, type Portion, type Size } from "../core/strategy";
 import {
-  applyEdit, cardLines, EXAMPLES, parseStrategy, setValue, suggest,
+  cardLines, EXAMPLES, parseStrategy, setValue, suggest,
   type CardLine, type ParseResult,
 } from "./index";
 import { BUY_VERBS, CONNECTORS, FILLER, SELL_VERBS, STOP_VERBS, TRAIL_VERBS } from "./lexicon";
@@ -369,46 +369,6 @@ describe("setValue", () => {
       expect(r.unread).toHaveLength(0);
     });
   }
-});
-
-describe("typed changes", () => {
-  const base = "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.";
-  const cases: readonly [string, string, string, (r: ParseResult) => unknown, unknown][] = [
-    ["make the stop 15%", base, "Buy WIF when it hits $0.12, sell at $0.18, stop 15%.", (r) => r.draft.exits, [sell(0.18), loss(15)]],
-    ["stop at $0.09 instead", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.09.", (r) => r.draft.exits, [sell(0.18), sell(0.09, "<=")]],
-    ["sell half at 3x", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, sell half at 3x.", (r) => r.draft.exits, [sell(0.18), sell(0.1, "<="), gain(200, 0.5)]],
-    ["use 2 SOL", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, 2 SOL per buy.", (r) => r.draft.size, sol(2)],
-    ["over the last 30 days", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, over the last 30 days.", (r) => r.draft.period, days(30)],
-    ["every time", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, every time.", (r) => r.draft.repeat, "every_time"],
-    ["drop the stop", base, "Buy WIF when it hits $0.12, sell at $0.18.", (r) => r.draft.exits, [sell(0.18)]],
-    ["buy at launch", base, "Buy WIF at launch, sell at $0.18, stop at $0.10.", (r) => [r.draft.entry, r.draft.period], [start, launch]],
-    ["take profit at $0.30", base, "Buy WIF when it hits $0.12, take profit at $0.30, stop at $0.10.", (r) => r.draft.exits, [sell(0.3, ">="), sell(0.1, "<=")]],
-    ["sell after 7 days", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, sell after 7 days.", (r) => r.draft.exits, [sell(0.18), sell(0.1, "<="), after(168)]],
-    ["last 90 days", "Buy WIF when it hits $0.12, last 30 days", "Buy WIF when it hits $0.12, last 90 days", (r) => r.draft.period, days(90)],
-    ["once", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, once.", (r) => r.draft.repeat, "once"],
-    ["BONK", base, "Buy BONK when it hits $0.12, sell at $0.18, stop at $0.10.", (r) => r.draft.token, "BONK"],
-    ["buy when it drops 20%", base, "Buy WIF when it drops 20%, sell at $0.18, stop at $0.10.", (r) => r.draft.entry, drop(20, 24)],
-    ["trailing stop 12%", base, "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10, trailing stop 12%.", (r) => r.draft.exits, [sell(0.18), sell(0.1, "<="), trail(12)]],
-    ["make it trailing 20% instead", "Buy WIF when it hits $0.12, trailing stop 15%", "Buy WIF when it hits $0.12, trailing 20%", (r) => r.draft.exits, [trail(20)]],
-    ["remove the trailing stop", "Buy WIF when it hits $0.12, trailing stop 15%", "Buy WIF when it hits $0.12", (r) => r.draft.exits, []],
-    ["every 4 hours", base, "Buy WIF every 4 hours, sell at $0.18, stop at $0.10.", (r) => r.draft.entry, schedule(4)],
-  ];
-  for (const [edit, text, want, pick, wantValue] of cases) {
-    test(`${edit} on "${text}"`, () => {
-      const out = applyEdit(text, parse(text), edit, { now });
-      expect(out).toBe(want);
-      const r = parseStrategy(out ?? "", { now });
-      expect(pick(r)).toEqual(wantValue);
-      expect(r.refusals).toHaveLength(0);
-      expect(r.unread).toHaveLength(0);
-    });
-  }
-
-  test("an edit the parser cannot read changes nothing", () => {
-    for (const edit of ["nonsense goes here", "RSI below 30", "make it nicer", "drop the moon"]) {
-      expect(applyEdit(base, parse(base), edit, { now })).toBeNull();
-    }
-  });
 });
 
 describe("suggestions and examples", () => {

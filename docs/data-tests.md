@@ -69,7 +69,7 @@ Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago and 
 
 ## 5. Launches, 2 Dec
 
-The stress test moves a rule onto 120 PumpSwap launches picked from the recorder's pools by the lowest sha256 of their address. Picking by liquidity measured after launch had favoured tokens that pumped early. Four findings decided how a launch is simulated.
+The stress test moved a rule onto 120 PumpSwap launches picked from the recorder's pools by the lowest sha256 of their address. Picking by liquidity measured after launch had favoured tokens that pumped early. The findings below decided how a launch is simulated. The stress test left the product on 2 Dec to keep it simple; its last state is tag `full-v1`.
 
 **The recorded reserve of a fresh pool is unusable.** 74 of the 120 pools had a recorded reserve under $1 while trading a median $42,150 in their first hour. Launch depth is fitted from each pool's own early trades instead, with the same regression as single-token runs.
 
@@ -77,10 +77,10 @@ The stress test moves a rule onto 120 PumpSwap launches picked from the recorder
 
 **At minute resolution, entry speed decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100, on the recorder's sample of 120 launches from 1,916 recorded 1 Dec 09:56 to 2 Dec 00:00 UTC:
 
-| Buy | Stopped trading before the buy | Tested | Made money | Median |
+| Buy | Emptied before the buy | Tested | Made money | Median |
 |---|---|---|---|---|
-| Within a minute, a median 28 s after creation | 0 | 85 | 61 | +25.0% |
-| An hour after launch | 57 | 25 | 12 | −11.9% |
+| Within a minute, a median 28 s after creation | 1 | 84 | 61 | +25.0% |
+| An hour after launch | 61 | 25 | 10 | −2.5% |
 
 A second sample, 120 of the 2,884 launches megafilter listed for 1 Dec, agreed before launch depth moved to the earliest trades: 50 of 70 at +24.8% within a minute, and 13 of 28 at −13.8% an hour after.
 
@@ -88,10 +88,10 @@ A probe of the first run's 56 take-profit entries found the close of a launch's 
 
 The first version of the late pass bought at the close of the UTC hour that held the launch, which falls anywhere from 0 to 60 minutes in. It read 19 of 39 at a median of −1.8% on the recorder sample and +23.4% on the megafilter sample. A numbers review caught the mislabel, and the late pass now starts a full hour after launch. Both samples then agree.
 
-**A pool that stops trading has been drained.** A buy placed after a pool's last trade, on a pool CoinGecko reads under $1 at the end, used to fill on launch depth and be marked at −100%. It is now refused, and the launch is counted as stopped trading before the buy, apart from orders that were too big, so rugs stay visible. The read holds: a fresh `include_composition` call on 65 such pools found under $1 on the quote side for all 65, read 6.9 to 19.9 hours after their last trade. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
+**An emptied pool is dated by its liquidity removal.** A buy placed after a pool was emptied used to fill on launch depth and be marked at −100%. It is now refused, and the launch is counted as emptied before the buy, apart from orders that were too big, so rugs stay visible. A fresh `include_composition` read of 65 such pools found under $1 on the quote side for all 65, but that read came 6.9 to 19.9 hours after their last trade, so it shows they are empty later, not when the buy would land. Taking liquidity out is not a trade, so the emptying is dated from `liquidity_events`. 64 of the 65 list a remove. The pool counts as emptied at the first remove where the SOL removed reaches 99% of all its removes took, which moved three pools whose first remove was partial. Most removals came a median 27.6 minutes before the end of the last traded hour, the time the test had used before. 6 came after the hour-after buy, so those buys now fill and end at −100%. For the one pool with no remove listed, the emptying falls back to when trading stopped: its last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
 
 **Launch depth comes from the earliest trades.** The trades API returns a window's newest 300 trades, so a busy launch's first hour gave only its last minutes, after the opening pump. Depth now fits from the first 10 minutes, widening to an hour and then six only while fewer than 30 trades come back.
 
-**Untested launches lean toward rugs.** 15 of the recorder sample's launches had too few or too erratic trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
+**Untested launches lean toward rugs.** 15 of the recorder sample's launches had too few or too erratic trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel said so in a note.
 
-Each launch is cached once its window closes at the end of a UTC day, so a repeated stress test spends nothing. The window is short so far, because the recorder started on 1 Dec.
+Each launch was cached once its window closed at the end of a UTC day, so a repeated stress test spent nothing. The window was short, because the recorder started on 1 Dec and stopped when the stress test left the product.

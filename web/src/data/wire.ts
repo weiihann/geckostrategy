@@ -3,8 +3,8 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { PreviewResponse, Progress, RunEvent, StressEvent, TokensResponse } from "../../../src/core/api";
-import type { Candle, Fill, Note, PoolInfo, RunResult, StressResult, StressRow, StressSummary, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { PreviewResponse, Progress, RunEvent, TokensResponse } from "../../../src/core/api";
+import type { Candle, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { StrategySchema } from "../../../src/core/strategy";
 
 const num = z.number();
@@ -112,40 +112,9 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   credits: num,
 });
 
-const RowBase = z.object({ pool: z.string(), symbol: z.string(), launchedAt: num, dead: z.boolean() });
-
-const StressRowSchema: z.ZodType<StressRow> = z.discriminatedUnion("kind", [
-  RowBase.extend({ kind: z.literal("tested"), pnlPct: num, trades: num, exit: z.union([FillReasonSchema, z.literal("open")]) }),
-  RowBase.extend({ kind: z.literal("stopped"), text: z.string() }),
-  RowBase.extend({ kind: z.literal("skipped"), text: z.string() }),
-]);
-
-const SummarySchema: z.ZodType<StressSummary> = z.object({ tested: num, stopped: num, skipped: num, profitable: num, medianPct: nullableNum, p10Pct: nullableNum, p90Pct: nullableNum });
-
-const StressResultSchema: z.ZodType<StressResult> = z.object({
-  id: z.string(),
-  engine: z.string(),
-  strategy: StrategySchema,
-  conversion: z.array(z.string()),
-  universe: z.object({
-    from: num,
-    to: num,
-    pools: num,
-    dead: num,
-    source: z.enum(["recorder", "megafilter"]),
-    deadAfterHours: num,
-    selection: z.string().exactOptional(),
-  }),
-  rows: z.array(StressRowSchema),
-  summary: SummarySchema,
-  lateEntry: z.object({ summary: SummarySchema, entryText: z.string(), text: z.string() }).exactOptional(),
-  credits: num,
-  notes: z.array(NoteSchema).exactOptional(),
-});
-
 const ProgressSchema: z.ZodType<Progress> = z.object({
   type: z.literal("progress"),
-  step: z.enum(["token", "candles", "zoom", "costs", "simulate", "universe", "pools"]),
+  step: z.enum(["token", "candles", "zoom", "costs", "simulate"]),
   text: z.string(),
   done: num.exactOptional(),
   total: num.exactOptional(),
@@ -163,20 +132,6 @@ export const RunEventSchema: z.ZodType<RunEvent> = z.union([
       z.object({
         ok: z.literal(false),
         error: z.object({ code: z.enum(["token_not_found", "pool_mismatch", "no_data", "invalid_strategy", "upstream", "rate_limited"]), message: z.string() }),
-      }),
-    ]),
-  }),
-]);
-
-export const StressEventSchema: z.ZodType<StressEvent> = z.union([
-  ProgressSchema,
-  z.object({
-    type: z.literal("outcome"),
-    outcome: z.discriminatedUnion("ok", [
-      z.object({ ok: z.literal(true), result: StressResultSchema }),
-      z.object({
-        ok: z.literal(false),
-        error: z.object({ code: z.enum(["not_transferable", "no_universe", "invalid_strategy", "upstream", "rate_limited"]), message: z.string() }),
       }),
     ]),
   }),

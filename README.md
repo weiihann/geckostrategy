@@ -1,6 +1,6 @@
 # GeckoStrategy
 
-Type a trading rule for a Solana token in plain English. GeckoStrategy runs it on the token's real price history from the CoinGecko API, charges the fee and price impact the pool would have charged, and shows every trade. Then it moves the rule to fresh PumpSwap launches, dead ones included, to show what the rule does on tokens nobody picked. A rule that holds up can be placed as a Jupiter order from Phantom.
+Type a trading rule for a Solana token in plain English. GeckoStrategy runs it on the token's real price history from the CoinGecko API, charges the fee and price impact the pool would have charged, and shows every trade.
 
 Built for the CoinGecko × Superteam "Long Tail" hackathon, Track 3 (Trading).
 
@@ -13,7 +13,7 @@ bun install
 bun run dev:web
 ```
 
-Open http://localhost:5173. This is the demo build. It bundles real CoinGecko candles for eight tokens and 120 PumpSwap launches, and the same engine as the server runs in the browser. Nothing in it spends credits, and the header says "Demo data".
+Open http://localhost:5173. This is the demo build. It bundles real CoinGecko candles for eight tokens, and the same engine as the server runs in the browser. Nothing in it spends credits, and the header says "Demo data".
 
 The full app, with any Solana token and any period, needs a CoinGecko Pro API key. The Analyst plan covers every endpoint it calls. See [Setup](#setup).
 
@@ -23,25 +23,17 @@ The full app, with any Solana token and any period, needs a CoinGecko Pro API ke
 2. **Pick the pool.** Symbols are not unique on Solana. The card names the pool the run will use, with its liquidity, and its picker lists the others with their DEX. Tokens CoinGecko lists as coins rank above look-alikes.
 3. **Run.** The rule runs on the pool's history. Progress streams in as the data loads. The replay plays the period, and "What happened" lists every buy and sell with its price, fee and impact.
 4. **Compare.** The headline compares the rule with buying the token and holding it over the same period, after the same costs.
-5. **Tweak.** Change a number on the card or type a change. Each run becomes a version, and the next one says what changed from the last.
-6. **Stress.** One token flatters a rule. The stress test reruns it on 120 recent PumpSwap launches, picked at random from every launch the recorder saw, including the ones that went to zero. Size chips show how much of it survives at $1,000, $250 and $100. For a rule that buys at launch, it shows what a buy within the first minute made against a buy an hour in.
-7. **Place.** The Jupiter drawer turns the rule into the order Jupiter's Trigger API can hold, such as a limit buy that arms a take profit and a stop. It lists any part of the rule Jupiter cannot hold, with the reason, and Phantom signs.
+5. **Change.** Click a number on the card, or edit the sentence, and run again. The new result replaces the last one.
 
-Every run has a share link at `/r/<id>`. An identical run returns the stored result and spends no credits.
+The address bar keeps the run and its sentence, so a reload reopens the same result. An identical run returns the stored result and spends no credits.
+
+The stress test on fresh PumpSwap launches, Jupiter orders from Phantom and the MCP server for agents live in tag `full-v1`, to be added back.
 
 ## Screenshots
 
 The sentence and how it was read, before the run.
 
 ![Typing a rule](docs/screenshots/compose.png)
-
-The stress test on recent PumpSwap launches.
-
-![Stress test](docs/screenshots/stress.png)
-
-The order Jupiter can hold, and what it can't.
-
-![Jupiter drawer](docs/screenshots/jupiter.png)
 
 ## How CoinGecko API is used
 
@@ -52,23 +44,20 @@ Market data is by CoinGecko API, on the Analyst plan. Every return, fill, fee, i
 | `/onchain/search/pools` | Finding the pools for a typed symbol or name |
 | `/onchain/networks/solana/tokens/{address}` | A pasted mint, and for a run the check that the pool trades the named token, with its name, price and supply |
 | `/onchain/networks/solana/tokens/{address}/pools` | The pools that trade a token, deepest first |
-| `/onchain/networks/solana/tokens/multi/{addresses}` | Details for every search candidate, including whether CoinGecko lists the token as a coin, and for every launch in the stress test |
+| `/onchain/networks/solana/tokens/multi/{addresses}` | Details for every search candidate, including whether CoinGecko lists the token as a coin |
 | `/onchain/networks/solana/pools/{pool}` | The run's pool: liquidity, fee, base token and creation time |
-| `/onchain/networks/solana/pools/multi/{addresses}` | The end reserve of every launch in the stress test |
 | `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | The candles that scan the period, back to the pool's first hour |
 | `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Minute candles for each hour where a trigger fires, back to May 2024 |
 | `/onchain/networks/solana/pools/{pool}/ohlcv/second` | 15-second candles when a take profit and a stop share a minute, back to May 2025 |
 | `/onchain/networks/solana/pools/{pool}/trades/range` | The pool's own trades around each fill, which set its price impact, back to April 2025 |
-| `/onchain/pools/megafilter` | Listing every new PumpSwap pool each hour, for the stress test's launch record |
 
 The request and response reference, with the quirks found on the way, is in [docs/coingecko-endpoints.md](docs/coingecko-endpoints.md). The tests behind the cost model are in [docs/data-tests.md](docs/data-tests.md).
 
 ## How Solana is used
 
-- **Solana market data.** Every pool, candle and trade comes from CoinGecko's Solana onchain endpoints. Runs work on any Solana pool CoinGecko tracks, on Raydium, Orca, Meteora, PumpSwap and the rest.
-- **PumpSwap launches.** A recorder lists every new PumpSwap pool each hour, so the stress test samples from all launches, not just the survivors.
-- **Jupiter Trigger API v2.** The drawer builds the order from the tested rule. The server holds the Jupiter key and proxies sign-in, vault, deposit, order and cancel calls. The browser keeps the session token.
-- **Phantom.** The wallet signs the sign-in message and the deposit transaction. Funds go from the wallet into the trader's own Jupiter vault, never through GeckoStrategy.
+- **Solana onchain data.** Every pool, candle and trade comes from CoinGecko's Solana onchain endpoints. Runs work on any Solana pool CoinGecko tracks, on Raydium, Orca, Meteora, PumpSwap and the rest.
+- **Pools, not tickers.** A run prices from one pool, named on the card. The picker lists every pool CoinGecko has for the token, with its DEX and liquidity, so the trader sees which token and pool the run prices from before it runs.
+- **The pool's own costs.** Each fill pays the pool's own fee and an impact fitted from the pool's own trades near the fill. A rule that buys at launch starts at the pool's creation hour.
 
 ## How the numbers are made
 
@@ -79,14 +68,9 @@ The request and response reference, with the quirks found on the way, is in [doc
 - **Refusals.** An order over 5% of the depth is refused and listed, not filled at a fantasy price. A sell the pool refuses stays open and is valued at the end.
 - **The end.** A position still held at the end is valued at what selling it would fetch, after fee and impact, not at the last candle. A pool that was drained values the position at $0.
 - **Return.** The return is on the most money the rule had in the market at once. Buy and hold pays the same costs.
-- **Stress test.** Fixed price levels become percents from the source run's entry price, and the entry becomes a buy at launch. Launch depth is fitted from each pool's earliest trades. A launch with no trade in its final hours counts as dead. A launch that had stopped trading before the rule's buy is counted on its own, apart from orders too big to fill, so rugs stay visible. For a rule that buys at launch, the panel shows the result twice, for a buy within the pool's first minute and for one an hour after launch, because launch results swing on entry speed. A launch with too few or too erratic trades to price an order is listed, not tested, and a note says that fast rugs are likely among them.
 - **Limits on use.** Each client may run 2 tests at once and spend 2,500 uncached CoinGecko credits an hour. A month's credits are capped across the server.
 
 What the engine refuses, with the reason it gives: indicators such as RSI and moving averages, volume and holder conditions, conditions on another token, more than one token, shorting and leverage.
-
-## For AI agents
-
-The server speaks MCP at `/mcp` (streamable HTTP). Its tools are `describe_language`, `parse_strategy`, `search_tokens`, `run_strategy` and `get_run`. The skill file for agents is at `/skill.md` and in [skill/SKILL.md](skill/SKILL.md). The server makes no model calls. The parser is deterministic and is the same one the web app uses.
 
 ## Setup
 
@@ -98,13 +82,13 @@ You need Bun 1.4 or later.
    bun install
    ```
 
-2. Copy the settings and add your CoinGecko API key. `.env` is gitignored. Only the server reads the keys, and the browser bundle never contains them.
+2. Copy the settings and add your CoinGecko API key. `.env` is gitignored. Only the server reads the key, and the browser bundle never contains it.
 
    ```
    cp env.example .env
    ```
 
-   `COINGECKO_API_KEY` is required for the full app. `JUPITER_API_KEY` (free at https://developers.jup.ag/portal) turns on order placement. Without it the drawer explains why Sign is off. `env.example` lists the rest.
+   `COINGECKO_API_KEY` is required for the full app. `env.example` lists the rest.
 
 3. Check the build and the tests.
 
@@ -122,8 +106,6 @@ You need Bun 1.4 or later.
 
    Open http://localhost:8787. For UI work, keep the server running and use `bun run dev:web:live`, which serves the app on 5173 against it.
 
-5. Record launches for the stress test. `scripts/record-pools.ts` lists the PumpSwap pools created in the last hours and stores them. `deploy/` has a systemd user timer that runs it hourly, or set `RECORDER=1` and the server runs it itself.
-
 The demo build's data is made by `bun run scripts/demo-data.ts`, which spent about 650 credits.
 
 `Dockerfile` and `fly.toml` describe the server with a volume at `/data`.
@@ -135,10 +117,10 @@ The demo build's data is made by `bun run scripts/demo-data.ts`, which spent abo
 | `src/core/` | The strategy schema, the result and API contracts, formatting shared by server and web |
 | `src/parse/` | The plain-English parser, its suggestions and the edits the card makes |
 | `src/engine/` | Timing, fills, costs and the ledger. Pure code that runs on the server and in the browser |
-| `src/ingest/` | The cached CoinGecko client, typed endpoints and the launch loader |
-| `src/server/` | The HTTP API, run store, stress test, MCP server and Jupiter proxy |
+| `src/ingest/` | The cached CoinGecko client and typed endpoints |
+| `src/server/` | The HTTP API, the run and its store, and the per-client limits |
 | `web/` | The React app, the demo data and the live data source |
-| `scripts/` | The pool recorder, the demo data builder and the first day's data tests |
+| `scripts/` | The demo data builder and the first day's data tests |
 
 ## Built during the hackathon
 
@@ -146,7 +128,5 @@ Everything here was written from 1 Dec 2026. The first build, an agent-driven ba
 
 ## Limits
 
-- No real Jupiter order has been placed yet. The requests are tested against Jupiter's documented fields, but a real order needs a key and a funded mainnet wallet.
-- The launch record starts on 1 Dec 2026, so the stress test samples a short window of launches.
 - Price impact is an estimate. The 0.85 depth factor is a margin for a 12% disagreement between two estimators, measured on three busy pools.
 - One token per rule. A token CoinGecko has no Solana pool for cannot run.

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * The strategy language. One Solana token, one entry rule, any number of exit rules.
- * The parser writes it, the engine runs it, the web app renders it, and Jupiter receives the parts it can hold.
+ * The parser writes it, the engine runs it, and the web app renders it.
  */
 
 /**

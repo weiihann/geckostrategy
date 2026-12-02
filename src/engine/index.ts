@@ -3,5 +3,4 @@ export { timeline } from "./timeline";
 export { ledger } from "./ledger";
 export { fitPoolDepth, makeQuote } from "./costs";
 export type { PoolDepth, PoolTrade, QuoteInput } from "./costs";
-export { transfer } from "./transfer";
 export { mergeNotes } from "./notes";

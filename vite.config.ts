@@ -9,7 +9,7 @@ export default defineConfig({
   define: { __ENGINE_HASH__: JSON.stringify(engineHash()) },
   server: {
     port: 5173,
-    proxy: { "/api": "http://localhost:8787", "/mcp": "http://localhost:8787" },
+    proxy: { "/api": "http://localhost:8787" },
   },
   build: { outDir: "../dist/web", emptyOutDir: true, sourcemap: false },
 });

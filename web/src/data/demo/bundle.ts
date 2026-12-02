@@ -65,41 +65,12 @@ export type BundledCandidate = z.infer<typeof CandidateSchema>;
 
 const TokensFileSchema = z.array(TokenFileSchema);
 
-const StressPoolSchema = CandleFileSchema.extend({
-  pool: z.string(),
-  token: z.string(),
-  symbol: z.string(),
-  name: z.string(),
-  image: z.string().nullable(),
-  dex: z.string(),
-  createdAt: num,
-  depth: DepthSchema,
-  endLiquidityUsd: nullableNum,
-  supply: SupplySchema,
-  dead: z.boolean(),
-});
-export type StressPool = z.infer<typeof StressPoolSchema>;
-
-const StressFileSchema = z.object({ from: num, to: num, pools: z.array(StressPoolSchema) });
-export type StressFile = z.infer<typeof StressFileSchema>;
-
 const ManifestSchema = z.object({
   fetchedAt: z.string(),
   asOf: num,
   historyDays: num,
   tokens: z.array(z.object({ id: z.string(), symbol: z.string() })),
   sol: z.string(),
-  stress: z.object({
-    file: z.string(),
-    from: num,
-    to: num,
-    recorded: num,
-    pools: num,
-    dead: num,
-    deadHours: num,
-    endLiquidityAt: num,
-    selection: z.string(),
-  }),
   credits: num,
 });
 export type Manifest = z.infer<typeof ManifestSchema>;
@@ -118,7 +89,6 @@ const candleCache = new Map<string, Promise<CandleFile>>();
 export const bundle = {
   manifest: lazy(ManifestSchema, async () => (await import("./data/manifest.json")).default),
   tokens: lazy(TokensFileSchema, async () => (await import("./data/tokens.json")).default),
-  stress: lazy(StressFileSchema, async () => (await import("./data/stress.json")).default),
   candles(id: string): Promise<CandleFile> {
     const load = candleFiles[id];
     if (!load) throw new Error(`No candle file named ${id} in the bundle`);

@@ -148,7 +148,7 @@ export function Composer({ value, parsed, canRun, hero, examples, note, onChange
               <button key={ex} type="button" className="chip-ex" onClick={() => onExample(ex)}>{ex}</button>
             ))}
           </div>
-          <p className="fine">Prices: Data by CoinGecko API. Orders: Jupiter, signed in your own wallet.</p>
+          <p className="fine">Prices: Data by CoinGecko API.</p>
         </>
       )}
     </div>

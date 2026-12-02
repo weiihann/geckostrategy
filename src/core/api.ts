@@ -1,4 +1,4 @@
-import type { Candle, RunOutcome, StressOutcome, TokenCandidate } from "./result";
+import type { Candle, RunOutcome, TokenCandidate } from "./result";
 
 /**
  * The HTTP contract between the server and the web app. `encodeParam` in strategy.ts writes the s and period values.
@@ -9,10 +9,9 @@ import type { Candle, RunOutcome, StressOutcome, TokenCandidate } from "./result
  * GET /api/run?s=<encodeParam(strategy)>&d=<defaulted, comma separated>&pool=<address>
  *                                                             -> text/event-stream of RunEvent, ending with the outcome
  * GET /api/runs/:id                                           -> RunResult, 404 when unknown
- * GET /api/stress?run=<run id>&size=<encodeParam(size)>       -> text/event-stream of StressEvent, ending with the outcome
  *
  * Each stream event is the default `message` event, with one JSON object as its data.
- * Share links are /r/<run id>. The web app loads the stored result and never reruns it.
+ * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
  */
 
 export interface Health {
@@ -29,7 +28,7 @@ export interface PreviewResponse {
   readonly candles: readonly Candle[];
 }
 
-export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate" | "universe" | "pools";
+export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate";
 
 /** A step the UI shows while a run works, such as "Loaded 2,160 hourly candles". */
 export interface Progress {
@@ -41,4 +40,3 @@ export interface Progress {
 }
 
 export type RunEvent = Progress | { readonly type: "outcome"; readonly outcome: RunOutcome };
-export type StressEvent = Progress | { readonly type: "outcome"; readonly outcome: StressOutcome };

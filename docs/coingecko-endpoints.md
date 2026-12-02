@@ -9,7 +9,7 @@ Each section names the code that calls it. These eleven endpoints are every path
 ## 1. Pool OHLCV
 
 Docs: https://docs.coingecko.com/reference/pool-ohlcv-contract-address.md, Analyst tier: all paid plans (unmarked in endpoint overview); history depth is plan-gated (below).
-Called by: `poolOhlcv` and `poolOhlcvBetween`, from `src/server/market.ts` (hourly candles over a run's period, then 60 minute or 240 fifteen-second candles inside one hour), `src/ingest/launches.ts` (stress-test launches), `scripts/demo-data.ts` and `scripts/day1/dead-pools.ts`. The client sends `limit=1000` and `currency=token` unless the caller overrides them. The server asks for `currency=usd`.
+Called by: `poolOhlcv` and `poolOhlcvBetween`, from `src/server/market.ts` (hourly candles over a run's period, then 60 minute or 240 fifteen-second candles inside one hour), `scripts/demo-data.ts` and `scripts/day1/dead-pools.ts`. The client sends `limit=1000` and `currency=token` unless the caller overrides them. The server asks for `currency=usd`.
 
 `GET /onchain/networks/{network}/pools/{pool_address}/ohlcv/{timeframe}`
 
@@ -59,7 +59,7 @@ Pagination/history: same `before_timestamp` paging recipe; Analyst+ sees Septemb
 ## 3. Trades within Time Range by Pool Address
 
 Docs: https://docs.coingecko.com/reference/pool-trades-contract-address-range.md, **Analyst+**. Exact path is `trades/range` (not `trades/time_range`).
-Called by: `tradesRange` and `allTrades`, from `src/server/run.ts` (the pool's trades near each fill, which set its price impact), `src/ingest/launches.ts` (each launch's first hours, for its depth) and `scripts/day1/`. The client sends `from` and `to` as `YYYY-MM-DDTHH:MM` in UTC and `per_page=300`.
+Called by: `tradesRange` and `allTrades`, from `src/server/run.ts` (the pool's trades near each fill, which set its price impact), `scripts/demo-data.ts` (the bundled launch's first hours, for its depth) and `scripts/day1/`. The client sends `from` and `to` as `YYYY-MM-DDTHH:MM` in UTC and `per_page=300`.
 
 `GET /onchain/networks/{network}/pools/{pool_address}/trades/range`
 
@@ -147,7 +147,7 @@ Unknown addresses "not found in GeckoTerminal will be ignored" (page Note). Dead
 ## 6. Megafilter for Pools
 
 Docs: https://docs.coingecko.com/reference/pools-megafilter.md, **Analyst+**.
-Called by: `listPoolsByCreation` and `allPoolsInWindow`, from `scripts/record-pools.ts` (the hourly recorder whose pools feed the stress test) and `scripts/day1/`. The client sends `networks=solana`, `dexes=pumpswap`, `pool_created_hour_min`, `pool_created_hour_max`, optional `reserve_in_usd_min` and `reserve_in_usd_max`, `sort=pool_created_at_desc` and `page`.
+Called by: `listPoolsByCreation` and `allPoolsInWindow`, from `scripts/day1/` only. The hourly recorder that fed the stress test lives in tag `full-v1`. The client sends `networks=solana`, `dexes=pumpswap`, `pool_created_hour_min`, `pool_created_hour_max`, optional `reserve_in_usd_min` and `reserve_in_usd_max`, `sort=pool_created_at_desc` and `page`.
 
 `GET /onchain/pools/megafilter`, up to **20 pools per page**; `dexes` usable only with a single `networks` value.
 
@@ -259,7 +259,7 @@ The page says the token's top pool is "the top most liquid pool per token, ranke
 ## 10. Tokens Data by Token Addresses
 
 Docs: https://docs.coingecko.com/reference/tokens-data-contract-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
-Called by: `tokenDetails` and `allTokenDetails`, from `src/server/tokens.ts` (every base token a search returned), `src/server/stress.ts` (each launch's symbol and supply) and `scripts/demo-data.ts`. The client sends no query params.
+Called by: `tokenDetails` and `allTokenDetails`, from `src/server/tokens.ts` (every base token a search returned). The client sends no query params.
 
 `GET /onchain/networks/{network}/tokens/multi/{addresses}`
 
@@ -277,7 +277,7 @@ Limits: the Pro page allows **50 addresses per request on Analyst+**. The [Demo 
 ## 11. Multiple Pools Data by Pool Addresses
 
 Docs: https://docs.coingecko.com/reference/pools-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
-Called by: `poolReserves` and `allPoolReserves`, from `src/server/stress.ts` (each launch's reserve at the end of the stress test) and `scripts/demo-data.ts`. The client sends no query params and reads only `address` and `reserve_in_usd`. It stamps each answer with the time it was fetched, since a reserve is a live figure.
+Called by: nothing in this build. The stress test read each launch's end reserve here, and it lives in tag `full-v1`. It sent no query params and read only `address` and `reserve_in_usd`, stamping each answer with the time it was fetched, since a reserve is a live figure.
 
 `GET /onchain/networks/{network}/pools/multi/{addresses}`
 

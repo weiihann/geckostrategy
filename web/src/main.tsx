@@ -3,9 +3,8 @@ import { createRoot } from "react-dom/client";
 import type { DataSource } from "./data/source";
 import { createLiveSource, openEventSource } from "./data/live";
 import { App } from "./App";
-import { ShareView } from "./components/ShareView";
 import { readLabUrl } from "./labUrl";
-import type { Restored } from "./useLab";
+import type { Tested } from "./useLab";
 import "./styles.css";
 
 /** Keeps a render error on one readable card instead of a blank page. */
@@ -41,7 +40,7 @@ async function pickSource(): Promise<DataSource> {
 }
 
 /** The lab reopens on `/?run=…&say=…` when the run is still stored; an unknown run opens a fresh lab at /. */
-async function restore(source: DataSource): Promise<Restored | null> {
+async function restore(source: DataSource): Promise<Tested | null> {
   const link = readLabUrl(location.search);
   if (!link) return null;
   const result = await source.getRun(link.runId).catch(() => null);
@@ -56,13 +55,7 @@ if (container) {
   // When a dependency outside any refresh boundary changes in dev (the engine, the demo bundle), Vite re-runs this
   // module; unmounting first keeps one root on the container instead of stacking a second.
   import.meta.hot?.dispose(() => root.unmount());
-  const shared = /^\/r\/([^/]+)\/?$/.exec(location.pathname);
   void pickSource().then(async (source) => {
-    if (shared) {
-      const id = decodeURIComponent(shared[1] ?? "");
-      root.render(<StrictMode><ErrorBoundary><ShareView source={source} id={id} onHome={() => location.assign("/")} /></ErrorBoundary></StrictMode>);
-      return;
-    }
     const restored = await restore(source);
     root.render(<StrictMode><ErrorBoundary><App source={source} restored={restored} /></ErrorBoundary></StrictMode>);
   });

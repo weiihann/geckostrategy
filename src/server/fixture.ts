@@ -10,7 +10,7 @@ import { openSavedStore } from "./store";
 /** Answers a CoinGecko URL with its JSON body, or null for a 404. A promise holds the answer back, for tests that need a call in flight. */
 export type Answer = (url: URL) => unknown;
 
-export function fixtureClient(answer: Answer): CoinGeckoClient {
+function fixtureClient(answer: Answer): CoinGeckoClient {
   return openClient({
     dbPath: ":memory:",
     apiKey: "test",
@@ -23,8 +23,8 @@ export function fixtureClient(answer: Answer): CoinGeckoClient {
   });
 }
 
-export function fixtureDeps(answer: Answer, nowMs: number, dbPath = ":memory:"): ServerDeps & { api: CoinGeckoClient } {
-  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), dbPath, now: () => nowMs, publicUrl: "https://test.invalid" };
+export function fixtureDeps(answer: Answer, nowMs: number): ServerDeps & { api: CoinGeckoClient } {
+  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), now: () => nowMs };
 }
 
 /**

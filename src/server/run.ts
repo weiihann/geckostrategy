@@ -61,8 +61,8 @@ export function runId(strategy: Strategy, pool: string, period: { from: number; 
 }
 
 /** The stored run, parsed. Null when the id is unknown, or when it was stored in a shape this server no longer reads. */
-export function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
-  const text = deps.store.get("run", id);
+function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
+  const text = deps.store.get(id);
   if (text === null) return null;
   const parsed = RunResultSchema.safeParse(JSON.parse(text));
   return parsed.success ? parsed.data : null;
@@ -281,7 +281,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     notes,
     credits: api.spent,
   };
-  deps.store.put("run", id, result);
+  deps.store.put(id, result);
   return { ok: true, result };
 }
 

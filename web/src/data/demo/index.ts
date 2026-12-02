@@ -1,22 +1,13 @@
 /**
  * The demo DataSource. It runs the real engine in the browser on CoinGecko candles bundled at build time, so every
- * example and every tweak is a real computation on real history. Where the demo is simpler than the server, the
+ * example and every edit is a real computation on real history. Where the demo is simpler than the server, the
  * result carries a note that says so: hourly timing, impact from pool liquidity, a fixed set of tokens.
  */
 import type { Progress } from "../../../../src/core/api";
-import { compactUsd, utc } from "../../../../src/core/format";
-import type {
-  Candle,
-  Note,
-  RunOutcome,
-  RunResult,
-  StressOutcome,
-  StressRow,
-  TokenCandidate,
-  TokenInfo,
-} from "../../../../src/core/result";
+import { compactUsd } from "../../../../src/core/format";
+import type { Candle, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Period, Strategy } from "../../../../src/core/strategy";
-import { ledger, makeQuote, mergeNotes, timeline, transfer } from "../../../../src/engine";
+import { ledger, makeQuote, mergeNotes, timeline } from "../../../../src/engine";
 import type { Intent, Ledger, Market, QuoteFn, Zoom } from "../../../../src/engine/api";
 import type { DataSource } from "../source";
 import { bundle, unpackCandles, type BundledToken } from "./bundle";
@@ -30,8 +21,6 @@ const HOUR = 3_600;
 const DAY = 86_400;
 /** Milliseconds between two progress lines, inside the 300 to 500 the UI is designed for. */
 const PACE_MS = 380;
-/** One progress line per this many pools, so 120 pools read as ten steps. */
-const STRESS_EVERY = 12;
 
 /**
  * Sentences tuned to the bundled history: each parses without a refusal and trades at least once. The first is WIF
@@ -121,19 +110,10 @@ function simulate(strategy: Strategy, span: Span, hourly: readonly Candle[], sup
   return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
 }
 
-/** A short random id for share links. */
+/** A short random id for the lab URL. */
 function newId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   return Array.from(bytes, (b) => (b % 36).toString(36)).join("") + Date.now().toString(36).slice(-4);
-}
-
-function quantile(sorted: readonly number[], q: number): number | null {
-  if (sorted.length === 0) return null;
-  const at = (sorted.length - 1) * q;
-  const lo = Math.floor(at);
-  const a = sorted[lo] ?? 0;
-  const b = sorted[Math.min(lo + 1, sorted.length - 1)] ?? a;
-  return a + (b - a) * (at - lo);
 }
 
 /** Emits progress lines with a pause before each one but the first, so a run reads as work instead of a flash. */
@@ -290,126 +270,6 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
 
     async getRun(id) {
       return store.get(id);
-    },
-
-    async stress({ runId, size }, onProgress): Promise<StressOutcome> {
-      const emit = pacer(onProgress, paceMs);
-      const source = store.get(runId);
-      if (!source) {
-        return { ok: false, error: { code: "invalid_strategy", message: "That run is not in this browser, so there is no rule to stress." } };
-      }
-      const moved = transfer(source.strategy, source.trades[0]?.buys[0]?.marketPrice ?? null);
-      if (!moved.ok) return { ok: false, error: { code: "not_transferable", message: moved.reason } };
-      const strategy: Strategy = { ...moved.strategy, size };
-
-      const [manifest, universe, solFile] = await Promise.all([bundle.manifest(), bundle.stress(), bundle.candles("sol")]);
-      const solUsd = solPrice(unpackCandles(solFile));
-      if (universe.pools.length === 0) return { ok: false, error: { code: "no_universe", message: "The bundle holds no recorded launches." } };
-      const total = universe.pools.length;
-      const dead = universe.pools.filter((p) => p.dead).length;
-      await emit({
-        step: "universe",
-        text: `Loaded ${count(total)} PumpSwap launch${total === 1 ? "" : "es"} recorded ${utc(universe.from)} to ${utc(universe.to)}, ${count(dead)} with no trade in their last ${plural(manifest.stress.deadHours, "hour")}`,
-        done: 0,
-        total,
-      });
-
-      const asOf = manifest.asOf / 1000;
-      const rows: StressRow[] = [];
-      const buyDelaysMs: number[] = [];
-      for (const [i, pool] of universe.pools.entries()) {
-        const base = { pool: pool.pool, symbol: pool.symbol, launchedAt: pool.createdAt, dead: pool.dead };
-        const hourly = unpackCandles(pool);
-        const span = resolvePeriod(strategy.period, hourly, asOf);
-        if (!span) {
-          rows.push({ ...base, kind: "skipped", text: "No candles in the period." });
-        } else if (!pool.depth.ok) {
-          rows.push({ ...base, kind: "skipped", text: pool.depth.reason });
-        } else {
-          // A rug that pulls liquidity leaves the last close at the old price. From the end of the pool's last candle,
-          // when trading stopped, a sale prices against the reserve left.
-          const lastHour = hourly.at(-1)?.[0];
-          const end = pool.endLiquidityUsd === null || lastHour === undefined ? {} : { end: { liquidityUsd: pool.endLiquidityUsd, fromMs: (lastHour + HOUR) * 1000 } };
-          const sim = simulate(strategy, span, hourly, supplyOf(pool.supply), makeQuote({ feeBps: null, fitted: pool.depth, ...end }), solUsd);
-          const last = sim.books.trades.at(-1);
-          if (last) {
-            const firstBuy = sim.books.trades[0]?.buys[0]?.ts;
-            if (firstBuy !== undefined) buyDelaysMs.push(firstBuy - pool.createdAt);
-            const exit = last.open ? "open" : (last.sells.at(-1)?.reason ?? "open");
-            rows.push({ ...base, kind: "tested", pnlPct: sim.books.metrics.pnlPct, trades: sim.books.metrics.trades, exit });
-          } else {
-            const firstSkip = sim.books.skips.find((s) => s.side === "buy");
-            if (firstSkip?.cause === "stopped") {
-              // A pool that had stopped trading drained before the rule got in: a rug, which stays visible apart from orders that were merely too big.
-              rows.push({ ...base, kind: "stopped", text: firstSkip.text });
-            } else {
-              const why = sim.books.skips[0]?.text ?? sim.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
-              rows.push({ ...base, kind: "skipped", text: why ?? "The entry never fired." });
-            }
-          }
-        }
-        if ((i + 1) % STRESS_EVERY === 0 || i + 1 === total) {
-          await emit({ step: "pools", text: `Tested ${i + 1} of ${total}`, done: i + 1, total });
-        }
-      }
-
-      const pnl = rows.flatMap((r) => (r.kind === "tested" ? [r.pnlPct] : [])).sort((a, b) => a - b);
-      // The live server words these the same way, so the panel reads one set of notes whichever source made them.
-      const atLaunch = strategy.entry.type === "at_start" && strategy.period.type === "since_launch";
-      const medianDelayMs = quantile([...buyDelaysMs].sort((a, b) => a - b), 0.5);
-      // Hourly candles stamp a take profit that gaps past its level at the buy's own time, so the demo states the entry's
-      // delay only and leaves take-profit timing to the live app's minute candles.
-      const speed =
-        atLaunch && medianDelayMs !== null
-          ? [`At launch buys at the close of the pool's first hourly candle, a median ${plural(Math.round(medianDelayMs / 60_000), "minute")} after creation, because the demo carries hourly candles only. The live app buys on minute candles.`]
-          : [];
-      const unpriced = universe.pools.filter((p) => !p.depth.ok).length;
-      return {
-        ok: true,
-        result: {
-          id: newId(),
-          engine: ENGINE,
-          strategy,
-          conversion: moved.conversion,
-          universe: {
-            from: universe.from,
-            to: universe.to,
-            pools: total,
-            dead,
-            source: "recorder",
-            deadAfterHours: manifest.stress.deadHours,
-            selection: manifest.stress.selection,
-          },
-          rows,
-          summary: {
-            tested: pnl.length,
-            stopped: rows.filter((r) => r.kind === "stopped").length,
-            skipped: rows.filter((r) => r.kind === "skipped").length,
-            profitable: pnl.filter((p) => p > 0).length,
-            medianPct: quantile(pnl, 0.5),
-            p10Pct: quantile(pnl, 0.1),
-            p90Pct: quantile(pnl, 0.9),
-          },
-          credits: 0,
-          notes: [
-            ...(speed.length === 0 ? [] : [{ level: "info" as const, code: "entry_speed", text: speed.join(" ") }]),
-            ...(unpriced === 0
-              ? []
-              : [
-                  {
-                    level: "warn" as const,
-                    code: "unpriced_launches",
-                    text: `${unpriced} launch${unpriced === 1 ? "" : "es"} had too few or too erratic trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.`,
-                  },
-                ]),
-            {
-              level: "info",
-              code: "end_liquidity",
-              text: `A position still held at the end is valued by selling it into the pool's reserve as read at ${utc(manifest.stress.endLiquidityAt)}, a few hours after the data ends. Pools drain over time, so this is slightly pessimistic.`,
-            },
-          ],
-        },
-      };
     },
   };
 }

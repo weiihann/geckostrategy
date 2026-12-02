@@ -166,7 +166,7 @@ describe("makeQuote on the pool's trades", () => {
   });
 });
 
-// Each refusal names why, so a stress test can tell a rug from an order that was too big.
+// Each refusal names why, so a skipped order can tell a rug from an order that was too big.
 describe("refusal causes", () => {
   const ts = 1_700_000_000_000;
   test.each<{ name: string; quote: QuoteFn; order: Intent; amount: { usd: number } | { tokens: number }; refusal: Quote }>([

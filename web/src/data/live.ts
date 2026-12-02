@@ -1,14 +1,14 @@
 /**
  * The live DataSource: the server routes in src/core/api.ts. Every response is parsed against the contract at this
- * boundary, and runs and stress tests stream their progress as server-sent events that end with the outcome.
+ * boundary, and a run streams its progress as server-sent events that end with the outcome.
  */
 import { z } from "zod";
 import type { Progress } from "../../../src/core/api";
-import type { RunOutcome, StressOutcome } from "../../../src/core/result";
+import type { RunOutcome } from "../../../src/core/result";
 import { encodeParam } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { PreviewSchema, RunEventSchema, RunResultSchema, StressEventSchema, TokensSchema } from "./wire";
+import { PreviewSchema, RunEventSchema, RunResultSchema, TokensSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -108,10 +108,6 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       const parsed = RunResultSchema.safeParse(await response.json());
       if (!parsed.success) throw new Error("The server sent a run this page could not read.");
       return parsed.data;
-    },
-    stress({ runId, size }, onProgress) {
-      const url = `/api/stress?${query({ run: runId, size: encodeParam(size) })}`;
-      return followStream<StressOutcome>(options.openStream, url, StressEventSchema, onProgress, (message) => ({ ok: false, error: { code: "upstream", message } }));
     },
   };
 }

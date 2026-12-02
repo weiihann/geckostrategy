@@ -1,6 +1,6 @@
 /**
- * What a run and a stress test share: the period in whole UTC hours, hourly candles, the zoom loop that feeds the
- * engine finer candles, and the SOL price for SOL sizes.
+ * A run's market data: the period in whole UTC hours, hourly candles, the zoom loop that feeds the engine finer
+ * candles, and the SOL price for SOL sizes.
  */
 import type { Candle } from "../core/result";
 import type { Period, Strategy } from "../core/strategy";
@@ -12,7 +12,7 @@ import { poolOhlcv, poolOhlcvBetween, tokenAddress, tokenPools, type ApiResult, 
 export const HOUR = 3_600;
 export const DAY = 86_400;
 export const HOUR_MS = HOUR * 1000;
-export const DAY_MS = DAY * 1000;
+const DAY_MS = DAY * 1000;
 const WSOL = tokenAddress.parse("So11111111111111111111111111111111111111112");
 
 /** CoinGecko answered with an error status, or returned less than the work needs. */
@@ -80,7 +80,7 @@ export function tradingStopped(hourly: readonly Candle[], windows: readonly Trad
  * One hour's finer candles: 60 minutes, or 240 candles of 15 seconds, ending with the hour. CoinGecko leaves out
  * intervals with no trade, so a page can reach into the hour before; the engine keeps only the hour's own.
  */
-export async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRequest): Promise<Candle[]> {
+async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRequest): Promise<Candle[]> {
   const page =
     request.timing === "minute"
       ? { timeframe: "minute" as const, limit: 60 }
@@ -126,18 +126,9 @@ export interface Simulated {
   readonly unzoomed: number;
 }
 
-/**
- * Calls `timeline` until it answers `done`, fetching every hour it asks for, eight at a time. `known` answers hours up
- * front, such as an empty zoom that makes the engine decide an hour on its hourly candle.
- */
-export async function simulate(
-  api: CoinGeckoGet,
-  pool: PoolAddress,
-  strategy: Strategy,
-  base: Omit<Market, "zoom">,
-  known: ReadonlyMap<number, Zoom> = new Map(),
-): Promise<Simulated> {
-  const zoom = new Map<number, Zoom>(known);
+/** Calls `timeline` until it answers `done`, fetching every hour it asks for, eight at a time. */
+export async function simulate(api: CoinGeckoGet, pool: PoolAddress, strategy: Strategy, base: Omit<Market, "zoom">): Promise<Simulated> {
+  const zoom = new Map<number, Zoom>();
   const market: Market = { ...base, zoom };
   let minute = 0;
   let second = 0;
