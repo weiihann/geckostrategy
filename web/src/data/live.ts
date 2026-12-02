@@ -8,7 +8,7 @@ import type { RunErrorCode, RunOutcome } from "../../../src/core/result";
 import { encodeParam } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema } from "./wire";
+import { PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WhatIfResponseSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -126,6 +126,14 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       const parsed = RunResultSchema.safeParse(await response.json());
       if (!parsed.success) throw new Error("The server sent a run this page could not read.");
       return parsed.data;
+    },
+    async whatIf(result, sentence, signal) {
+      const url = `/api/whatif?${query({ run: result.id, say: sentence })}`;
+      const response = await options.fetch(url, { signal });
+      if (!response.ok) throw new Error(await refusalText(response, "/api/whatif"));
+      const parsed = WhatIfResponseSchema.safeParse(await response.json());
+      if (!parsed.success) throw new Error("The server sent a grid this page could not read.");
+      return parsed.data.grid;
     },
   };
 }

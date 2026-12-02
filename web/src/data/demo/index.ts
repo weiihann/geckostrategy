@@ -4,13 +4,14 @@
  * server, loaded on the first script run so a rule never downloads it. Where the demo is simpler than the server, the
  * result carries a note that says so: hourly timing, impact from pool liquidity, a fixed set of tokens.
  */
-import type { Progress } from "../../../../src/core/api";
+import type { Progress, WhatIf } from "../../../../src/core/api";
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
-import type { Period, Plan, Size } from "../../../../src/core/strategy";
-import { ledger, makeQuote, mergeNotes, sizeUsd, timeline } from "../../../../src/engine";
-import type { Intent, Ledger, Market, QuoteFn, Timeline, Zoom } from "../../../../src/engine/api";
+import type { Period, Plan } from "../../../../src/core/strategy";
+import { makeQuote, sizeUsd, timeline } from "../../../../src/engine";
+import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
+import { priceGrid, runOnHours, variantsFor, type OnHours } from "../../../../src/whatif/grid";
 import type { DataSource } from "../source";
 import { bundle, unpackCandles, type BundledToken } from "./bundle";
 import { defaultStore, type RunStore } from "./store";
@@ -88,38 +89,6 @@ function supplyOf(supply: TokenInfo["supply"]): Market["supply"] {
   return null;
 }
 
-interface Simulation {
-  readonly intents: readonly Intent[];
-  readonly notes: readonly Note[];
-  readonly books: Ledger;
-  /** Hours the engine wanted finer candles for. The bundle has none, so each one was timed on its hour. */
-  readonly zoomed: number;
-}
-
-/** Calls `decide` until it answers `done`, answering every zoom with no finer candles, then `ledger`. */
-function simulate(
-  decide: (market: Market) => Timeline,
-  size: Size,
-  span: Span,
-  hourly: readonly Candle[],
-  supply: Market["supply"],
-  quote: QuoteFn,
-  solUsd: (ts: number) => number,
-): Simulation {
-  const zoom = new Map<number, Zoom>();
-  const market: Market = { from: span.from, to: span.to, hourly, zoom, supply };
-  let answer = decide(market);
-  while (answer.kind === "zoom") {
-    const fresh = answer.requests.filter((r) => !zoom.has(r.hour));
-    // An hour answered once with no candles is decided on the hour, so asking again would never end.
-    if (fresh.length === 0) throw new Error("The engine asked again for hours it was told have no finer candles.");
-    for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
-    answer = decide(market);
-  }
-  const books = ledger(size, answer.intents, market, quote, solUsd);
-  return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
-}
-
 /**
  * How the plan decides, and the hours it reads. A script loads the sandbox on first use and reads the history its
  * toolkit promises before the period.
@@ -129,7 +98,36 @@ async function decider(plan: Plan, span: Span, hourly: readonly Candle[], spend:
   // Dynamic, so the QuickJS chunk and its 503 KB of wasm load only when a script runs.
   const [{ scriptTimelineFn, historyStart }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
   const from = historyStart(span.from);
-  return { decide: scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes: null, sizeUsd: spend }), hourly: hourly.filter((c) => c[0] >= from) };
+  const template = plan.script.template !== undefined;
+  return { decide: scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes: null, sizeUsd: spend, template }), hourly: hourly.filter((c) => c[0] >= from) };
+}
+
+interface Pricing {
+  readonly quote: QuoteFn;
+  /** What the progress line says each swap was priced against. */
+  readonly against: string;
+  /** What the demo note says impact came from. */
+  readonly impact: string;
+}
+
+/**
+ * How a bundled token's swaps are priced, or why they cannot be. A launch prices on the depth its own trades showed
+ * near launch: today's reserve of a drained pool says nothing about its first fills.
+ */
+function pricingOf({ info, depth }: BundledToken): Pricing | { readonly refused: string } {
+  if (depth && !depth.ok) return { refused: depth.reason };
+  const liquidity = info.pool.liquidityUsd;
+  return depth
+    ? {
+        quote: makeQuote({ feeBps: info.pool.feeBps, fitted: depth }),
+        against: `${compactUsd(depth.depthUsd)} of depth fitted from ${plural(depth.trades, "trade")} after launch`,
+        impact: "the depth fitted from the pool's own trades after launch",
+      }
+    : {
+        quote: makeQuote({ feeBps: info.pool.feeBps, liquidityUsd: liquidity }),
+        against: liquidity === null ? "the pool's liquidity" : `${compactUsd(liquidity)} of liquidity`,
+        impact: "the pool's liquidity",
+      };
 }
 
 /** A short random id for the lab URL. */
@@ -215,23 +213,11 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${named}.` } };
       }
       const liquidity = info.pool.liquidityUsd;
-      const { depth } = token;
-      if (depth && !depth.ok) return { ok: false, error: { code: "no_data", message: depth.reason } };
-      // A launch prices on the depth its own trades showed near launch: today's reserve of a drained pool says nothing about its first fills.
-      const pricing = depth
-        ? {
-            quote: makeQuote({ feeBps: info.pool.feeBps, fitted: depth }),
-            against: `${compactUsd(depth.depthUsd)} of depth fitted from ${plural(depth.trades, "trade")} after launch`,
-            impact: "the depth fitted from the pool's own trades after launch",
-          }
-        : {
-            quote: makeQuote({ feeBps: info.pool.feeBps, liquidityUsd: liquidity }),
-            against: liquidity === null ? "the pool's liquidity" : `${compactUsd(liquidity)} of liquidity`,
-            impact: "the pool's liquidity",
-          };
+      const pricing = pricingOf(token);
+      if ("refused" in pricing) return { ok: false, error: { code: "no_data", message: pricing.refused } };
       await emit({
         step: "token",
-        text: `Found ${info.symbol}'s main pool, ${info.pool.name}${depth || liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}`,
+        text: `Found ${info.symbol}'s main pool, ${info.pool.name}${token.depth || liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}`,
       });
 
       const [manifest, file, solFile] = await Promise.all([bundle.manifest(), bundle.candles(token.id), bundle.candles("sol")]);
@@ -250,9 +236,9 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
 
       const sol = solPrice(unpackCandles(solFile));
       const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
-      let sim: Simulation;
+      let sim: OnHours;
       try {
-        sim = simulate(decide, size, span, hourly, supplyOf(info.supply), pricing.quote, sol);
+        sim = runOnHours(decide, { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply) }, size, pricing.quote, sol);
       } catch (error) {
         // A script's own failure is an outcome the model loop can repair. Anything else is a bug.
         if (error instanceof ScriptError) return { ok: false, error: { code: "script_error", message: error.message } };
@@ -304,6 +290,30 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
 
     async getRun(id) {
       return store.get(id);
+    },
+
+    // The cells run exactly as a demo run does, on the same bundle and costs, so nothing in them is approximate.
+    async whatIf(result, sentence, signal): Promise<WhatIf | null> {
+      const variants = variantsFor(result.plan, sentence, new Date());
+      const token = await tokenByPool(result.token.pool.address);
+      const pricing = token === null ? null : pricingOf(token);
+      if (variants === null || token === null || pricing === null || "refused" in pricing) return null;
+      const [file, solFile] = await Promise.all([bundle.candles(token.id), bundle.candles("sol")]);
+      const all = unpackCandles(file);
+      const sol = solPrice(unpackCandles(solFile));
+      const span = { from: result.period.from / 1000, to: result.period.to / 1000 };
+      const supply = supplyOf(token.info.supply);
+      return priceGrid(
+        result.id,
+        variants,
+        async ({ plan }) => {
+          signal.throwIfAborted();
+          const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
+          const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
+          return runOnHours(decide, { ...span, hourly, supply }, size, pricing.quote, sol).books.metrics;
+        },
+        { approx: null, credits: () => 0 },
+      );
     },
   };
 }

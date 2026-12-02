@@ -3,7 +3,7 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse } from "../../../src/core/api";
+import type { PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
 import type { Candle, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { PlanSchema } from "../../../src/core/strategy";
 
@@ -138,3 +138,25 @@ export const RunEventSchema: z.ZodType<RunEvent> = z.union([
     ]),
   }),
 ]);
+
+const WhatIfAxisSchema: z.ZodType<WhatIfAxis> = z.object({
+  path: z.string(),
+  label: z.string(),
+  unit: z.enum(["level", "pct", "usd", "cap", "bars", "mult", "count"]),
+  values: z.array(num),
+  own: num,
+});
+
+export const WhatIfResponseSchema: z.ZodType<WhatIfResponse> = z.object({
+  grid: z
+    .object({
+      runId: z.string(),
+      rows: WhatIfAxisSchema,
+      cols: WhatIfAxisSchema,
+      cells: z.array(z.object({ sentence: z.string(), pnlPct: num, trades: num }).nullable()),
+      holdPct: num,
+      approx: z.string().nullable(),
+      credits: num,
+    })
+    .nullable(),
+});

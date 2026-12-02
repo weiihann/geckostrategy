@@ -44,6 +44,8 @@ export interface ScriptRun {
   readonly minutes: readonly Candle[] | null;
   /** USD the run's size spends at a unix ms. A buy that names no amount weighs this much in the entry price. */
   readonly sizeUsd: (tsMs: number) => number;
+  /** The program is a template built from the sentence, so a market order's fill reads as the signal that placed it. */
+  readonly template?: boolean;
 }
 
 type Timing = Intent["timing"];
@@ -114,12 +116,19 @@ interface View {
   readonly bar: boolean;
   /** A bar with no trade, priced at the last close. Only market orders fill in it. */
   readonly quiet: boolean;
+  /** The run's program is a template, see `ScriptRun`. */
+  readonly template: boolean;
 }
 
 const usd = (x: number): string => `$${priceText(Math.abs(x) >= 0.01 ? Math.round(x * 1e4) / 1e4 : x)}`;
 const tagged = (o: Order): string => (o.tag === undefined ? "" : ` (${o.tag})`);
-const marketText = (side: "bought" | "sold", o: Order, v: View): string =>
-  v.quiet ? `The script ${side}${tagged(o)}. No trade in that hour, so it filled at the last traded price.` : `The script ${side} at the open${tagged(o)}`;
+const QUIET = "No trade in that hour, so it filled at the last traded price.";
+/** "The script bought at the open (rsi under 30)", or for a template "Bought at the open, RSI 14 under 30". */
+function marketText(side: "bought" | "sold", o: Order, v: View): string {
+  if (!v.template) return v.quiet ? `The script ${side}${tagged(o)}. ${QUIET}` : `The script ${side} at the open${tagged(o)}`;
+  const said = `${side === "bought" ? "Bought" : "Sold"}${v.quiet ? "" : " at the open"}${o.tag === undefined ? "" : `, ${o.tag}`}`;
+  return v.quiet ? `${said}. ${QUIET}` : said;
+}
 const isMarket = (o: Order): boolean => o.type === "buy" || o.type === "sell";
 
 /** A level as a price, or null when it hangs off an entry and nothing is held. */
@@ -394,6 +403,7 @@ export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptR
   const endIndex = bars.findIndex((c) => c[0] >= market.to);
   const end = endIndex === -1 ? bars.length : endIndex;
   const st: State = { pos: null, positions: 0, closedAt: Number.NEGATIVE_INFINITY, intents: [], ambiguous: false, capped: false, sizeUsd: run.sizeUsd };
+  const template = run.template === true;
   const requests: ZoomRequest[] = [];
   const sandbox = open();
   let pushed = 0;
@@ -417,7 +427,7 @@ export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptR
   const walkFine = (first: Live[], fine: Fine, askSeconds: boolean, i: number): "second" | undefined => {
     let live = first;
     for (const c of fine.candles) {
-      const v: View = { candle: c, timing: fine.timing, bar: false, quiet: false };
+      const v: View = { candle: c, timing: fine.timing, bar: false, quiet: false, template };
       const plan = evaluate(st, live, v);
       if (plan.critical && fine.timing === "minute" && askSeconds) return "second";
       if (apply(st, live, plan, v) && sandbox.reacts && !st.capped) {
@@ -437,7 +447,7 @@ export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptR
       for (let now = (prev?.[0] ?? until) + width; prev !== undefined && now < until && !st.capped; now += width) {
         const live = call(now, i, "bar").filter((l) => isMarket(l.order));
         const close = prev[4];
-        const v: View = { candle: [now, close, close, close, close, 0], timing, bar: true, quiet: true };
+        const v: View = { candle: [now, close, close, close, close, 0], timing, bar: true, quiet: true, template };
         if (live.length > 0 && apply(st, live, evaluate(st, live, v), v) && sandbox.reacts) call(now, i, "fill");
       }
       const bar = bars[i];
@@ -458,7 +468,7 @@ export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptR
         }
         continue;
       }
-      const v: View = { candle: bar, timing, bar: true, quiet: false };
+      const v: View = { candle: bar, timing, bar: true, quiet: false, template };
       const plan = evaluate(st, live, v);
       const finer = run.minutes === null ? "minute" : "second";
       const canZoom = zoom === undefined || zoom[finer] === null;

@@ -27,16 +27,18 @@ function signalText(signal: Signal): string {
   }
 }
 
-/** A tag for a signal's order, at most 40 characters. */
+const said = (side: Side, trigger: "cross" | "state"): string => (trigger === "cross" ? `crossed ${side}` : side);
+
+/** A tag for a signal's order that reads as what fired it, such as "RSI 14 under 30". At most 40 characters. */
 function signalTag(signal: Signal): string {
   switch (signal.type) {
-    case "rsi": return `RSI ${signal.length} ${signal.side} ${signal.level}`;
-    case "ma_cross": return `${signal.fast.kind.toUpperCase()} ${signal.fast.length} ${signal.side} ${signal.slow.kind.toUpperCase()} ${signal.slow.length}`;
-    case "price_ma": return `close ${signal.side} ${signal.average.kind.toUpperCase()} ${signal.average.length}`;
+    case "rsi": return `RSI ${signal.length} ${signal.trigger === "cross" ? `crossed ${signal.side}` : signal.side === "below" ? "under" : "over"} ${signal.level}`;
+    case "ma_cross": return `${signal.fast.kind.toUpperCase()} ${signal.fast.length} ${said(signal.side, signal.trigger)} ${signal.slow.kind.toUpperCase()} ${signal.slow.length}`;
+    case "price_ma": return `close ${said(signal.side, signal.trigger)} ${signal.average.kind.toUpperCase()} ${signal.average.length}`;
     case "bollinger": return `${signal.band} band`;
-    case "macd": return `MACD ${signal.side} signal`;
-    case "volume": return `volume ${signal.mult}x`;
-    case "streak": return `${signal.count} ${signal.color} hours`;
+    case "macd": return `MACD crossed ${signal.side} its signal`;
+    case "volume": return `volume ${signal.mult}x its average`;
+    case "streak": return `${signal.count} ${signal.color} hour${signal.count === 1 ? "" : "s"}`;
   }
 }
 
@@ -225,7 +227,7 @@ function buildTemplate(template: Template, assumed: readonly string[], defaulted
   }
   for (const sell of template.signal_exits) {
     const c = condition(src, sell);
-    const tag = src.tag(`sell ${signalTag(sell)}`);
+    const tag = src.tag(signalTag(sell));
     if (c.kind === "event") {
       src.body.push(`  if (t.position !== null && ${c.expr}) t.sell({ tag: ${tag} });`);
     } else {

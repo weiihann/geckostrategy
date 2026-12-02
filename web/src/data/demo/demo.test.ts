@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { Progress } from "../../../../src/core/api";
 import type { Candle } from "../../../../src/core/result";
 import { complete, type Script } from "../../../../src/core/strategy";
+import { completePlan } from "../../../../src/script/templates";
 import { parseStrategy } from "../../../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../../../src/script/examples";
+import type { DataSource } from "../source";
 import { createDemoSource, EXAMPLES, resolvePeriod } from "./index";
 import { memoryStore } from "./store";
 
@@ -144,5 +146,56 @@ describe("stored runs", () => {
     expect((await demo.getRun(result.id))?.defaulted).toContain("period");
     expect(await demo.getRun(result.id)).toEqual(result);
     expect(await demo.getRun("nope")).toBeNull();
+  });
+});
+
+describe("the what-if grid", () => {
+  async function runIdea(text: string, demo: DataSource) {
+    const parsed = parseStrategy(text, { now: NOW });
+    const done = completePlan(parsed.draft, parsed.assumed);
+    if (!done.ok) throw new Error(`${text} does not complete`);
+    const name = done.plan.kind === "rule" ? done.plan.strategy.token : done.plan.script.token;
+    const [token] = await demo.searchTokens(name);
+    if (!token) throw new Error(`No bundled token for ${name}`);
+    const outcome = await demo.run({ plan: done.plan, defaulted: done.defaulted, pool: token.pool.address }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    return outcome.result;
+  }
+
+  test.each(["buy WIF when the RSI hits 30 and sell when it hits 70", "Buy JUP if it drops 15% from its 7-day high, take profit at 20%, stop loss 10%."])(
+    "prices every cell as the demo's full run of its sentence: %s",
+    async (sentence) => {
+      const demo = source();
+      const result = await runIdea(sentence, demo);
+      const grid = await demo.whatIf(result, sentence, new AbortController().signal);
+      if (grid === null) throw new Error("no grid");
+      expect(grid.approx).toBeNull();
+      expect(grid.credits).toBe(0);
+      expect(grid.holdPct).toBe(result.metrics.holdPct);
+      const width = grid.cols.values.length;
+      expect(grid.cells[grid.rows.own * width + grid.cols.own]?.pnlPct).toBe(result.metrics.pnlPct);
+      for (const at of [0, width - 1, grid.cells.length - 1]) {
+        const cell = grid.cells[at];
+        if (cell == null) throw new Error(`no cell ${at}`);
+        expect((await runIdea(cell.sentence, demo)).metrics.pnlPct).toBe(cell.pnlPct);
+      }
+    },
+  );
+
+  test("a template's fills read from its signal", async () => {
+    const result = await runIdea("buy WIF when the RSI hits 30 and sell when it hits 70", source());
+    const [trade] = result.trades;
+    expect(trade?.buys[0]?.text).toBe("Bought at the open, RSI 14 under 30");
+    expect(trade?.sells[0]?.text).toBe("Sold at the open, RSI 14 over 70");
+  });
+
+  test("no grid for a script a model wrote", async () => {
+    const demo = source();
+    const script = EXAMPLE_SCRIPTS.find((e) => e.script.template === undefined);
+    if (!script) throw new Error("no hand-written example");
+    const [token] = await demo.searchTokens(script.script.token);
+    const outcome = await demo.run({ plan: { kind: "script", script: script.script }, defaulted: [], pool: token?.pool.address ?? "" }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(await demo.whatIf(outcome.result, script.prompt, new AbortController().signal)).toBeNull();
   });
 });

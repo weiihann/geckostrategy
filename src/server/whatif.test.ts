@@ -1,0 +1,119 @@
+import { describe, expect, test } from "bun:test";
+import { WHATIF_BUDGET, type WhatIf } from "../core/api";
+import type { Candle } from "../core/result";
+import { poolAddress } from "../ingest/coingecko";
+import { parseStrategy } from "../parse";
+import { completePlan } from "../script/templates";
+import { createApp } from "./app";
+import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
+import { runPlan } from "./run";
+import type { ServerDeps } from "./deps";
+import { APPROX, whatIf } from "./whatif";
+
+const POOL = "P".repeat(43);
+const TOKEN = "T".repeat(43);
+const HOUR = 3_600;
+const T0 = Date.UTC(2026, 9, 1) / 1000;
+const NOW = (T0 + 45 * 86_400) * 1000 + 30 * 60_000;
+
+/** 45 days of a price swinging between about $0.70 and $1.30 every 60 hours, so an RSI crosses both extremes. */
+const HOURLY: Candle[] = Array.from({ length: 45 * 24 }, (_, i): Candle => {
+  const at = (k: number) => 1 + 0.3 * Math.sin((2 * Math.PI * k) / 60);
+  const open = at(i);
+  const close = at(i + 1);
+  return [T0 + i * HOUR, open, Math.max(open, close) * 1.002, Math.min(open, close) * 0.998, close, 1_000];
+});
+
+/** CoinGecko for one pool with no pool trades and no finer candles, so a full run prices on liquidity, on the hour. */
+function scene(store?: ServerDeps["store"]) {
+  const deps = fixtureDeps((url) => {
+    const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
+    const before = Number(url.searchParams.get("before_timestamp"));
+    if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: T0 * 1000, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "400000" });
+    if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
+    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/minute` || path === `/pools/${POOL}/ohlcv/second`) return ohlcvBody([]);
+    if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
+    return null;
+  }, NOW);
+  return store === undefined ? deps : { ...deps, store };
+}
+
+const pool = poolAddress.parse(POOL);
+
+async function fullRun(deps: ServerDeps, sentence: string) {
+  const parsed = parseStrategy(sentence, { now: new Date(NOW) });
+  const done = completePlan(parsed.draft, parsed.assumed);
+  if (!done.ok) throw new Error(`${sentence} does not complete`);
+  const outcome = await runPlan(deps, { plan: done.plan, defaulted: done.defaulted, pool }, () => {});
+  if (!outcome.ok) throw new Error(outcome.error.message);
+  return outcome.result;
+}
+
+async function grid(deps: ServerDeps, id: string, sentence: string): Promise<WhatIf> {
+  const answer = await whatIf(deps, id, sentence);
+  if (answer?.grid == null) throw new Error("no grid");
+  return answer.grid;
+}
+
+const RSI = "buy TEST when the RSI hits 30 and sell when it hits 70, over the last 10 days";
+const LEVELS = "buy TEST when it hits $0.85, sell at $1.20, stop at $0.75, over the last 10 days";
+
+describe("the what-if grid on live data", () => {
+  for (const sentence of [RSI, LEVELS]) {
+    test(`its cells match full runs on the same candles and costs: ${sentence}`, async () => {
+      const deps = scene();
+      const run = await fullRun(deps, sentence);
+      const g = await grid(deps, run.id, sentence);
+      expect(g.approx).toBe(APPROX);
+      const width = g.cols.values.length;
+      const own = g.cells[g.rows.own * width + g.cols.own];
+      expect(own?.sentence).toBe(sentence);
+      expect(own?.pnlPct).toBeCloseTo(run.metrics.pnlPct, 9);
+      expect(g.holdPct).toBeCloseTo(run.metrics.holdPct, 9);
+      expect(g.cells.filter((c) => c !== null && c.trades > 0).length).toBeGreaterThan(1);
+
+      // A corner cell, run in full the way a click runs it.
+      const corner = g.cells[0];
+      if (corner == null) throw new Error("no corner cell");
+      expect(corner.sentence).not.toBe(sentence);
+      const clicked = await fullRun(deps, corner.sentence);
+      expect(corner.pnlPct).toBeCloseTo(clicked.metrics.pnlPct, 9);
+      expect(corner.trades).toBe(clicked.metrics.trades);
+    });
+  }
+
+  test("one grid spends nothing after its run, and on a cold cache only the run's candle pages", async () => {
+    const warm = scene();
+    const run = await fullRun(warm, RSI);
+    const before = warm.api.credits;
+    expect((await grid(warm, run.id, RSI)).credits).toBe(0);
+    expect(warm.api.credits).toBe(before);
+
+    // The same stored run, read by a server whose CoinGecko cache is empty: its 40 days of hours fit one page.
+    const cold = scene(warm.store);
+    const g = await grid(cold, run.id, RSI);
+    expect(g.credits).toBe(1);
+    expect(g.credits).toBeLessThanOrEqual(WHATIF_BUDGET);
+    expect(cold.api.credits).toBe(1);
+  });
+
+  test("no grid for a sentence that is not the run's, and a 404 for an unknown run", async () => {
+    const deps = scene();
+    const run = await fullRun(deps, RSI);
+    expect(await whatIf(deps, run.id, LEVELS)).toEqual({ grid: null });
+    const app = createApp(deps, { trustFlyClientIp: false });
+    const missing = await app.request(`/api/whatif?run=nope&say=${encodeURIComponent(RSI)}`);
+    expect(missing.status).toBe(404);
+    expect((await app.request(`/api/whatif?run=${run.id}`)).status).toBe(400);
+  });
+
+  test("takes a run slot like a run", async () => {
+    const deps = scene();
+    const run = await fullRun(deps, RSI);
+    const app = createApp(deps, { trustFlyClientIp: false, limits: { concurrent: 1, creditsPerHour: 2_500, scriptPostsPerMinute: 30 } });
+    const url = `/api/whatif?run=${run.id}&say=${encodeURIComponent(RSI)}`;
+    const [a, b] = await Promise.all([app.request(url), app.request(url)]);
+    expect([a.status, b.status].sort()).toEqual([200, 429]);
+  });
+});

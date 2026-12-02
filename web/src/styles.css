@@ -338,6 +338,25 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 .rnotes .enotes { margin-top: 10px; font-size: 13.5px; color: var(--ink-2); line-height: 1.45; }
 .result > .fine { margin-top: 12px; }
 
+/* what-if grid */
+.whatif { min-width: 0; }
+.whatif .fine { margin-top: 8px; }
+.wi-grid { width: 100%; max-width: 560px; border-collapse: separate; border-spacing: 4px; table-layout: fixed; margin: -4px; }
+.wi-grid th { font-size: 12px; font-weight: 700; color: var(--ink-3); text-align: center; padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wi-grid th.own { color: var(--accent-ink); }
+.wi-grid tbody th { text-align: right; padding-right: 6px; }
+.wi-grid .wi-axis { color: var(--ink-2); font-weight: 700; }
+.wi-grid .wi-corner { text-align: right; padding-right: 6px; width: 76px; }
+.wi-cell { display: flex; align-items: center; justify-content: center; width: 100%; height: 38px; padding: 0 2px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); white-space: nowrap; }
+.wi-cell.beat { background: var(--gain-soft); }
+.wi-cell.lag { background: var(--loss-soft); }
+.wi-cell.none { background: var(--well); color: var(--ink-3); }
+.wi-cell.wait { background: var(--well); }
+.wi-cell.own { box-shadow: inset 0 0 0 2px var(--accent); }
+button.wi-cell { transition: box-shadow .15s; }
+button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
+.wi-say { margin-top: 8px; font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+
 /* error text */
 .tweakerr { font-size: 12.5px; color: var(--loss); line-height: 1.4; }
 
@@ -403,6 +422,8 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
   .readout { min-width: 0; width: 100%; text-align: left; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding-top: 0; }
   .readout b { display: inline; }
   .risk { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wi-grid .wi-corner { width: 56px; }
+  .wi-cell { font-size: 12px; height: 34px; }
   .cap { flex-direction: column; gap: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {

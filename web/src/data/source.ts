@@ -1,4 +1,4 @@
-import type { Progress } from "../../../src/core/api";
+import type { Progress, WhatIf } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, TokenCandidate } from "../../../src/core/result";
 import type { Defaulted, Period, Plan } from "../../../src/core/strategy";
 
@@ -23,4 +23,9 @@ export interface DataSource {
   ): Promise<RunOutcome>;
   /** A run made earlier, so a reload of `/?run=<id>&say=<sentence>` reopens it. Null when unknown. */
   getRun(id: string): Promise<RunResult | null>;
+  /**
+   * The what-if grid for a finished run and the sentence that made it. Null when the sentence has nothing to vary or
+   * is not the run's. `signal` stops the work when the run is no longer shown.
+   */
+  whatIf(result: RunResult, sentence: string, signal: AbortSignal): Promise<WhatIf | null>;
 }

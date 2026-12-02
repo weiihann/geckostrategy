@@ -1,5 +1,5 @@
-/** The verdict, the replay, the timeline, the risk strip and the run's notes for one finished run. */
-import { useCallback, useEffect, useRef, useState } from "react";
+/** The verdict, the replay, the what-if grid, the timeline, the risk strip and the run's notes for one finished run. */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
@@ -75,9 +75,11 @@ function RiskStrip({ r }: { r: RunResult }) {
 interface Props {
   readonly result: RunResult;
   readonly playKey: string;
+  /** The what-if grid, under the replay. */
+  readonly whatIf?: ReactNode;
 }
 
-export function ResultView({ result, playKey }: Props) {
+export function ResultView({ result, playKey, whatIf }: Props) {
   const { t, playing, play, scrub } = usePlayhead(playKey);
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
   return (
@@ -87,6 +89,7 @@ export function ResultView({ result, playKey }: Props) {
       </div>
       <Verdict r={result} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onPlay={play} />
+      {whatIf}
       <EventTimeline result={result} t={t} />
       <RiskStrip r={result} />
       <Notes result={result} />

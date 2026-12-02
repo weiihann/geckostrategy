@@ -21,6 +21,7 @@ import { KeyDialog } from "./components/KeyDialog";
 import { PreviewStage } from "./components/PreviewStage";
 import { ProgressSteps } from "./components/ProgressSteps";
 import { ResultView } from "./components/ResultView";
+import { WhatIfGrid } from "./components/WhatIfGrid";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 
@@ -132,7 +133,8 @@ export function App({ source, restored }: Props) {
   const notDrawn = useMemo(() => undrawn(draft, { entryPrice, supply }), [draft, entryPrice, supply]);
   const unknown = token !== null && candidates.status === "ready" && candidates.data.length === 0;
 
-  const canPlan = route.kind === "plan" && pool !== null;
+  // A run looks the token up itself, so Enter while the lookup is still going runs once it settles.
+  const canPlan = route.kind === "plan" && (pool !== null || candidates.status === "loading");
   const canRun = shown !== null || canPlan || route.kind === "write" || route.kind === "key";
   const status =
     route.kind === "write" ? { text: "Claude writes this as a script", bad: false }
@@ -149,7 +151,7 @@ export function App({ source, restored }: Props) {
   const runNow = useCallback(() => {
     if (shown) { void lab.runScript(shown, pool); return; }
     if (route.kind === "write" || route.kind === "key") { write(); return; }
-    if (route.kind === "plan" && pool) void lab.runSentence(lab.text, pool);
+    if (route.kind === "plan") void lab.runSentence(lab.text, pool);
   }, [shown, route, write, lab, pool]);
 
   const skipped = !shown && route.kind === "plan" ? route.unread : [];
@@ -300,7 +302,11 @@ export function App({ source, restored }: Props) {
                 <ProblemStage problem={lab.run.problem} onBack={lab.dismiss} onKey={() => setDialog("settings")} />
               )}
               {phase === "result" && lab.current && (
-                <ResultView result={lab.current.result} playKey={lab.current.result.id} />
+                <ResultView
+                  result={lab.current.result}
+                  playKey={lab.current.result.id}
+                  whatIf={<WhatIfGrid source={source} result={lab.current.result} sentence={lab.current.text} onPick={(sentence) => void lab.runSentence(sentence, pool)} />}
+                />
               )}
             </div>
           </div>

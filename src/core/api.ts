@@ -14,6 +14,9 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
  * GET  /api/run?script=<ScriptSaved id>&d=<defaulted>&pool=<address>
  *                                                              -> text/event-stream of RunEvent, ending with the outcome
  * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
+ * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
+ *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
+ *                    run slot, counts toward the client's hourly credits, and spends at most WHATIF_BUDGET credits.
  *
  * Each stream event is the default `message` event, with one JSON object as its data.
  * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
@@ -51,3 +54,46 @@ export interface Progress {
 }
 
 export type RunEvent = Progress | { readonly type: "outcome"; readonly outcome: RunOutcome };
+
+/** Credits one what-if grid may spend on the live server. The run it varies has already cached what it reads. */
+export const WHATIF_BUDGET = 40;
+
+/**
+ * One setting the what-if grid varies: its JSON pointer into the sentence's draft, and the values tried, the trader's
+ * own at `own`.
+ */
+export interface WhatIfAxis {
+  readonly path: string;
+  /** What the setting is, such as "RSI buy" or "Take profit". */
+  readonly label: string;
+  readonly unit: "level" | "pct" | "usd" | "cap" | "bars" | "mult" | "count";
+  readonly values: readonly number[];
+  readonly own: number;
+}
+
+/** One variant: the sentence that says it, which a click runs in full, with its return and the trades it made. */
+export interface WhatIfCell {
+  readonly sentence: string;
+  readonly pnlPct: number;
+  readonly trades: number;
+}
+
+/**
+ * The plan at every pair of nearby values: `cells[row * cols.values.length + col]`, null where the variant could not
+ * run. `approx` says in one line what the cells price differently from a full run, or null when they price the same.
+ */
+export interface WhatIf {
+  readonly runId: string;
+  readonly rows: WhatIfAxis;
+  readonly cols: WhatIfAxis;
+  readonly cells: readonly (WhatIfCell | null)[];
+  /** Buying at the first candle and holding to the last, under the same costs as the cells. */
+  readonly holdPct: number;
+  readonly approx: string | null;
+  readonly credits: number;
+}
+
+/** `grid` is null when the sentence has no two settings to vary, or is not the run's, such as a script a model wrote. */
+export interface WhatIfResponse {
+  readonly grid: WhatIf | null;
+}

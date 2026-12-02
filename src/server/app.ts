@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse } from "../core/api";
+import type { Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfResponse } from "../core/api";
 import type { RunOutcome } from "../core/result";
 import { decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
 import { BudgetError, CancelledError } from "../ingest/client";
@@ -17,6 +17,7 @@ import { DefaultedSchema } from "./schemas";
 import { HELD_SCRIPTS, heldScripts, type HeldOptions } from "./store";
 import { searchTokens } from "./tokens";
 import { handleMcp } from "./mcp";
+import { whatIf } from "./whatif";
 
 export interface AppOptions {
   /** Read the client IP from `fly-client-ip`. Only Fly's proxy sets it; anywhere else a client could forge it. */
@@ -40,6 +41,8 @@ const HEARTBEAT_MS = 15_000;
 const MAX_SCRIPT_BYTES = 32 * 1024;
 /** An MCP request carries at most one script with its JSON-RPC envelope. */
 const MAX_MCP_BYTES = 2 * MAX_SCRIPT_BYTES;
+/** A what-if grid parses its sentence about 25 times, so the sentence is bounded like a long idea, not a script. */
+const MAX_SENTENCE = 1_000;
 
 /**
  * Streams a run's progress as it happens and the outcome last, each as one JSON `message` event, with a comment every
@@ -177,6 +180,21 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   app.all("/mcp", bodyLimit({ maxSize: MAX_MCP_BYTES, onError: (c) => c.json({ error: `An MCP request is at most ${MAX_MCP_BYTES / 1024} KB.` }, 413) }), (c) => {
     const ip = ipOf(c);
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
+  });
+
+  app.get("/api/whatif", async (c) => {
+    const id = c.req.query("run") ?? "";
+    const say = c.req.query("say") ?? "";
+    if (id === "" || say.trim() === "" || say.length > MAX_SENTENCE) return c.json({ error: `run must be a run id and say its sentence, at most ${MAX_SENTENCE} characters.` }, 400);
+    const ip = ipOf(c);
+    const slot = limits.admit(ip);
+    if (!slot.ok) return tooMany(c, slot.message);
+    try {
+      const answer = await whatIf(scoped(ip), id, say, c.req.raw.signal);
+      return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies WhatIfResponse);
+    } finally {
+      slot.release();
+    }
   });
 
   app.get("/api/runs/:id", (c) => {
