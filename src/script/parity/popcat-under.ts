@@ -5,3 +5,6 @@ export default function onBar(t: Toolkit): void {
   if (t.position === null) t.buyLimit(0.03);
   t.sellLimit(0.04);
 }
+
+/** Re-arms inside the hour after a sale, as the engine's "every time" does. */
+export const onFill = onBar;
