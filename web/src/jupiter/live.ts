@@ -31,7 +31,8 @@ import {
   type Vault,
 } from "../../../src/core/jupiter";
 import type { Size } from "../../../src/core/strategy";
-import { levelUsd, type EntryLevel, type JupiterOrder } from "./plan";
+import { dollars } from "../text";
+import { JUPITER_MIN_USD, levelUsd, sizeText, type EntryLevel, type JupiterOrder } from "./plan";
 import type { Expectation } from "./inspect";
 
 /** Orders wait this long. Jupiter needs an expiry and suggests 30 days for long-lived orders. */
@@ -102,11 +103,12 @@ export interface Signer {
   signTransaction(transaction: VersionedTransaction): Promise<{ serialize(): Uint8Array }>;
 }
 
-/** Jupiter's prices for the token and SOL right now. A touch entry waits for the price to move toward its level, and a SOL size is checked against the minimum at the SOL price. */
+/** Jupiter's prices for the token and SOL right now, plus pool depth when known for buy-above slippage. */
 export interface Market {
   readonly mint: string;
   readonly tokenUsd: number;
   readonly solUsd: number;
+  readonly pool?: { readonly feeBps: number | null; readonly liquidityUsd: number | null };
 }
 
 /** Jupiter's prices for the token, or why there are none: without a price Jupiter can't trigger on the token. */
@@ -128,24 +130,59 @@ export type Ticket =
   | { readonly family: "price"; readonly order: Unsigned<BuyOrder> }
   | { readonly family: "dca"; readonly order: Unsigned<DcaOrderRequest> };
 
-const raw = (amount: number, decimals: number): string => BigInt(Math.round(amount * 10 ** decimals)).toString();
+const DEFAULT_ABOVE_SLIPPAGE_BPS = 100;
+const MIN_ABOVE_SLIPPAGE_BPS = 50;
+const MAX_ABOVE_SLIPPAGE_BPS = 500;
+const DEFAULT_POOL_FEE_BPS = 25;
+const ROUTING_BUFFER_BPS = 50;
+
+/**
+ * Tight slippage cap for buys above the current price, replacing Jupiter's 20% default. Derived from the pool's fee
+ * plus constant-product impact on half the liquidity and a 50 bps routing buffer, clamped to [50, 500] bps.
+ */
+export function aboveSlippageBps(sizeUsd: number, pool?: Market["pool"]): number {
+  const feeBps = pool?.feeBps ?? DEFAULT_POOL_FEE_BPS;
+  if (!pool || pool.liquidityUsd === null || !(pool.liquidityUsd > 0)) {
+    return Math.min(MAX_ABOVE_SLIPPAGE_BPS, Math.max(DEFAULT_ABOVE_SLIPPAGE_BPS, Math.ceil(feeBps + ROUTING_BUFFER_BPS)));
+  }
+  const impactBps = ((2 * sizeUsd) / pool.liquidityUsd) * 10_000;
+  return Math.min(MAX_ABOVE_SLIPPAGE_BPS, Math.max(MIN_ABOVE_SLIPPAGE_BPS, Math.ceil(feeBps + impactBps + ROUTING_BUFFER_BPS)));
+}
+
+/** Truncates a decimal amount down to its smallest integer unit without IEEE-754 scaling loss. */
+function rawBigInt(amount: number, decimals: number): bigint {
+  if (!Number.isFinite(amount) || amount <= 0) return 0n;
+  const text = amount.toString().toLowerCase();
+  const [mantissa = "0", expPart] = text.split("e");
+  const exp = expPart === undefined ? 0 : Number.parseInt(expPart, 10);
+  const [whole = "0", frac = ""] = mantissa.split(".");
+  const digits = `${whole}${frac}`;
+  const shift = decimals + exp - frac.length;
+  if (shift >= 0) return BigInt(digits) * 10n ** BigInt(shift);
+  const cut = digits.length + shift;
+  return cut <= 0 ? 0n : BigInt(digits.slice(0, cut));
+}
 
 /**
  * Turns the plan's order into Jupiter's fields. A buy spends the size in USDC, or SOL for a SOL size. The rule's op
- * decides the side of a level: `<=` buys at or below it, `>=` at or above it, and only `touch` reads the side from
- * where the price is now. A pair's exits count from the entry level.
+ * decides the side of a level: `<=` buys at or below it, `>=` at or above it, and `touch` at or below today's price
+ * takes `below` (matching timeline.ts). Buys above send a pool-derived `slippageBps`.
  */
 export function ticketFor(o: JupiterOrder, size: Size, m: Market, now: number): Ticket {
   const quote = size.currency === "USD" ? { mint: USDC_MINT, decimals: 6 } : { mint: SOL_MINT, decimals: 9 };
   const expiresAt = now + EXPIRY_DAYS * 86_400_000;
-  const buy = { inputMint: quote.mint, outputMint: m.mint, inputAmount: raw(size.amount, quote.decimals) };
+  const perRound = rawBigInt(size.amount, quote.decimals);
+  const sizeUsd = size.currency === "SOL" ? size.amount * m.solUsd : size.amount;
+  const buy = { inputMint: quote.mint, outputMint: m.mint, inputAmount: perRound.toString() };
   switch (o.kind) {
     case "limit_buy": {
       const side = sideOf(o.entry, m.tokenUsd);
-      return { family: "price", order: { ...buy, orderType: "single", triggerMint: m.mint, triggerCondition: side, triggerPriceUsd: o.entry.usd, expiresAt } };
+      const slippage = side === "above" ? { slippageBps: aboveSlippageBps(sizeUsd, m.pool) } : {};
+      return { family: "price", order: { ...buy, orderType: "single", triggerMint: m.mint, triggerCondition: side, triggerPriceUsd: o.entry.usd, ...slippage, expiresAt } };
     }
     case "otoco": {
       const side = sideOf(o.entry, m.tokenUsd);
+      const slippage = side === "above" ? { slippageBps: aboveSlippageBps(sizeUsd, m.pool) } : {};
       return {
         family: "price",
         order: {
@@ -156,6 +193,7 @@ export function ticketFor(o: JupiterOrder, size: Size, m: Market, now: number): 
           triggerPriceUsd: o.entry.usd,
           tpPriceUsd: levelUsd(o.takeProfit, o.entry.usd),
           slPriceUsd: levelUsd(o.stop, o.entry.usd),
+          ...slippage,
           expiresAt,
         },
       };
@@ -163,13 +201,73 @@ export function ticketFor(o: JupiterOrder, size: Size, m: Market, now: number): 
     case "dca":
       return {
         family: "dca",
-        order: { ...buy, inputAmount: raw(size.amount * o.rounds, quote.decimals), orderCount: o.rounds, intervalSeconds: Math.round(o.everyHours * 3600), orderType: "time_based" },
+        order: { ...buy, inputAmount: (perRound * BigInt(o.rounds)).toString(), orderCount: o.rounds, intervalSeconds: Math.round(o.everyHours * 3600), orderType: "time_based" },
       };
   }
 }
 
 function sideOf(e: EntryLevel, today: number): "above" | "below" {
-  return e.op === "<=" ? "below" : e.op === ">=" ? "above" : e.usd < today ? "below" : "above";
+  return e.op === "<=" ? "below" : e.op === ">=" ? "above" : e.usd <= today ? "below" : "above";
+}
+
+/** True when the entry condition already holds at `nowUsd` and Jupiter would buy at once. */
+export function entryFillsNow(entry: EntryLevel, nowUsd: number): boolean {
+  const side = sideOf(entry, nowUsd);
+  return side === "below" ? nowUsd <= entry.usd : nowUsd >= entry.usd;
+}
+
+/** Plain words for which way a buy entry triggers against `nowUsd`. */
+export function triggerText(entry: EntryLevel, symbol: string, nowUsd: number): string {
+  if (entryFillsNow(entry, nowUsd)) return `Buys now at market. Exits count from ${dollars(entry.usd)}`;
+  return sideOf(entry, nowUsd) === "above"
+    ? `Buys when ${symbol} rises to ${dollars(entry.usd)}`
+    : `Buys when ${symbol} drops to ${dollars(entry.usd)}`;
+}
+
+/**
+ * Blocking reasons when exits are already crossed at the expected fill price, or when a take profit sits inside an
+ * above-buy's slippage band. Each reason is one short sentence.
+ */
+export function crossedLevels(t: Ticket, m: Market): readonly string[] {
+  if (t.family !== "price" || t.order.orderType !== "otoco") return [];
+  const o = t.order;
+  const holdsNow = o.triggerCondition === "below" ? m.tokenUsd <= o.triggerPriceUsd : m.tokenUsd >= o.triggerPriceUsd;
+  const fill = holdsNow ? m.tokenUsd : o.triggerPriceUsd;
+  const out: string[] = [];
+  if (o.slPriceUsd >= fill) {
+    out.push(
+      holdsNow
+        ? `Stop at ${dollars(o.slPriceUsd)} is ${o.slPriceUsd > fill ? "above" : "at"} today's ${dollars(fill)}, so it would sell right away.`
+        : `Stop at ${dollars(o.slPriceUsd)} is ${o.slPriceUsd > fill ? "above" : "at"} the ${dollars(fill)} entry.`,
+    );
+  }
+  if (o.tpPriceUsd <= fill) {
+    out.push(
+      holdsNow
+        ? `Take profit at ${dollars(o.tpPriceUsd)} is ${o.tpPriceUsd < fill ? "below" : "at"} today's ${dollars(fill)}, so it would sell right away.`
+        : `Take profit at ${dollars(o.tpPriceUsd)} is ${o.tpPriceUsd < fill ? "below" : "at"} the ${dollars(fill)} entry.`,
+    );
+  } else if (o.triggerCondition === "above" && o.slippageBps !== undefined) {
+    const worstFill = fill * (1 + o.slippageBps / 10_000);
+    if (o.tpPriceUsd <= worstFill) {
+      out.push(`Take profit at ${dollars(o.tpPriceUsd)} sits inside the ${Number((o.slippageBps / 100).toFixed(2))}% buy slippage.`);
+    }
+  }
+  return out;
+}
+
+/** Live-market reasons the drawer must block signing before Phantom is asked. */
+export function ticketCautions(t: Ticket, size: Size, m: Market): readonly string[] {
+  const out: string[] = [];
+  if (t.order.inputMint === t.order.outputMint) out.push("Cannot swap a token for itself.");
+  if (t.order.inputAmount === "0") {
+    out.push("Order size is too small to send.");
+  } else if (size.currency === "SOL") {
+    const usdSize = size.amount * m.solUsd;
+    if (usdSize < JUPITER_MIN_USD) out.push(`${sizeText(size)} (${dollars(usdSize)}) is under Jupiter's $${JUPITER_MIN_USD} minimum.`);
+  }
+  out.push(...crossedLevels(t, m));
+  return out;
 }
 
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";

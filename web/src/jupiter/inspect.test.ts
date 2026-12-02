@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { SOL_MINT, USDC_MINT } from "../../../src/core/jupiter";
 import { inspect, type Expectation } from "./inspect";
-import { approve, solTransfer, TOKEN_PROGRAM, transfer, transferChecked, txOf, type Ix } from "./fakeTx";
+import { approve, solTransfer, SYSTEM_PROGRAM, TOKEN_PROGRAM, transfer, transferChecked, txOf, type Ix } from "./fakeTx";
 
 const WALLET = "BQ72nSv9f3PRyRKCBnHLVrerrv37CYTHm5h3s9VSGQDV";
 const VAULT = "7nE9GJoYHNmtaQvTQpota3KV2oz4pQ2dA6nvYK8EUJHV";
@@ -11,7 +11,18 @@ const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const [walletUsdc] = await PublicKey.findProgramAddress([new PublicKey(WALLET).toBytes(), new PublicKey(TOKEN_PROGRAM).toBytes(), new PublicKey(USDC_MINT).toBytes()], ATA_PROGRAM);
 const WALLET_USDC = walletUsdc.toBase58();
-
+const [walletWsol] = await PublicKey.findProgramAddress([new PublicKey(WALLET).toBytes(), new PublicKey(TOKEN_PROGRAM).toBytes(), new PublicKey(SOL_MINT).toBytes()], ATA_PROGRAM);
+const WALLET_WSOL = walletWsol.toBase58();
+const createAccountIx = (from: string, created: string): Ix => ({
+  program: SYSTEM_PROGRAM,
+  accounts: [from, created],
+  data: [0, 0, 0, 0, ...new Array<number>(48).fill(0)],
+});
+const transferWithSeedIx = (from: string, base: string, to: string): Ix => ({
+  program: SYSTEM_PROGRAM,
+  accounts: [from, base, to],
+  data: [11, 0, 0, 0, ...new Array<number>(16).fill(0)],
+});
 const usdcDeposit: Expectation = { kind: "deposit", wallet: WALLET, mint: USDC_MINT, amount: 100_000_000n };
 const solDeposit: Expectation = { kind: "deposit", wallet: WALLET, mint: SOL_MINT, amount: 1_000_000_000n };
 const withdrawal: Expectation = { kind: "withdrawal", wallet: WALLET };
@@ -48,18 +59,29 @@ const cases: readonly Case[] = [
   { name: "a transfer the wallet doesn't sign", payer: WALLET, ixs: [transferChecked(OTHER, USDC_MINT, VAULT, VAULT, 1n)], expect: usdcDeposit, refusal: "doesn't sign" },
   { name: "SOL sent from the wallet on a token order", payer: WALLET, ixs: [transferChecked(OTHER, USDC_MINT, VAULT, WALLET, 100_000_000n), solTransfer(WALLET, OTHER, 1n)], expect: usdcDeposit, refusal: "lamports" },
   {
-    name: "a SOL order that wraps its amount and deposits it",
+    name: "a SOL order that wraps its amount into the wallet's own wSOL account and deposits it",
     payer: WALLET,
-    ixs: [solTransfer(WALLET, OTHER, 1_000_000_000n), transferChecked(OTHER, SOL_MINT, VAULT, WALLET, 1_000_000_000n)],
+    ixs: [solTransfer(WALLET, WALLET_WSOL, 1_000_000_000n), transferChecked(WALLET_WSOL, SOL_MINT, VAULT, WALLET, 1_000_000_000n)],
     expect: solDeposit,
     refusal: null,
   },
-  { name: "a SOL order that sends more SOL than its amount", payer: WALLET, ixs: [solTransfer(WALLET, OTHER, 1_000_000_001n)], expect: solDeposit, refusal: "lamports" },
+  {
+    name: "a SOL order that sends native SOL to another account alongside wSOL is refused",
+    payer: WALLET,
+    ixs: [solTransfer(WALLET, OTHER, 1_000_000_000n), transferChecked(OTHER, SOL_MINT, VAULT, WALLET, 1_000_000_000n)],
+    expect: solDeposit,
+    refusal: "wrapped SOL account",
+  },
+  { name: "a SOL order that sends more SOL than its amount", payer: WALLET, ixs: [solTransfer(WALLET, WALLET_WSOL, 1_000_000_001n)], expect: solDeposit, refusal: "lamports" },
+  { name: "a deposit with SystemProgram CreateAccount from the wallet", payer: WALLET, ixs: [createAccountIx(WALLET, OTHER)], expect: solDeposit, refusal: "system instruction" },
+  { name: "a deposit with SystemProgram TransferWithSeed from the wallet", payer: WALLET, ixs: [transferWithSeedIx(WALLET, WALLET, OTHER)], expect: solDeposit, refusal: "system instruction" },
   { name: "an approval of the wallet's tokens to another account", payer: WALLET, ixs: [approve(OTHER, VAULT, WALLET, 1n)], expect: usdcDeposit, refusal: "control of them" },
   { name: "an account the message doesn't carry", payer: WALLET, ixs: [{ ...transferChecked(OTHER, USDC_MINT, VAULT, WALLET, 1n), accounts: [OTHER, 40, VAULT, WALLET] }], expect: usdcDeposit, refusal: "can't read" },
   { name: "a withdrawal from the vault to the wallet", payer: WALLET, ixs: [transfer(OTHER, WALLET_USDC, VAULT, 5n)], expect: withdrawal, refusal: null },
   { name: "a withdrawal that moves the wallet's tokens out", payer: WALLET, ixs: [transfer(WALLET_USDC, OTHER, WALLET, 5n)], expect: withdrawal, refusal: "out of your wallet" },
   { name: "a withdrawal that sends SOL out of the wallet", payer: WALLET, ixs: [solTransfer(WALLET, OTHER, 5n)], expect: withdrawal, refusal: "SOL out of your wallet" },
+  { name: "a withdrawal with SystemProgram CreateAccount from the wallet", payer: WALLET, ixs: [createAccountIx(WALLET, OTHER)], expect: withdrawal, refusal: "system instruction" },
+  { name: "a withdrawal with SystemProgram TransferWithSeed from the wallet", payer: WALLET, ixs: [transferWithSeedIx(OTHER, WALLET, OTHER)], expect: withdrawal, refusal: "system instruction" },
   { name: "a withdrawal billed to another account", payer: OTHER, ixs: [transfer(OTHER, WALLET_USDC, VAULT, 5n)], expect: withdrawal, refusal: "network fee" },
 ];
 

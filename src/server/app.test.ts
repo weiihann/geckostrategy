@@ -97,14 +97,33 @@ describe("the Jupiter routes", () => {
     expect((await request("/api/jupiter/auth/challenge", { method: "POST", body: "{}" })).status).toBe(200);
   });
 
-  test("only the site's own pages may read Jupiter answers in a browser, while the CoinGecko routes stay open", async () => {
+  test("only the site's own pages may call Jupiter routes in a browser, while the CoinGecko routes stay open", async () => {
     const { request } = harness();
     const evil = await request("/api/jupiter/price?ids=x", { headers: { Origin: "https://evil.test" } });
+    expect(evil.status).toBe(403);
     expect(evil.headers.get("access-control-allow-origin")).toBeNull();
+    const evilPost = await request("/api/jupiter/auth/challenge", {
+      method: "POST",
+      headers: { Origin: "https://evil.test", "Content-Type": "text/plain" },
+      body: "{}",
+    });
+    expect(evilPost.status).toBe(403);
     const own = await request("/api/jupiter/price?ids=x", { headers: { Origin: PUBLIC_ORIGIN } });
+    expect(own.status).toBe(200);
     expect(own.headers.get("access-control-allow-origin")).toBe(PUBLIC_ORIGIN);
     const health = await request("/api/health", { headers: { Origin: "https://evil.test" } });
     expect(health.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  test("Jupiter requests over 32 KB are refused with 413", async () => {
+    const { request } = harness();
+    const res = await request("/api/jupiter/auth/challenge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extra: "x".repeat(40_000) }),
+    });
+    expect(res.status).toBe(413);
+    expect((await res.json()).code).toBe("invalid_request");
   });
 
   test("the address's Jupiter calls past its minute's pace are refused, and the pace returns next minute", async () => {

@@ -3,7 +3,7 @@ import { PublicKey } from "@solana/web3.js";
 import { SOL_MINT, USDC_MINT } from "../../../src/core/jupiter";
 import type { LevelOp } from "../../../src/core/strategy";
 import { jupiterRoutes } from "../../../src/server/jupiter";
-import { base58, JupiterFailure, jupiterApi, place, signBase64, signIn, ticketFor, type Market, type Signer } from "./live";
+import { aboveSlippageBps, base58, crossedLevels, JupiterFailure, jupiterApi, place, signBase64, signIn, ticketCautions, ticketFor, triggerText, type Market, type Signer } from "./live";
 import { base64Of, transferChecked, txOf } from "./fakeTx";
 
 const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
@@ -56,6 +56,7 @@ describe("ticketFor", () => {
     ["at or above a level under today's price buys now, above", ">=", 1.0, 1.2, "above"],
     ["at or above a level over today's price waits above", ">=", 1.5, 1.2, "above"],
     ["touching a level under today's price waits for a fall", "touch", 1.0, 1.2, "below"],
+    ["touching today's exact price takes below, matching timeline.ts", "touch", 1.2, 1.2, "below"],
     ["touching a level over today's price waits for a rise", "touch", 1.5, 1.2, "above"],
   ];
   test.each(sides)("%s", (_, op, level, today, condition) => {
@@ -76,6 +77,116 @@ describe("ticketFor", () => {
   test("a recurring buy deposits every round at once and spaces them by the tested interval", () => {
     const t = ticketFor({ kind: "dca", everyHours: 24, rounds: 30 }, { amount: 20, currency: "USD" }, market, NOW);
     expect(t).toEqual({ family: "dca", order: { inputMint: USDC_MINT, outputMint: WIF, inputAmount: "600000000", orderCount: 30, intervalSeconds: 86_400, orderType: "time_based" } });
+  });
+
+  test("above buys send a tight pool-derived slippageBps while below buys leave it unset", () => {
+    const liquidPool = { feeBps: null, liquidityUsd: 4_010_000 };
+    const thinPool = { feeBps: 100, liquidityUsd: 50_000 };
+    const wifAbove = ticketFor(
+      { kind: "otoco", entry: { usd: 0.2, op: "touch" }, takeProfit: { kind: "price", usd: 0.26 }, stop: { kind: "price", usd: 0.17 } },
+      { amount: 1000, currency: "USD" },
+      { mint: WIF, tokenUsd: 0.1358, solUsd: 150, pool: liquidPool },
+      NOW,
+    );
+    expect(wifAbove.order).toMatchObject({ triggerCondition: "above", slippageBps: 80 });
+
+    const thinAbove = ticketFor(
+      { kind: "limit_buy", entry: { usd: 0.2, op: ">=" } },
+      { amount: 500, currency: "USD" },
+      { mint: WIF, tokenUsd: 0.1358, solUsd: 150, pool: thinPool },
+      NOW,
+    );
+    expect(thinAbove.order).toMatchObject({ triggerCondition: "above", slippageBps: 350 });
+    expect(aboveSlippageBps(1000, { feeBps: 25, liquidityUsd: 10_000 })).toBe(500);
+    expect(aboveSlippageBps(100)).toBe(100);
+
+    const wifBelow = ticketFor(
+      { kind: "limit_buy", entry: { usd: 0.1, op: "touch" } },
+      { amount: 1000, currency: "USD" },
+      { mint: WIF, tokenUsd: 0.1358, solUsd: 150, pool: liquidPool },
+      NOW,
+    );
+    expect("slippageBps" in wifBelow.order).toBe(false);
+  });
+
+  test("raw amounts truncate down without losing exact binary-float decimals, and DCA totals multiply in BigInt", () => {
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 10.0000005, currency: "USD" }, market, NOW).order.inputAmount).toBe("10000000");
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 1.0000000005, currency: "SOL" }, market, NOW).order.inputAmount).toBe("1000000000");
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 1.15, currency: "SOL" }, market, NOW).order.inputAmount).toBe("1150000000");
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 0.29, currency: "USD" }, market, NOW).order.inputAmount).toBe("290000");
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 19.99, currency: "USD" }, market, NOW).order.inputAmount).toBe("19990000");
+    expect(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, { amount: 0.14, currency: "SOL" }, market, NOW).order.inputAmount).toBe("140000000");
+    expect(ticketFor({ kind: "dca", everyHours: 24, rounds: 1000 }, { amount: 10_000_000, currency: "USD" }, market, NOW).order.inputAmount).toBe("10000000000000000");
+  });
+});
+
+describe("triggerText, crossedLevels and ticketCautions", () => {
+  test("triggerText states whether a buy rises to a level, drops to a level, or buys now at market", () => {
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.1358)).toBe("Buys when WIF rises to $0.20");
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.25)).toBe("Buys when WIF drops to $0.20");
+    expect(triggerText({ usd: 0.2, op: "touch" }, "WIF", 0.2)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.1358)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.25)).toBe("Buys now at market. Exits count from $0.20");
+    expect(triggerText({ usd: 0.2, op: "<=" }, "WIF", 0.25)).toBe("Buys when WIF drops to $0.20");
+    expect(triggerText({ usd: 0.2, op: ">=" }, "WIF", 0.1358)).toBe("Buys when WIF rises to $0.20");
+  });
+
+  test("crossedLevels blocks immediate fills with crossed stops or take profits, and tight TPs inside above slippage", () => {
+    const wifNow: Market = { mint: WIF, tokenUsd: 0.1358, solUsd: 150 };
+    const crossedStop = ticketFor(
+      { kind: "otoco", entry: { usd: 0.2, op: "<=" }, takeProfit: { kind: "price", usd: 0.26 }, stop: { kind: "price", usd: 0.17 } },
+      usd100,
+      wifNow,
+      NOW,
+    );
+    expect(crossedLevels(crossedStop, wifNow)).toEqual(["Stop at $0.17 is above today's $0.1358, so it would sell right away."]);
+
+    const gappedUp: Market = { mint: WIF, tokenUsd: 1.15, solUsd: 150 };
+    const crossedTp = ticketFor(
+      { kind: "otoco", entry: { usd: 1, op: ">=" }, takeProfit: { kind: "above", pct: 10 }, stop: { kind: "below", pct: 5 } },
+      usd100,
+      gappedUp,
+      NOW,
+    );
+    expect(crossedLevels(crossedTp, gappedUp)).toEqual(["Take profit at $1.10 is below today's $1.15, so it would sell right away."]);
+
+    const waitingAbove: Market = { mint: WIF, tokenUsd: 0.9, solUsd: 150 };
+    const tpInsideSlippage = ticketFor(
+      { kind: "otoco", entry: { usd: 1, op: ">=" }, takeProfit: { kind: "above", pct: 0.5 }, stop: { kind: "below", pct: 5 } },
+      usd100,
+      waitingAbove,
+      NOW,
+    );
+    expect(crossedLevels(tpInsideSlippage, waitingAbove)).toEqual(["Take profit at $1.005 sits inside the 1% buy slippage."]);
+
+    const safeAbove = ticketFor(
+      { kind: "otoco", entry: { usd: 1, op: ">=" }, takeProfit: { kind: "above", pct: 10 }, stop: { kind: "below", pct: 5 } },
+      usd100,
+      waitingAbove,
+      NOW,
+    );
+    expect(crossedLevels(safeAbove, waitingAbove)).toEqual([]);
+  });
+
+  test("ticketCautions blocks SOL sizes under $10, sub-unit sizes rounding to zero, and same-mint tickets", () => {
+    const smallSol = { amount: 0.01, currency: "SOL" } as const;
+    expect(ticketCautions(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, smallSol, market, NOW), smallSol, market)).toEqual([
+      "0.01 SOL ($1.50) is under Jupiter's $10 minimum.",
+    ]);
+
+    const okSol = { amount: 0.1, currency: "SOL" } as const;
+    expect(ticketCautions(ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, okSol, market, NOW), okSol, market)).toEqual([]);
+
+    const tinySol = { amount: 1e-10, currency: "SOL" } as const;
+    const tinyTicket = ticketFor({ kind: "limit_buy", entry: { usd: 1, op: "touch" } }, tinySol, market, NOW);
+    expect(tinyTicket.order.inputAmount).toBe("0");
+    expect(ticketCautions(tinyTicket, tinySol, market)).toEqual(["Order size is too small to send."]);
+
+    const solMarket: Market = { mint: SOL_MINT, tokenUsd: 150, solUsd: 150 };
+    const oneSol = { amount: 1, currency: "SOL" } as const;
+    expect(ticketCautions(ticketFor({ kind: "limit_buy", entry: { usd: 120, op: "touch" } }, oneSol, solMarket, NOW), oneSol, solMarket)).toEqual([
+      "Cannot swap a token for itself.",
+    ]);
   });
 });
 

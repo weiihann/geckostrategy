@@ -5,6 +5,7 @@
 import { Hono, type Context } from "hono";
 import type { z } from "zod";
 import {
+  AddressSchema,
   CancelStartedSchema,
   ChallengeRequestSchema,
   ChallengeResponseSchema,
@@ -35,20 +36,23 @@ function fail(status: number, error: ProxyError): Response {
   return Response.json(error, { status });
 }
 
+const redact = (text: string, apiKey: string): string => (apiKey ? text.replaceAll(apiKey, "[redacted]") : text);
+
 /** Jupiter errors read `{ error, details }`, or `{ code, message }` from its gateway. */
-async function upstreamMessage(res: Response): Promise<string> {
+async function upstreamMessage(res: Response, apiKey: string): Promise<string> {
   const text = await res.text();
   try {
     const body: unknown = JSON.parse(text);
     if (typeof body === "object" && body !== null) {
       const error = "error" in body && typeof body.error === "string" ? body.error : "message" in body && typeof body.message === "string" ? body.message : null;
       const details = "details" in body && typeof body.details === "object" && body.details !== null ? ` ${JSON.stringify(body.details)}` : "";
-      if (error) return `Jupiter: ${error}${details}`;
+      if (error) return redact(`Jupiter: ${error}${details}`, apiKey);
     }
   } catch {
     // Not JSON: fall through to the status line.
   }
-  return `Jupiter answered ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`;
+  const safe = redact(text, apiKey);
+  return `Jupiter answered ${res.status}${safe ? `: ${safe.slice(0, 200)}` : ""}`;
 }
 
 export function jupiterRoutes({ apiKey, fetch: send = fetch }: JupiterRoutesOptions): Hono {
@@ -76,9 +80,9 @@ export function jupiterRoutes({ apiKey, fetch: send = fetch }: JupiterRoutesOpti
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       });
     } catch (e) {
-      return fail(502, { code: "upstream", message: `Jupiter could not be reached: ${e instanceof Error ? e.message : String(e)}` });
+      return fail(502, { code: "upstream", message: redact(`Jupiter could not be reached: ${e instanceof Error ? e.message : String(e)}`, apiKey) });
     }
-    if (!res.ok) return fail(res.status, { code: "upstream", message: await upstreamMessage(res) });
+    if (!res.ok) return fail(res.status, { code: "upstream", message: await upstreamMessage(res, apiKey) });
     const parsed = schema.safeParse(await res.json().catch(() => null));
     if (!parsed.success) return fail(502, { code: "upstream", message: "Jupiter answered in a shape GeckoStrategy does not know." });
     return Response.json(parsed.data);
@@ -95,6 +99,7 @@ export function jupiterRoutes({ apiKey, fetch: send = fetch }: JupiterRoutesOpti
   app.get("/price", (c) => {
     const ids = (c.req.query("ids") ?? "").split(",").filter(Boolean);
     if (ids.length === 0 || ids.length > 50) return fail(400, { code: "invalid_request", message: "ids: give 1 to 50 mints, comma separated." });
+    if (ids.some((id) => !AddressSchema.safeParse(id).success)) return fail(400, { code: "invalid_request", message: "ids: every id must be a Solana mint address." });
     return relay(c, `${PRICE}?ids=${ids.map(encodeURIComponent).join(",")}`, { method: "GET" }, PricesSchema);
   });
 

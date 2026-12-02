@@ -5,7 +5,8 @@
  * in the trader's words.
  */
 import { compactUsd, usdAmount, usdWholeAmount } from "../../../src/core/format";
-import type { Exit, LevelOp, Plan, Portion, Size, Strategy } from "../../../src/core/strategy";
+import { MAX_DCA_INTERVAL_SECONDS, MIN_DCA_INTERVAL_SECONDS, SOL_MINT, USDC_MINT } from "../../../src/core/jupiter";
+import { MAX_SCHEDULED_BUYS, type Exit, type LevelOp, type Plan, type Portion, type Size } from "../../../src/core/strategy";
 import type { RunResult } from "../../../src/core/result";
 import { gainWord } from "../levels";
 import { dollars, MINUS } from "../text";
@@ -40,13 +41,32 @@ export interface JupiterPlan {
 export interface PlanContext {
   /** Tokens, to turn a market cap level into the price Jupiter triggers on. Null leaves the level out. */
   readonly supply: number | null;
-  /** The hours the test ran over, which decide how many rounds a schedule's recurring buy has. */
+  /** The hours the test ran over, used when `rounds` is absent. */
   readonly hours: number | null;
+  /** Scheduled buys the backtest ran, capped at MAX_SCHEDULED_BUYS. */
+  readonly rounds?: number | null;
+  /** The token's mint address, so same-mint orders (such as SOL with SOL) are refused. */
+  readonly mint?: string | null;
 }
+
+const positive = (n: number | null | undefined): number | null => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null);
 
 /** What a finished run tells about the rule it tested. */
 export function planContextOf(r: RunResult): PlanContext {
-  return { supply: r.token.supply.circulating ?? r.token.supply.total, hours: (r.period.to - r.period.from) / 3_600_000 };
+  const trades: readonly RunResult["trades"][number][] | undefined = r.trades;
+  const rounds = trades === undefined ? null : trades.reduce((n, t) => n + t.buys.filter((b) => b.reason === "schedule").length, 0);
+  return {
+    supply: positive(r.token.supply.circulating) ?? positive(r.token.supply.total),
+    hours: (r.period.to - r.period.from) / 3_600_000,
+    rounds,
+    mint: typeof r.token.address === "string" ? r.token.address : null,
+  };
+}
+
+/** How many t=0 scheduled buys fit in `hours`, capped at the engine's MAX_SCHEDULED_BUYS. */
+export function scheduledRounds(hours: number | null, everyHours: number): number {
+  if (hours === null || !(hours > 0)) return 0;
+  return Math.min(MAX_SCHEDULED_BUYS, Math.ceil(hours / everyHours - 1e-9));
 }
 
 /** A sell level Jupiter can trigger on, and the price it stands for. */
@@ -85,12 +105,14 @@ function carried(x: Exit, entryUsd: number, supply: number | null): Carried | nu
     case "price": {
       if (!sellsAll(x.portion)) return null;
       const side = x.op === "<=" || (x.op === "touch" && x.usd < entryUsd) ? "stop" : "take_profit";
+      if (side === "take_profit" ? x.usd <= entryUsd : x.usd >= entryUsd) return null;
       return { role: side, trigger: { kind: "price", usd: x.usd }, usd: x.usd };
     }
     case "market_cap": {
-      const usd = supply === null ? null : x.usd / supply;
+      const usd = supply !== null && supply > 0 ? x.usd / supply : null;
       if (usd === null || !sellsAll(x.portion)) return null;
       const side = x.op === "<=" || (x.op === "touch" && usd < entryUsd) ? "stop" : "take_profit";
+      if (side === "take_profit" ? usd <= entryUsd : usd >= entryUsd) return null;
       return { role: side, trigger: { kind: "price", usd }, usd };
     }
     case "gain_pct":
@@ -107,20 +129,25 @@ function carried(x: Exit, entryUsd: number, supply: number | null): Carried | nu
 export function planJupiter(plan: Plan, ctx: PlanContext): JupiterPlan | null {
   if (plan.kind === "script") return null;
   const s = plan.strategy;
+  const quoteMint = s.size.currency === "USD" ? USDC_MINT : SOL_MINT;
+  if (ctx.mint !== undefined && ctx.mint !== null && ctx.mint === quoteMint) return null;
+  const supply = positive(ctx.supply);
   const cautions: string[] = [];
   if (s.size.currency === "USD" && s.size.amount < JUPITER_MIN_USD) cautions.push(`${sizeText(s.size)} is under Jupiter's $${JUPITER_MIN_USD} minimum.`);
 
   if (s.entry.type === "schedule") {
-    // A recurring order repeats the buys the test made: one every interval across the hours the test ran.
-    const rounds = ctx.hours === null ? 0 : Math.floor(ctx.hours / s.entry.every_hours + 1e-9);
+    const intervalSeconds = Math.round(s.entry.every_hours * 3600);
+    if (intervalSeconds < MIN_DCA_INTERVAL_SECONDS || intervalSeconds > MAX_DCA_INTERVAL_SECONDS) return null;
+    // Repeat the buys the test made, capped at MAX_SCHEDULED_BUYS, matching timeline.ts's t=0 first buy.
+    const rawRounds = ctx.rounds !== undefined && ctx.rounds !== null ? ctx.rounds : scheduledRounds(ctx.hours, s.entry.every_hours);
+    const rounds = Math.min(MAX_SCHEDULED_BUYS, Math.floor(rawRounds));
     if (rounds < MIN_ROUNDS) return null;
     return { order: { kind: "dca", everyHours: s.entry.every_hours, rounds }, size: s.size, leftOut: s.exits.map(exitWords), cautions };
   }
 
-  const entry = s.entry.type === "price" ? { usd: s.entry.usd, op: s.entry.op } : s.entry.type === "market_cap" && ctx.supply !== null ? { usd: s.entry.usd / ctx.supply, op: s.entry.op } : null;
+  const entry = s.entry.type === "price" ? { usd: s.entry.usd, op: s.entry.op } : s.entry.type === "market_cap" && supply !== null ? { usd: s.entry.usd / supply, op: s.entry.op } : null;
   if (entry === null) return null;
-  const sells = s.exits.map((x) => ({ words: exitWords(x), carried: carried(x, entry.usd, ctx.supply) }));
-  // Of several sells on one side, the first to trigger stands in for them, as it did in the test.
+  const sells = s.exits.map((x) => ({ words: exitWords(x), carried: carried(x, entry.usd, supply) }));
   const onSide = (role: Carried["role"], first: (a: Carried, b: Carried) => number) =>
     sells.flatMap((c) => (c.carried !== null && c.carried.role === role ? [c.carried] : [])).sort(first)[0];
   const takeProfit = onSide("take_profit", (a, b) => a.usd - b.usd);
@@ -142,6 +169,9 @@ export function sizeText(s: Size): string {
   return s.currency === "SOL" ? `${s.amount} SOL` : Number.isInteger(s.amount) ? usdWholeAmount(s.amount) : usdAmount(s.amount);
 }
 
+export function dcaTotalText(size: Size, rounds: number): string {
+  return sizeText({ amount: Number((size.amount * rounds).toPrecision(12)), currency: size.currency });
+}
 export function orderKindText(o: JupiterOrder): string {
   switch (o.kind) {
     case "limit_buy": return "Limit buy";
@@ -150,9 +180,16 @@ export function orderKindText(o: JupiterOrder): string {
   }
 }
 
-/** How a recurring interval reads after "every": 24 hours is "day", 48 is "2 days", 168 is "week". */
+/** How a recurring interval reads after "every": 1/60 is "minute", 24 is "day", 48 is "2 days", 168 is "week". */
 export function cadence(everyHours: number): string {
-  const unit = everyHours % 168 === 0 ? { n: everyHours / 168, word: "week" } : everyHours % 24 === 0 ? { n: everyHours / 24, word: "day" } : { n: everyHours, word: "hour" };
+  const unit =
+    everyHours % 168 === 0
+      ? { n: everyHours / 168, word: "week" }
+      : everyHours % 24 === 0
+        ? { n: everyHours / 24, word: "day" }
+        : everyHours >= 1
+          ? { n: everyHours, word: "hour" }
+          : { n: Math.round(everyHours * 60), word: "minute" };
   return unit.n === 1 ? unit.word : `${unit.n} ${unit.word}s`;
 }
 

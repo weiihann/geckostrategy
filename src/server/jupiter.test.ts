@@ -154,6 +154,41 @@ describe("deposit and orders", () => {
     expect(sent).toHaveLength(0);
   });
 
+  test("price orders forward optional slippageBps and reject values above 10000", async () => {
+    const valid = { ...deposit, orderType: "otoco", triggerMint: SOL, triggerCondition: "above", triggerPriceUsd: 180, tpPriceUsd: 220, slPriceUsd: 160, slippageBps: 80, expiresAt: 1_800_000_000_000 };
+    const { app, sent } = jupiter(Response.json({ id: "order-1", txSignature: "sig", depositConfirmed: true }));
+    expect((await app.request("/orders/price", post(valid, "jwt"))).status).toBe(200);
+    expect(sent[0]?.body).toEqual(valid);
+
+    const bad = jupiter();
+    expect((await bad.app.request("/orders/price", post({ ...valid, slippageBps: 10_001 }, "jwt"))).status).toBe(400);
+    expect(bad.sent).toHaveLength(0);
+  });
+
+  test("inverted OCO and OTOCO exit prices are refused before Jupiter is called", async () => {
+    const badOrders = [
+      { ...deposit, orderType: "oco", triggerMint: SOL, tpPriceUsd: 150, slPriceUsd: 150, expiresAt: 1_800_000_000_000 },
+      { ...deposit, orderType: "oco", triggerMint: SOL, tpPriceUsd: 140, slPriceUsd: 150, expiresAt: 1_800_000_000_000 },
+      { ...deposit, orderType: "otoco", triggerMint: SOL, triggerCondition: "below", triggerPriceUsd: 180, tpPriceUsd: 170, slPriceUsd: 160, expiresAt: 1_800_000_000_000 },
+      { ...deposit, orderType: "otoco", triggerMint: SOL, triggerCondition: "below", triggerPriceUsd: 180, tpPriceUsd: 220, slPriceUsd: 190, expiresAt: 1_800_000_000_000 },
+    ];
+    for (const order of badOrders) {
+      const { app, sent } = jupiter();
+      const res = await app.request("/orders/price", post(order, "jwt"));
+      expect(res.status).toBe(400);
+      expect(sent).toHaveLength(0);
+    }
+  });
+
+  test("same-mint craft, price, and DCA orders are refused before Jupiter is called", async () => {
+    const { app, sent } = jupiter();
+    const sameDeposit = { ...deposit, inputMint: SOL, outputMint: SOL };
+    expect((await app.request("/deposit/craft", post({ inputMint: SOL, outputMint: SOL, userAddress: WALLET, amount: "1000000000", orderType: "price", orderSubType: "single" }, "jwt"))).status).toBe(400);
+    expect((await app.request("/orders/price", post({ ...sameDeposit, orderType: "single", triggerMint: SOL, triggerCondition: "below", triggerPriceUsd: 120, expiresAt: 1_800_000_000_000 }, "jwt"))).status).toBe(400);
+    expect((await app.request("/orders/dca", post({ ...sameDeposit, orderCount: 2, intervalSeconds: 3600, orderType: "time_based" }, "jwt"))).status).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+
   test("a DCA order goes to /orders/dca with its schedule", async () => {
     const order = { ...deposit, orderCount: 2, intervalSeconds: 3600, orderType: "time_based" };
     const { app, sent } = jupiter(Response.json({ id: "dca-1", txSignature: "sig" }));
@@ -171,6 +206,29 @@ describe("deposit and orders", () => {
     expect(body.code).toBe("upstream");
     expect(body.message).toContain("Order must be at least 10 USD");
     expect(JSON.stringify(body)).not.toContain(KEY);
+  });
+
+  test("upstream errors echoing the API key redact it in JSON, plain text, and network failures", async () => {
+    const jsonRes = await jupiter(Response.json({ error: `bad key ${KEY}` }, { status: 401 })).app.request(`/price?ids=${SOL}`);
+    const jsonBody = await jsonRes.json();
+    expect(jsonRes.status).toBe(401);
+    expect(jsonBody.message).toContain("[redacted]");
+    expect(JSON.stringify(jsonBody)).not.toContain(KEY);
+
+    const textRes = await jupiter(new Response(`plain error with ${KEY}`, { status: 500 })).app.request(`/price?ids=${SOL}`);
+    const textBody = await textRes.json();
+    expect(textBody.message).toContain("[redacted]");
+    expect(JSON.stringify(textBody)).not.toContain(KEY);
+
+    const throwingFetch: typeof fetch = Object.assign(
+      async () => { throw new Error(`socket failed for ${KEY}`); },
+      { preconnect: () => {} },
+    );
+    const errRes = await jupiterRoutes({ apiKey: KEY, fetch: throwingFetch }).request(`/price?ids=${SOL}`);
+    const errBody = await errRes.json();
+    expect(errRes.status).toBe(502);
+    expect(errBody.message).toContain("[redacted]");
+    expect(JSON.stringify(errBody)).not.toContain(KEY);
   });
 });
 
@@ -198,4 +256,12 @@ test("prices come from Jupiter's Price API v3 with the key", async () => {
   expect(await res.json()).toEqual({ [SOL]: { usdPrice: 150.5, decimals: 9 } });
   expect(sent[0]?.url).toBe(`https://api.jup.ag/price/v3?ids=${SOL},${USDC}`);
   expect(sent[0]?.headers.get("x-api-key")).toBe(KEY);
+});
+
+test("invalid mint ids on /price are refused with 400 before Jupiter is called", async () => {
+  const { app, sent } = jupiter();
+  const res = await app.request("/price?ids=not-a-mint,also-bad");
+  expect(res.status).toBe(400);
+  expect((await res.json()).code).toBe("invalid_request");
+  expect(sent).toHaveLength(0);
 });

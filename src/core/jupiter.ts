@@ -16,8 +16,9 @@ import { z } from "zod";
  * POST /api/jupiter/orders/:family/cancel/:id            -> CancelStarted
  * POST /api/jupiter/orders/:family/confirm-cancel/:id  ConfirmCancelRequest -> Placed
  *
- * Orders leave slippage unset, so Jupiter applies its defaults: auto slippage for take profits and buys below,
- * 20% for stops and buys above, where filling matters more than the price.
+ * Buys above the current price send a tight pool-derived slippageBps instead of Jupiter's 20% default. Buys below
+ * and exits leave slippage unset, so Jupiter applies its defaults (auto slippage for take profits and buys below,
+ * 20% for stops).
  *
  * Every failure answers ProxyError. Without JUPITER_API_KEY every route answers 503 with code `no_key`, and the
  * browser plays the order on its mock instead.
@@ -27,11 +28,16 @@ export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 /** Wrapped SOL. Jupiter wraps native SOL on deposit. */
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
-const Address = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+export const AddressSchema = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+const Address = AddressSchema;
 const Base64 = z.string().min(1);
 /** An amount in the token's smallest unit, as Jupiter takes it. */
 const RawAmount = z.string().regex(/^[1-9]\d*$/);
-const UsdPrice = z.number().positive();
+const UsdPrice = z.number().finite().positive();
+const SlippageBps = z.number().int().min(0).max(10_000);
+export const MIN_DCA_INTERVAL_SECONDS = 60;
+export const MAX_DCA_INTERVAL_SECONDS = 31_536_000;
+const SAME_MINT_MESSAGE = "inputMint and outputMint must be different";
 
 export const ProxyErrorSchema = z.object({
   code: z.enum(["no_key", "invalid_request", "upstream"]),
@@ -59,10 +65,12 @@ export const VaultSchema = z.object({ vaultPubkey: Address });
 export type Vault = z.infer<typeof VaultSchema>;
 
 const CraftCommon = { inputMint: Address, outputMint: Address, userAddress: Address, amount: RawAmount };
-export const CraftRequestSchema = z.discriminatedUnion("orderType", [
-  z.strictObject({ ...CraftCommon, orderType: z.literal("price"), orderSubType: z.enum(["single", "oco", "otoco"]) }),
-  z.strictObject({ ...CraftCommon, orderType: z.literal("dca") }),
-]);
+export const CraftRequestSchema = z
+  .discriminatedUnion("orderType", [
+    z.strictObject({ ...CraftCommon, orderType: z.literal("price"), orderSubType: z.enum(["single", "oco", "otoco"]) }),
+    z.strictObject({ ...CraftCommon, orderType: z.literal("dca") }),
+  ])
+  .refine((o) => o.inputMint !== o.outputMint, { message: SAME_MINT_MESSAGE, path: ["outputMint"] });
 export type CraftRequest = z.infer<typeof CraftRequestSchema>;
 /** `transaction` is the unsigned deposit, base64. `requestId` is single use, consumed as `depositRequestId`. */
 export const CraftedSchema = z.object({ transaction: Base64, requestId: z.string().min(1) });
@@ -80,27 +88,43 @@ const PriceCommon = { ...Deposit, triggerMint: Address, expiresAt: z.number().in
 const Condition = z.enum(["above", "below"]);
 
 /** Jupiter takes exactly one of `triggerPriceUsd` or `trailingBps` on a single order, so they are two shapes. */
-export const PriceOrderRequestSchema = z.union([
-  z.strictObject({ ...PriceCommon, orderType: z.literal("single"), triggerCondition: Condition, triggerPriceUsd: UsdPrice }),
-  z.strictObject({ ...PriceCommon, orderType: z.literal("single"), triggerCondition: Condition, trailingBps: z.number().int().min(50).max(9000) }),
-  z.strictObject({ ...PriceCommon, orderType: z.literal("oco"), tpPriceUsd: UsdPrice, slPriceUsd: UsdPrice }),
-  z.strictObject({
-    ...PriceCommon,
-    orderType: z.literal("otoco"),
-    triggerCondition: Condition,
-    triggerPriceUsd: UsdPrice,
-    tpPriceUsd: UsdPrice,
-    slPriceUsd: UsdPrice,
-  }),
-]);
+export const PriceOrderRequestSchema = z
+  .union([
+    z.strictObject({ ...PriceCommon, orderType: z.literal("single"), triggerCondition: Condition, triggerPriceUsd: UsdPrice, slippageBps: SlippageBps.optional() }),
+    z.strictObject({ ...PriceCommon, orderType: z.literal("single"), triggerCondition: Condition, trailingBps: z.number().int().min(50).max(9000), slippageBps: SlippageBps.optional() }),
+    z.strictObject({ ...PriceCommon, orderType: z.literal("oco"), tpPriceUsd: UsdPrice, slPriceUsd: UsdPrice, tpSlippageBps: SlippageBps.optional(), slSlippageBps: SlippageBps.optional() }),
+    z.strictObject({
+      ...PriceCommon,
+      orderType: z.literal("otoco"),
+      triggerCondition: Condition,
+      triggerPriceUsd: UsdPrice,
+      tpPriceUsd: UsdPrice,
+      slPriceUsd: UsdPrice,
+      slippageBps: SlippageBps.optional(),
+      tpSlippageBps: SlippageBps.optional(),
+      slSlippageBps: SlippageBps.optional(),
+    }),
+  ])
+  .superRefine((o, ctx) => {
+    if (o.inputMint === o.outputMint) ctx.addIssue({ code: "custom", path: ["outputMint"], message: SAME_MINT_MESSAGE });
+    if (o.orderType === "oco" && o.tpPriceUsd <= o.slPriceUsd) {
+      ctx.addIssue({ code: "custom", path: ["tpPriceUsd"], message: "tpPriceUsd must be above slPriceUsd" });
+    }
+    if (o.orderType === "otoco") {
+      if (o.tpPriceUsd <= o.triggerPriceUsd) ctx.addIssue({ code: "custom", path: ["tpPriceUsd"], message: "tpPriceUsd must be above triggerPriceUsd" });
+      if (o.slPriceUsd >= o.triggerPriceUsd) ctx.addIssue({ code: "custom", path: ["slPriceUsd"], message: "slPriceUsd must be below triggerPriceUsd" });
+    }
+  });
 export type PriceOrderRequest = z.infer<typeof PriceOrderRequestSchema>;
 
-export const DcaOrderRequestSchema = z.strictObject({
-  ...Deposit,
-  orderCount: z.number().int().min(2),
-  intervalSeconds: z.number().int().min(60).max(31_536_000),
-  orderType: z.literal("time_based"),
-});
+export const DcaOrderRequestSchema = z
+  .strictObject({
+    ...Deposit,
+    orderCount: z.number().int().min(2),
+    intervalSeconds: z.number().int().min(MIN_DCA_INTERVAL_SECONDS).max(MAX_DCA_INTERVAL_SECONDS),
+    orderType: z.literal("time_based"),
+  })
+  .refine((o) => o.inputMint !== o.outputMint, { message: SAME_MINT_MESSAGE, path: ["outputMint"] });
 export type DcaOrderRequest = z.infer<typeof DcaOrderRequestSchema>;
 
 /** `txSignature` is the deposit on create and the withdrawal on confirm-cancel. */

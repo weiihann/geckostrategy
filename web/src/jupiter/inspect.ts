@@ -12,7 +12,8 @@ export type Expectation =
   | { readonly kind: "withdrawal"; readonly wallet: string };
 
 /** SPL Token and Token-2022. */
-const TOKEN_PROGRAMS: readonly string[] = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
+const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const TOKEN_PROGRAMS: readonly string[] = [SPL_TOKEN_PROGRAM, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const STOP = "GeckoStrategy stopped before asking Phantom to sign.";
@@ -25,8 +26,24 @@ const TOKEN = {
   handsOver: new Map([[4, 2], [13, 3], [6, 1], [8, 2], [15, 2]]),
   closeAccount: 9,
 } as const;
-const SYSTEM_TRANSFER = 2;
-
+const SYSTEM = {
+  createAccount: 0,
+  assign: 1,
+  transfer: 2,
+  createAccountWithSeed: 3,
+  assignWithSeed: 10,
+  transferWithSeed: 11,
+  createAccountAllowPrefund: 13,
+} as const;
+/** System instructions that move SOL from, or reassign, a signing account without going through SystemProgram.transfer. */
+const SYSTEM_SPEND: ReadonlyMap<number, readonly number[]> = new Map([
+  [SYSTEM.createAccount, [0]],
+  [SYSTEM.assign, [0]],
+  [SYSTEM.createAccountWithSeed, [0]],
+  [SYSTEM.assignWithSeed, [0, 1]],
+  [SYSTEM.transferWithSeed, [0, 1]],
+  [SYSTEM.createAccountAllowPrefund, [0]],
+]);
 function u64(data: Uint8Array, offset: number): bigint | null {
   return data.length >= offset + 8 ? new DataView(data.buffer, data.byteOffset + offset, 8).getBigUint64(0, true) : null;
 }
@@ -46,6 +63,7 @@ export async function inspect(tx: VersionedTransaction, expect: Expectation): Pr
 
   let tokens = 0n;
   let lamports = 0n;
+  let wsolAta: string | null = null;
   for (const ix of tx.message.compiledInstructions) {
     const program = keys[ix.programIdIndex];
     if (program === undefined) return unreadable;
@@ -80,11 +98,31 @@ export async function inspect(tx: VersionedTransaction, expect: Expectation): Pr
       continue;
     }
 
-    if (program === SYSTEM_PROGRAM && ix.data.length >= 4 && new DataView(ix.data.buffer, ix.data.byteOffset, 4).getUint32(0, true) === SYSTEM_TRANSFER) {
-      const from = account(0);
-      const amount = u64(ix.data, 4);
-      if (from === undefined || amount === null) return unreadable;
-      if (from === expect.wallet) lamports += amount;
+    if (program === SYSTEM_PROGRAM) {
+      if (ix.data.length < 4) return unreadable;
+      const sysTag = new DataView(ix.data.buffer, ix.data.byteOffset, 4).getUint32(0, true);
+      const signers = SYSTEM_SPEND.get(sysTag);
+      if (signers !== undefined) {
+        for (const pos of signers) {
+          const signer = account(pos);
+          if (signer === undefined) return unreadable;
+          if (signer === expect.wallet) return `This ${what} uses a system instruction that spends from your wallet. ${STOP}`;
+        }
+        continue;
+      }
+      if (sysTag === SYSTEM.transfer) {
+        const from = account(0);
+        const to = account(1);
+        const amount = u64(ix.data, 4);
+        if (from === undefined || to === undefined || amount === null) return unreadable;
+        if (from === expect.wallet) {
+          if (expect.kind === "deposit" && expect.mint === SOL_MINT) {
+            wsolAta ??= await walletAccount(expect.wallet, SOL_MINT, SPL_TOKEN_PROGRAM);
+            if (to !== wsolAta) return `This deposit would send SOL to ${shortId(to)} instead of your wrapped SOL account. ${STOP}`;
+          }
+          lamports += amount;
+        }
+      }
     }
   }
 

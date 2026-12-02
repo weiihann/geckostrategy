@@ -9,11 +9,11 @@ import { AlertTriangle, Check, Orbit, Wallet, X } from "lucide-react";
 import type { OrderFamily, Session } from "../../../src/core/jupiter";
 import type { RunResult } from "../../../src/core/result";
 import type { Size } from "../../../src/core/strategy";
-import { shortId, usdWholeAmount } from "../../../src/core/format";
+import { shortId } from "../../../src/core/format";
 import type { DataSource } from "../data/source";
 import { dollars } from "../text";
-import { cadence, levelText, orderKindText, sizeText, type JupiterOrder, type JupiterPlan } from "../jupiter/plan";
-import { EXPIRY_DAYS, JupiterFailure, cancel, jupiterApi, place, signIn, ticketFor, type JupiterApi, type Signer, type Steps } from "../jupiter/live";
+import { cadence, dcaTotalText, levelText, orderKindText, sizeText, type JupiterOrder, type JupiterPlan } from "../jupiter/plan";
+import { EXPIRY_DAYS, JupiterFailure, cancel, jupiterApi, place, signIn, ticketCautions, ticketFor, triggerText, type JupiterApi, type Signer, type Steps } from "../jupiter/live";
 import { chooseFlow, type JupiterFlow } from "../jupiter/mock";
 import { connectPhantom, getPhantom } from "../phantom";
 
@@ -60,18 +60,17 @@ const SIGN_IN_MARGIN_MS = 60_000;
 function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrder; readonly size: Size; readonly symbol: string; readonly nowUsd: number | null }) {
   const amount = sizeText(size);
   if (order.kind === "dca") {
-    const total = size.currency === "SOL" ? `${size.amount * order.rounds} SOL` : usdWholeAmount(size.amount * order.rounds);
     return (
       <dl className="jrows">
         <div><dt>Each round</dt><dd>{amount} of {symbol}, every {cadence(order.everyHours)}</dd></div>
-        <div><dt>Rounds</dt><dd>{order.rounds} · {total} in all</dd></div>
+        <div><dt>Rounds</dt><dd>{order.rounds} · {dcaTotalText(size, order.rounds)} in all</dd></div>
       </dl>
     );
   }
   return (
     <dl className="jrows">
       <div><dt>Buy</dt><dd>{amount} of {symbol}</dd></div>
-      <div><dt>At</dt><dd>{dollars(order.entry.usd)}</dd></div>
+      <div><dt>Trigger</dt><dd>{nowUsd === null ? dollars(order.entry.usd) : triggerText(order.entry, symbol, nowUsd)}</dd></div>
       {order.kind === "otoco" && <div><dt>Take profit</dt><dd>{levelText(order.takeProfit, order.entry.usd)}</dd></div>}
       {order.kind === "otoco" && <div><dt>Stop</dt><dd>{levelText(order.stop, order.entry.usd)}</dd></div>}
       {nowUsd !== null && <div><dt>{symbol} now</dt><dd>{dollars(nowUsd)}</dd></div>}
@@ -108,7 +107,10 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
   const sym = result.token.symbol;
   const mock = chosen.kind === "mock" ? chosen : null;
   const now = chosen.kind === "live" || chosen.kind === "mock" ? chosen.market : null;
-  const ticket = useMemo(() => (now ? ticketFor(jupiter.order, jupiter.size, now, Date.now()) : null), [jupiter, now]);
+  const market = useMemo(() => (now ? { ...now, pool: result.token.pool } : null), [now, result.token.pool]);
+  const ticket = useMemo(() => (market ? ticketFor(jupiter.order, jupiter.size, market, Date.now()) : null), [jupiter, market]);
+  const liveCautions = useMemo(() => (ticket && market ? ticketCautions(ticket, jupiter.size, market) : []), [ticket, jupiter.size, market]);
+  const cautions = [...jupiter.cautions, ...liveCautions];
   const placed = flow.kind === "ready" ? null : flow.placed;
   const busy = flow.kind === "busy";
   const party: Party | null = mock
@@ -168,7 +170,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
     }
   };
 
-  const canSign = party !== null && ticket !== null && jupiter.cautions.length === 0 && !busy && placed === null;
+  const canSign = party !== null && ticket !== null && cautions.length === 0 && !busy && placed === null;
   const failure = wallet.status === "error" && mock === null ? wallet.message : flow.kind === "failed" ? flow.message : null;
 
   return (
@@ -186,11 +188,14 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
         </section>
         <dl className="facts">
           <div><dt>Size</dt><dd>{sizeText(jupiter.size)}</dd></div>
+          {ticket?.family === "price" && "slippageBps" in ticket.order && ticket.order.slippageBps !== undefined && (
+            <div><dt>Slippage</dt><dd>{Number((ticket.order.slippageBps / 100).toFixed(2))}% max</dd></div>
+          )}
           {jupiter.order.kind !== "dca" && <div><dt>Expires</dt><dd>{EXPIRY_DAYS} days after you sign</dd></div>}
           {!mock && <div><dt>Network</dt><dd>Solana mainnet</dd></div>}
           {jupiter.leftOut.length > 0 && <div><dt>Left out</dt><dd>{jupiter.leftOut.join(", ")}</dd></div>}
         </dl>
-        {jupiter.cautions.map((c) => (<p key={c} className="jnote warn"><AlertTriangle size={15} />{c}</p>))}
+        {cautions.map((c) => (<p key={c} className="jnote warn"><AlertTriangle size={15} />{c}</p>))}
         {chosen.kind === "loading" && <p className="jstate" role="status"><span className="spinner" /><span>Asking Jupiter for a price</span></p>}
         {chosen.kind === "blocked" && <p className="jnote warn" role="status"><AlertTriangle size={15} />{chosen.message}</p>}
         {busy && <p className="jstate" role="status"><span className="spinner" /><span>{flow.step}…</span></p>}

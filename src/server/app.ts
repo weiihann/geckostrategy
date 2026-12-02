@@ -192,16 +192,24 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
-  // The server's Jupiter key: a pace per client, and a signed-in wallet for everything but prices and signing in.
-  app.use("/api/jupiter/*", async (c, next) => {
-    const paced = limits.jupiter(ipOf(c));
-    if (paced !== null) return c.json({ code: "invalid_request", message: paced }, 429);
-    const route = c.req.path.slice("/api/jupiter".length);
-    if (route !== "/price" && !route.startsWith("/auth/") && !c.req.header("Authorization")) {
-      return c.json({ code: "invalid_request", message: "Sign in with your wallet first: this call needs the access token from /auth/verify." }, 401);
-    }
-    await next();
-  });
+  // The server's Jupiter key: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
+  app.use(
+    "/api/jupiter/*",
+    async (c, next) => {
+      const origin = c.req.header("Origin");
+      if (options.publicOrigin !== null && origin !== undefined && origin !== options.publicOrigin) {
+        return c.json({ code: "invalid_request", message: "Only this site may call the Jupiter proxy." }, 403);
+      }
+      const paced = limits.jupiter(ipOf(c));
+      if (paced !== null) return c.json({ code: "invalid_request", message: paced }, 429);
+      const route = c.req.path.slice("/api/jupiter".length);
+      if (route !== "/price" && !route.startsWith("/auth/") && !c.req.header("Authorization")) {
+        return c.json({ code: "invalid_request", message: "Sign in with your wallet first: this call needs the access token from /auth/verify." }, 401);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: MAX_SCRIPT_BYTES, onError: (c) => c.json({ code: "invalid_request", message: `A Jupiter request is at most ${MAX_SCRIPT_BYTES / 1024} KB.` }, 413) }),
+  );
   app.route("/api/jupiter", options.jupiter);
 
   app.get("/api/whatif", async (c) => {
