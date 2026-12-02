@@ -16,7 +16,7 @@ interface Event {
   /** How the fill was timed and priced, on hover over its costs. */
   readonly detail?: string;
   /** A fact about this fill alone, such as a gap through the level. */
-  readonly how?: string;
+  readonly how?: string | undefined;
 }
 
 /** Events at the same moment: what happened, then what is still held, and the period end last. */
