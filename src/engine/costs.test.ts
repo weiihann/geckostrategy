@@ -1,0 +1,114 @@
+import { describe, expect, test } from "bun:test";
+import type { Intent } from "./api";
+import { makeQuote, type PoolTrade } from "./costs";
+
+const intent = (side: "buy" | "sell", marketPrice: number, ts = 1_700_000_000_000): Intent => ({
+  position: 1,
+  side,
+  ts,
+  reason: side === "buy" ? "entry" : "take_profit",
+  text: "",
+  marketPrice,
+  portion: side === "buy" ? null : "rest",
+  timing: "hour",
+  gap: false,
+  ambiguous: false,
+});
+
+/**
+ * Pool trades whose log price moves by exactly `flow / depthSol` per trade, with no fee, alternating buys and sells
+ * of 1 SOL from `sellers` wallets. The fit then recovers `depthSol`, and the last trade's price is the mid.
+ */
+function trades(depthSol: number, count: number, sellers: number): { readonly rows: PoolTrade[]; readonly midSol: number } {
+  const rows: PoolTrade[] = [];
+  let cum = 0;
+  let price = 1;
+  for (let i = 0; i < count; i++) {
+    const buy = i % 3 !== 2;
+    const sol = buy ? 1 + (i % 5) * 0.1 : 1.5;
+    cum += buy ? sol : -sol;
+    price = Math.exp(cum / depthSol) * 0.001;
+    rows.push(
+      buy
+        ? { ts: i, kind: "buy", fromAmount: sol, toAmount: sol / price, txFrom: `buyer${i}` }
+        : { ts: i, kind: "sell", fromAmount: sol / price, toAmount: sol, txFrom: `seller${i % sellers}` },
+    );
+  }
+  return { rows, midSol: price };
+}
+
+describe("makeQuote on liquidity", () => {
+  // $19,800 of liquidity is $9,900 a side. At 100 bps, $1,000 pays $10 and swaps $990, which moves the price 10%.
+  const quote = makeQuote({ feeBps: 100, liquidityUsd: 19_800 });
+
+  test("a buy pays the fee, then swaps the rest at the constant-product price", () => {
+    expect(quote(intent("buy", 1), { usd: 1000 })).toEqual({
+      kind: "filled",
+      avgPrice: 1.1,
+      feeUsd: 10,
+      impactUsd: expect.closeTo(90, 9),
+      impact: { method: "liquidity", liquidityUsd: 19_800 },
+    });
+  });
+
+  test("a sell returns tokens times the average price, less the fee", () => {
+    const q = quote(intent("sell", 1.1), { tokens: 900 });
+    if (q.kind !== "filled") throw new Error("expected a fill");
+    expect(q.avgPrice).toBeCloseTo(1, 12);
+    expect(900 * q.avgPrice - q.feeUsd).toBeCloseTo(891, 9);
+    expect(q.impactUsd).toBeCloseTo(90, 9);
+  });
+
+  test("no fee for the pool charges 25 bps", () => {
+    const q = makeQuote({ feeBps: null, liquidityUsd: 1e15 })(intent("buy", 1), { usd: 1000 });
+    expect(q.kind === "filled" && q.feeUsd).toBe(2.5);
+  });
+
+  test("a pool with no liquidity refuses", () => {
+    expect(makeQuote({ feeBps: 30, liquidityUsd: null })(intent("buy", 1), { usd: 100 }).kind).toBe("refused");
+    expect(makeQuote({ feeBps: 30, liquidityUsd: 0 })(intent("sell", 1), { tokens: 100 }).kind).toBe("refused");
+  });
+});
+
+describe("makeQuote on the pool's trades", () => {
+  const ts = 1_700_000_000_000;
+  // A fitted depth of 1,000 SOL at $100 a SOL is $100,000, and the engine fills against 0.85 of it: $85,000.
+  const { rows, midSol } = trades(1000, 30, 4);
+  const marketPrice = midSol * 100;
+  const quote = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, rows]]) });
+
+  test("fills against 0.85 of the fitted depth", () => {
+    const q = quote(intent("buy", marketPrice, ts), { usd: 1000 });
+    if (q.kind !== "filled") throw new Error(`expected a fill, got ${q.text}`);
+    expect(q.impact).toEqual({ method: "pool_trades", trades: 30 });
+    expect(q.avgPrice / marketPrice).toBeCloseTo(1 + 1000 / 85_000, 6);
+  });
+
+  test("refuses an order over 5% of the depth", () => {
+    expect(quote(intent("buy", marketPrice, ts), { usd: 4000 }).kind).toBe("filled");
+    const q = quote(intent("buy", marketPrice, ts), { usd: 4400 });
+    expect(q.kind).toBe("refused");
+    const sell = quote(intent("sell", marketPrice, ts), { tokens: 4400 / marketPrice });
+    expect(sell.kind).toBe("refused");
+  });
+
+  test("refuses when fewer than 3 sellers traded", () => {
+    const few = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(1000, 30, 2).rows]]) });
+    expect(few(intent("buy", marketPrice, ts), { usd: 100 })).toEqual({
+      kind: "refused",
+      text: "Only 2 sellers traded in the 15 minutes before the order, and 3 are needed to price it.",
+    });
+  });
+
+  test("refuses when the fit is unusable: too few trades, or a price that falls on buys", () => {
+    const short = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(1000, 9, 3).rows]]) });
+    expect(short(intent("buy", marketPrice, ts), { usd: 100 }).kind).toBe("refused");
+    const inverted = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(-1000, 30, 4).rows]]) });
+    expect(inverted(intent("buy", marketPrice, ts), { usd: 100 }).kind).toBe("refused");
+  });
+
+  test("an intent with no trades near it falls back to liquidity", () => {
+    const q = quote(intent("buy", marketPrice, ts + 1), { usd: 1000 });
+    expect(q.kind === "filled" && q.impact.method).toBe("liquidity");
+  });
+});

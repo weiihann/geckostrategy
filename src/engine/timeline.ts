@@ -1,0 +1,629 @@
+/**
+ * Decides every buy and sell of a strategy on price alone, in candle order, and asks for finer candles when a candle
+ * cannot settle an order. Costs never come in here: triggers compare market prices.
+ *
+ * The zoom loop. The engine walks hourly candles. When a level or a time lands inside an hour that has no zoom yet, it
+ * asks for that hour's minute candles and keeps walking, since the hour's outcome holds whichever minute the fill
+ * lands on. When the outcome depends on the order of two events inside the hour (a take profit and a stop, an entry
+ * and an exit, a new high and a trailing stop, the start buy and anything after it), the walk stops there and answers
+ * every hour asked so far. The caller adds them to `market.zoom` and calls again; the walk restarts on the finer
+ * candles and asks for second candles when two triggers still share a minute. An empty zoom, or two triggers inside
+ * one second, ends the asking: the engine decides on the candle it has, takes the stop, and flags the fill ambiguous.
+ * Each round asks only for hours missing from the map, so the loop always ends.
+ */
+import { compactUsd, priceText } from "../core/format";
+import type { Candle, FillReason, Note } from "../core/result";
+import type { Portion, Strategy } from "../core/strategy";
+import type { Intent, Market, Timeline, TimelineFn, Zoom, ZoomRequest } from "./api";
+
+const HOUR = 3600;
+/** Portions are decimals a trader typed, so a position is closed when what its exits sold comes this close to 1. */
+const CLOSED = 1 - 1e-9;
+/** Finer candles must reproduce the hour's range before the engine trusts them over the hour. */
+const RANGE_TOLERANCE = 1e-6;
+
+type Timing = Intent["timing"];
+type Direction = "up" | "down";
+/** Stop-type exits sell everything, take-profit-type exits may sell a part, and a time exit waits for its minute. */
+type Class = "stop" | "tp" | "time";
+
+interface Hit {
+  readonly price: number;
+  readonly gap: boolean;
+  readonly atOpen: boolean;
+}
+
+interface Sell extends Hit {
+  readonly index: number;
+  readonly reason: FillReason;
+  readonly cls: Class;
+  readonly level: number;
+  readonly portion: Portion;
+  readonly text: string;
+  /** Whether the candle's high came before its low decides this fill. Finer candles settle it. */
+  readonly undecided: boolean;
+  ambiguous: boolean;
+}
+
+type Entry = Extract<Buy, { kind: "entry" }>;
+type Buy =
+  | { readonly kind: "schedule"; readonly price: number; readonly gap: false; readonly atOpen: boolean; readonly text: string }
+  /** `at_start`: the close of the period's first finest candle, because a new pool's first print is a seed trade. */
+  | { readonly kind: "start"; readonly price: number; readonly gap: false; readonly atOpen: false; readonly text: string }
+  | {
+      readonly kind: "entry";
+      readonly price: number;
+      readonly gap: boolean;
+      readonly atOpen: boolean;
+      readonly text: string;
+      /** Whether the candle's extreme came before the move decides this fill. Finer candles settle it. */
+      readonly undecided: boolean;
+    };
+
+interface Plan {
+  /** In firing order. A sell that closes the position makes the rest moot. */
+  readonly sells: readonly Sell[];
+  readonly buy: Buy | null;
+  /** Something fills inside the candle, so finer candles would time it. */
+  readonly inside: boolean;
+  /** Finer candles could change what happens after this candle, so the walk stops here until they arrive. */
+  readonly critical: boolean;
+}
+
+interface Position {
+  readonly n: number;
+  /** Unix seconds of the candle that holds the first buy. Time exits count from here. */
+  readonly firstTs: number;
+  /** Sum of 1/price over the buys. Buys spend the same amount, so buys / invSum is their average price. */
+  invSum: number;
+  buys: number;
+  /** Highest price since the first buy, up to the candle being decided. */
+  high: number;
+  readonly fired: boolean[];
+  sold: number;
+}
+
+interface State {
+  pos: Position | null;
+  armed: boolean;
+  positions: number;
+  /** Opening second of the candle that closed the last position. A re-entry waits for a later candle. */
+  closedAt: number;
+  /** Next schedule time, unix seconds. */
+  scheduleAt: number;
+  done: boolean;
+  readonly intents: Intent[];
+  ambiguous: boolean;
+}
+
+/** One candle as the engine sees it, with what it needs to look back. */
+interface View {
+  readonly candle: Candle;
+  /** Unix seconds, exclusive. */
+  readonly end: number;
+  readonly timing: Timing;
+  readonly first: boolean;
+  /** The extreme over the `hours` before this candle. Null when the data does not reach that far back. */
+  readonly beforeHigh: (hours: number) => number | null;
+  readonly beforeLow: (hours: number) => number | null;
+}
+
+interface Context {
+  /** The price at the period start, which fixes the side a touch comes from. */
+  readonly startPrice: number;
+  /** Tokens behind a market cap level. 1 when the strategy has none. */
+  readonly supplyTokens: number;
+  readonly strategy: Strategy;
+}
+
+const usd = (x: number): string => `$${priceText(x)}`;
+const multiple = (pct: number): string => String(Math.round((1 + pct / 100) * 1e4) / 1e4);
+
+/** The fill a level gets when the candle reaches it: the level, or the open when the price had already passed it. */
+function reach(dir: Direction, level: number, candle: Candle): Hit | null {
+  const [, open, high, low] = candle;
+  if (dir === "up") {
+    if (high < level) return null;
+    const atOpen = open >= level;
+    return { price: atOpen ? open : level, gap: open > level, atOpen };
+  }
+  if (low > level) return null;
+  const atOpen = open <= level;
+  return { price: atOpen ? open : level, gap: open < level, atOpen };
+}
+
+/**
+ * The fill of a level that hangs off an extreme: a trailing stop or a drop from the high falls `pct` off the high,
+ * a rise from the low climbs `pct` off the low. `before` is the extreme up to the previous candle, null without
+ * history. The level the candle opened with can gap at the open. A level the candle's own extreme creates is crossed
+ * after that extreme, under the assumption that the extreme came first, so it fills at the level and never at the open.
+ * `extreme` is the high or low the filled level hangs off.
+ */
+function trailHit(candle: Candle, dir: Direction, before: number | null, pct: number): (Hit & { readonly extreme: number }) | null {
+  const [, open, high, low] = candle;
+  const shift = dir === "down" ? 1 - pct / 100 : 1 + pct / 100;
+  if (before !== null && (dir === "down" ? open <= before * shift : open >= before * shift)) {
+    return { price: open, gap: true, atOpen: true, extreme: before };
+  }
+  const extreme = before === null ? (dir === "down" ? high : low) : dir === "down" ? Math.max(before, high) : Math.min(before, low);
+  const level = extreme * shift;
+  const crossed = dir === "down" ? low <= level : high >= level;
+  return crossed ? { price: level, gap: false, atOpen: false, extreme } : null;
+}
+
+function exitCandidates(ctx: Context, pos: Position, v: View): Sell[] {
+  const candle = v.candle;
+  const [, open] = candle;
+  const avg = pos.buys / pos.invSum;
+  const out: Sell[] = [];
+  ctx.strategy.exits.forEach((e, index) => {
+    if (pos.fired[index]) return;
+    switch (e.type) {
+      case "price":
+      case "market_cap": {
+        const cap = e.type === "market_cap";
+        const level = cap ? e.usd / ctx.supplyTokens : e.usd;
+        const dir: Direction = e.op === ">=" ? "up" : e.op === "<=" ? "down" : level > avg ? "up" : "down";
+        const hit = reach(dir, level, candle);
+        if (hit === null) return;
+        const subject = cap ? "The market cap" : "The price";
+        const at = cap ? (p: number) => compactUsd(p * ctx.supplyTokens) : usd;
+        const text =
+          dir === "up"
+            ? hit.gap
+              ? `${subject} opened at ${at(open)}, above the take profit at ${at(level)}`
+              : `${subject} rose to the take profit at ${at(level)}`
+            : hit.gap
+              ? `${subject} opened at ${at(open)}, below the stop at ${at(level)}`
+              : `${subject} fell to the stop at ${at(level)}`;
+        out.push({
+          ...hit,
+          index,
+          reason: dir === "up" ? "take_profit" : "stop",
+          cls: dir === "up" ? "tp" : "stop",
+          level,
+          portion: e.portion,
+          text,
+          undecided: false,
+          ambiguous: false,
+        });
+        return;
+      }
+      case "gain_pct": {
+        const level = avg * (1 + e.pct / 100);
+        const hit = reach("up", level, candle);
+        if (hit === null) return;
+        const text = hit.gap
+          ? `The price opened at ${usd(open)}, past ${multiple(e.pct)}x the average entry (${usd(level)})`
+          : `The price reached ${multiple(e.pct)}x the average entry (${usd(level)})`;
+        out.push({ ...hit, index, reason: "take_profit", cls: "tp", level, portion: e.portion, text, undecided: false, ambiguous: false });
+        return;
+      }
+      case "loss_pct": {
+        const level = avg * (1 - e.pct / 100);
+        const hit = reach("down", level, candle);
+        if (hit === null) return;
+        const text = hit.gap
+          ? `The price opened at ${usd(open)}, below the ${e.pct}% stop at ${usd(level)}`
+          : `The price fell ${e.pct}% below the average entry to ${usd(level)}`;
+        out.push({ ...hit, index, reason: "stop", cls: "stop", level, portion: "rest", text, undecided: false, ambiguous: false });
+        return;
+      }
+      case "trailing_pct": {
+        const hit = trailHit(candle, "down", pos.high, e.pct);
+        if (hit === null) return;
+        const text = hit.gap
+          ? `The price opened at ${usd(open)}, below the ${e.pct}% trailing stop from the high of ${usd(hit.extreme)}`
+          : `The price fell ${e.pct}% from the high of ${usd(hit.extreme)} to ${usd(hit.price)}`;
+        out.push({
+          ...hit,
+          index,
+          reason: "trailing_stop",
+          cls: "stop",
+          level: hit.price,
+          portion: "rest",
+          text,
+          // The high is assumed to come before the low inside a candle; finer candles say otherwise.
+          undecided: candle[2] > pos.high,
+          ambiguous: false,
+        });
+        return;
+      }
+      case "after_hours": {
+        const due = pos.firstTs + e.hours * HOUR;
+        if (due >= v.end) return;
+        out.push({
+          price: open,
+          gap: false,
+          atOpen: due <= candle[0],
+          index,
+          reason: "time",
+          cls: "time",
+          level: open,
+          portion: "rest",
+          text: `${e.hours} hours after the first buy`,
+          undecided: false,
+          ambiguous: false,
+        });
+      }
+    }
+  });
+  return out;
+}
+
+function entryHit(ctx: Context, v: View): Entry | null {
+  const candle = v.candle;
+  const [, open] = candle;
+  const e = ctx.strategy.entry;
+  switch (e.type) {
+    case "at_start":
+      return null;
+    case "price":
+    case "market_cap": {
+      const cap = e.type === "market_cap";
+      const level = cap ? e.usd / ctx.supplyTokens : e.usd;
+      const dir: Direction = e.op === ">=" ? "up" : e.op === "<=" ? "down" : ctx.startPrice >= level ? "down" : "up";
+      const hit = reach(dir, level, candle);
+      if (hit === null) return null;
+      const subject = cap ? "The market cap" : "The price";
+      const at = cap ? (p: number) => compactUsd(p * ctx.supplyTokens) : usd;
+      const text =
+        dir === "up"
+          ? hit.gap
+            ? `${subject} opened at ${at(open)}, above the ${at(level)} level`
+            : `${subject} rose to ${at(level)}`
+          : hit.gap
+            ? `${subject} opened at ${at(open)}, below the ${at(level)} level`
+            : `${subject} fell to ${at(level)}`;
+      return { kind: "entry", ...hit, text, undecided: false };
+    }
+    case "drop_from_high": {
+      // The high is assumed to come before the low inside a candle; finer candles say otherwise.
+      const before = v.beforeHigh(e.lookback_hours);
+      const hit = trailHit(candle, "down", before, e.pct);
+      if (hit === null) return null;
+      const text = hit.gap
+        ? `The price opened at ${usd(open)}, more than ${e.pct}% below the ${e.lookback_hours}-hour high of ${usd(hit.extreme)}`
+        : `The price fell ${e.pct}% from the ${e.lookback_hours}-hour high of ${usd(hit.extreme)} to ${usd(hit.price)}`;
+      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[2] > before) };
+    }
+    case "rise_within": {
+      // The low is assumed to come before the high inside a candle; finer candles say otherwise.
+      const before = v.beforeLow(e.within_hours);
+      const hit = trailHit(candle, "up", before, e.pct);
+      if (hit === null) return null;
+      const text = hit.gap
+        ? `The price opened at ${usd(open)}, more than ${e.pct}% above the ${e.within_hours}-hour low of ${usd(hit.extreme)}`
+        : `The price rose ${e.pct}% from the ${e.within_hours}-hour low of ${usd(hit.extreme)} to ${usd(hit.price)}`;
+      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[3] < before) };
+    }
+    case "schedule":
+      return null;
+  }
+}
+
+/** Whether any exit of a position bought at `price` in this candle could fire later in the same candle. */
+function exitsInside(ctx: Context, price: number, v: View): boolean {
+  const candle = v.candle;
+  for (const e of ctx.strategy.exits) {
+    switch (e.type) {
+      case "price":
+      case "market_cap": {
+        const level = e.type === "market_cap" ? e.usd / ctx.supplyTokens : e.usd;
+        const dir: Direction = e.op === ">=" ? "up" : e.op === "<=" ? "down" : level > price ? "up" : "down";
+        if (reach(dir, level, candle) !== null) return true;
+        break;
+      }
+      case "gain_pct":
+        if (reach("up", price * (1 + e.pct / 100), candle) !== null) return true;
+        break;
+      case "loss_pct":
+      case "trailing_pct":
+        if (reach("down", price * (1 - e.pct / 100), candle) !== null) return true;
+        break;
+      case "after_hours":
+        if (candle[0] + e.hours * HOUR < v.end) return true;
+        break;
+    }
+  }
+  return false;
+}
+
+function evaluate(ctx: Context, st: State, v: View): Plan {
+  const [ts, open] = v.candle;
+  let critical = false;
+
+  // Sells at the open are certain, so they fire first. Inside the candle one class wins: the stop.
+  let sells: Sell[] = [];
+  let inner: Sell[] = [];
+  if (st.pos !== null) {
+    const cands = exitCandidates(ctx, st.pos, v);
+    sells = cands.filter((c) => c.atOpen).sort((a, b) => rank(a) - rank(b));
+    inner = cands.filter((c) => !c.atOpen);
+  }
+  const classes = new Set(inner.map((c) => c.cls));
+  if (classes.size >= 2) {
+    critical = true;
+    const keep = classes.has("stop") ? "stop" : classes.has("tp") ? "tp" : "time";
+    inner = inner.filter((c) => c.cls === keep);
+    for (const c of inner) c.ambiguous = true;
+  }
+  if (classes.has("stop")) inner = [inner.reduce((a, b) => (b.level > a.level ? b : a))];
+  // Take profits stack in level order because the price passes the nearer one first.
+  if (classes.has("tp")) inner.sort((a, b) => a.level - b.level);
+  const hadInner = inner.length > 0;
+  if (inner.some((c) => c.undecided)) critical = true;
+  const e = ctx.strategy.entry;
+  // Under every_time, an exit inside the candle may free the entry to fire again later in it, and only finer candles tell.
+  if (hadInner && ctx.strategy.repeat === "every_time" && e.type !== "schedule" && entryHit(ctx, v) !== null) critical = true;
+
+  let buy: Buy | null = null;
+  if (e.type === "schedule" && st.scheduleAt < v.end) {
+    const text = `The scheduled buy, every ${e.every_hours} hours`;
+    if (st.scheduleAt <= ts) {
+      buy = { kind: "schedule", price: open, gap: false, atOpen: true, text };
+      // The buy is at the open and so comes first; an exit that lands later in the candle waits for the next one.
+      if (hadInner) {
+        inner = [];
+        critical = true;
+      }
+    } else if (hadInner) {
+      // The exit goes first and the buy waits for the next candle.
+      critical = true;
+    } else {
+      buy = { kind: "schedule", price: open, gap: false, atOpen: false, text };
+    }
+  } else if (e.type === "at_start") {
+    if (v.first) {
+      buy = { kind: "start", price: v.candle[4], gap: false, atOpen: false, text: "The close of the first candle of the period" };
+      // Exits may fire in the hour's later minutes, after a buy at the first minute's close.
+      if (v.timing === "hour") critical = true;
+    }
+  } else if (e.type !== "schedule" && st.pos === null && st.armed && ts > st.closedAt) {
+    const hit = entryHit(ctx, v);
+    if (hit !== null) {
+      if (hit.undecided || exitsInside(ctx, hit.price, v)) critical = true;
+      buy = hit;
+    }
+  }
+
+  sells.push(...inner);
+  const inside = hadInner || (buy !== null && (!buy.atOpen || critical));
+  return { sells, buy, inside, critical };
+}
+
+/** Sells at one open: the stop first, then take profits from the nearest, then the time exit. */
+function rank(s: Sell): number {
+  return s.cls === "stop" ? 0 : s.cls === "tp" ? 1 : 2;
+}
+
+function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, v: View): void {
+  const [ts] = v.candle;
+  pos.fired[sell.index] = true;
+  st.intents.push({
+    position: pos.n,
+    side: "sell",
+    ts: ts * 1000,
+    reason: sell.reason,
+    text: sell.text,
+    marketPrice: sell.price,
+    portion: sell.portion,
+    timing: v.timing,
+    gap: sell.gap,
+    ambiguous: sell.ambiguous,
+  });
+  if (sell.ambiguous) st.ambiguous = true;
+  pos.sold = sell.portion === "rest" ? 1 : pos.sold + sell.portion;
+  if (pos.sold < CLOSED) return;
+  st.pos = null;
+  st.closedAt = ts;
+  if (ctx.strategy.entry.type === "schedule") return;
+  if (ctx.strategy.repeat === "once") st.done = true;
+  else st.armed = true;
+}
+
+function fireBuy(ctx: Context, st: State, buy: Buy, v: View): void {
+  const ts = buy.kind === "start" ? v.end : v.candle[0];
+  st.pos ??= { n: ++st.positions, firstTs: ts, invSum: 0, buys: 0, high: buy.price, fired: ctx.strategy.exits.map(() => false), sold: 0 };
+  const pos = st.pos;
+  pos.invSum += 1 / buy.price;
+  pos.buys += 1;
+  pos.high = Math.max(pos.high, buy.price);
+  st.intents.push({
+    position: pos.n,
+    side: "buy",
+    ts: ts * 1000,
+    reason: buy.kind === "schedule" ? "schedule" : "entry",
+    text: buy.text,
+    marketPrice: buy.price,
+    portion: null,
+    timing: v.timing,
+    gap: buy.gap,
+    ambiguous: false,
+  });
+}
+
+function apply(ctx: Context, st: State, plan: Plan, v: View): void {
+  const [ts, , high] = v.candle;
+  for (const sell of plan.sells) {
+    if (st.pos === null) break;
+    fireSell(ctx, st, st.pos, sell, v);
+  }
+  if (plan.buy !== null) {
+    fireBuy(ctx, st, plan.buy, v);
+    if (plan.buy.kind === "schedule" && ctx.strategy.entry.type === "schedule") {
+      // The next grid time after this fill's candle, so a late buy never makes up a missed one.
+      do st.scheduleAt += ctx.strategy.entry.every_hours * HOUR;
+      while (st.scheduleAt <= ts);
+    } else {
+      st.armed = false;
+    }
+  }
+  // A buy inside the candle may have come after the high, so that high does not count for a trailing stop.
+  if (st.pos !== null && (plan.buy === null || plan.buy.atOpen)) st.pos.high = Math.max(st.pos.high, high);
+}
+
+/** The extreme over the `hours - 1` hourly candles before index `i`, which with the current hour make the window. */
+function hourWindow(hourly: readonly Candle[], i: number, hours: number, high: boolean): number | null {
+  let best: number | null = null;
+  for (let k = Math.max(0, i - hours + 1); k < i; k++) {
+    const x = hourly[k]![high ? 2 : 3];
+    if (best === null || (high ? x > best : x < best)) best = x;
+  }
+  return best;
+}
+
+/** The hour's finer candles, when they sit inside it and reproduce its range. Null means the hour decides alone. */
+function fineCandles(zoom: Zoom, hour: Candle): { readonly candles: readonly Candle[]; readonly timing: Timing } | null {
+  const end = hour[0] + HOUR;
+  const candles = zoom.candles.filter((c) => c[0] >= hour[0] && c[0] < end);
+  if (candles.length === 0) return null;
+  let high = 0;
+  let low = Number.POSITIVE_INFINITY;
+  for (const c of candles) {
+    high = Math.max(high, c[2]);
+    low = Math.min(low, c[3]);
+  }
+  const spansHour = high >= hour[2] * (1 - RANGE_TOLERANCE) && low <= hour[3] * (1 + RANGE_TOLERANCE);
+  return spansHour ? { candles, timing: zoom.timing } : null;
+}
+
+/** Walks one hour on its finer candles. Answers "second" when two exits still share a minute. */
+function walkFine(
+  ctx: Context,
+  st: State,
+  fine: { readonly candles: readonly Candle[]; readonly timing: Timing },
+  hour: Candle,
+  i: number,
+  first: boolean,
+  hourly: readonly Candle[],
+): "second" | undefined {
+  const { candles, timing } = fine;
+  const end = hour[0] + HOUR;
+  let high: number | null = null;
+  let low: number | null = null;
+  for (let j = 0; j < candles.length; j++) {
+    const c = candles[j]!;
+    const beforeHigh = (hours: number): number | null => {
+      const h = hourWindow(hourly, i, hours, true);
+      return h === null ? high : high === null ? h : Math.max(h, high);
+    };
+    const beforeLow = (hours: number): number | null => {
+      const l = hourWindow(hourly, i, hours, false);
+      return l === null ? low : low === null ? l : Math.min(l, low);
+    };
+    const view: View = {
+      candle: c,
+      end: j + 1 < candles.length ? candles[j + 1]![0] : end,
+      timing,
+      first: first && j === 0,
+      beforeHigh,
+      beforeLow,
+    };
+    const plan = evaluate(ctx, st, view);
+    if (plan.critical && timing === "minute") return "second";
+    apply(ctx, st, plan, view);
+    high = high === null ? c[2] : Math.max(high, c[2]);
+    low = low === null ? c[3] : Math.min(low, c[3]);
+    if (st.done) return undefined;
+  }
+  return undefined;
+}
+
+/** The hourly candles of the period: those that end after `from` and open before `to`. */
+export function periodCandles(market: Market): readonly Candle[] {
+  const start = market.hourly.findIndex((c) => c[0] + HOUR > market.from);
+  const end = market.hourly.findIndex((c) => c[0] >= market.to);
+  return market.hourly.slice(Math.max(0, start), end === -1 ? market.hourly.length : end);
+}
+
+export const timeline: TimelineFn = (strategy, market) => {
+  const notes: Note[] = [];
+  const usesCap = strategy.entry.type === "market_cap" || strategy.exits.some((e) => e.type === "market_cap");
+  if (usesCap && (market.supply === null || !(market.supply.tokens > 0))) {
+    notes.push({ level: "warn", code: "no_supply", text: "CoinGecko has no supply for this token, so a market cap level has no price to watch." });
+    return { kind: "done", intents: [], notes };
+  }
+  if (strategy.entry.type === "price" || strategy.exits.some((e) => e.type === "price")) {
+    notes.push({
+      level: "warn",
+      code: "chart_levels",
+      text: "Fixed price levels were picked with the chart in view. That makes a rule look better than it will trade next time.",
+    });
+  }
+  if (usesCap && market.supply?.kind === "total") {
+    notes.push({ level: "warn", code: "supply_total", text: "CoinGecko has no circulating supply for this token, so market cap levels count the total supply." });
+  }
+
+  const hourly = market.hourly;
+  const start = Math.max(0, hourly.findIndex((c) => c[0] + HOUR > market.from));
+  const endIndex = hourly.findIndex((c) => c[0] >= market.to);
+  const end = endIndex === -1 ? hourly.length : endIndex;
+  const ctx: Context = { startPrice: hourly[start]?.[1] ?? 0, supplyTokens: market.supply?.tokens ?? 1, strategy };
+  const st: State = {
+    pos: null,
+    armed: true,
+    positions: 0,
+    closedAt: Number.NEGATIVE_INFINITY,
+    scheduleAt: hourly[start]?.[0] ?? 0,
+    done: false,
+    intents: [],
+    ambiguous: false,
+  };
+  const requests: ZoomRequest[] = [];
+
+  for (let i = start; i < end; i++) {
+    const hour = hourly[i]!;
+    const zoom = market.zoom.get(hour[0]);
+    const fine = zoom === undefined ? null : fineCandles(zoom, hour);
+    if (fine !== null) {
+      if (walkFine(ctx, st, fine, hour, i, i === start, hourly) === "second") {
+        requests.push({ hour: hour[0], timing: "second" });
+        return { kind: "zoom", requests };
+      }
+      if (st.done) break;
+      continue;
+    }
+    const view: View = {
+      candle: hour,
+      end: hour[0] + HOUR,
+      timing: "hour",
+      first: i === start,
+      beforeHigh: (hours) => hourWindow(hourly, i, hours, true),
+      beforeLow: (hours) => hourWindow(hourly, i, hours, false),
+    };
+    const plan = evaluate(ctx, st, view);
+    if (plan.inside && zoom === undefined) {
+      requests.push({ hour: hour[0], timing: "minute" });
+      if (plan.critical) return { kind: "zoom", requests };
+      apply(ctx, st, plan, view);
+    } else {
+      // No finer candles exist for this hour, so the hour decides.
+      apply(ctx, st, plan, view);
+    }
+    if (st.done) break;
+  }
+
+  // The walk reached the end but asked for minutes along the way; those come back before the final answer.
+  if (requests.length > 0) return { kind: "zoom", requests };
+
+  if (st.ambiguous) {
+    const n = st.intents.filter((x) => x.ambiguous).length;
+    notes.unshift({
+      level: "warn",
+      code: "ambiguous_candle",
+      text: `${n} sell${n === 1 ? "" : "s"} sat in one candle with another trigger, and the engine took the stop.`,
+    });
+  }
+  if (strategy.entry.type === "at_start" && st.positions > 0) {
+    notes.push({
+      level: "info",
+      code: "start_after_first_candle",
+      text: "At the start buys when the first candle closes, because a new pool's first print is a seed trade no one can buy at.",
+    });
+  }
+  if (st.pos !== null) {
+    notes.push({ level: "info", code: "still_holding", text: "The last position was still held at the end of the period. It is marked at the last close, not sold." });
+  }
+  return { kind: "done", intents: st.intents, notes };
+};
