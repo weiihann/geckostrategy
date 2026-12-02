@@ -51,6 +51,7 @@ export interface RunRequest {
 const ENGINE = engineHash();
 const count = (n: number) => n.toLocaleString("en-US");
 const plural = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
+const its = (n: number) => (n === 1 ? "its" : "their");
 const day = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const bare = (s: string) => s.trim().replace(/^\$/, "").toUpperCase();
 
@@ -242,13 +243,13 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     ...note(
       "impact_wide_window",
       `The pool traded too little in the 15 minutes before ${plural(hourBefore + hourAround, "fill")} to fit its depth, so ${
-        hourAround === 0 ? "their impact is fitted from the hour before" : hourBefore === 0 ? "their impact is fitted from an hour either side" : `${count(hourBefore)} are fitted from the hour before and ${count(hourAround)} from an hour either side`
+        hourAround === 0 ? `${its(hourBefore)} impact is fitted from the hour before` : hourBefore === 0 ? `${its(hourAround)} impact is fitted from an hour either side` : `${count(hourBefore)} are fitted from the hour before and ${count(hourAround)} from an hour either side`
       }.`,
       hourBefore + hourAround > 0,
     ),
     ...note(
       "impact_fallback",
-      `The pool's trades near ${plural(fallback, "fill")} could not fit a depth even an hour either side, so their impact is priced on the pool's liquidity today${liquidityText}.`,
+      `The pool's trades near ${plural(fallback, "fill")} could not fit a depth even an hour either side, so ${its(fallback)} impact is priced on the pool's liquidity today${liquidityText}.`,
       fallback > 0,
     ),
     ...note(
