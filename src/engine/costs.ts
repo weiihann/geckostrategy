@@ -3,9 +3,10 @@
  *
  * Two methods, chosen per intent by what the caller has:
  * - `pool_trades`: the pool's own trades in the 15 minutes before the intent. Day-1 model, ported: a least-squares
- *   fit of depth and fee from consecutive trades, fills against 0.85 of the fitted depth, and refusals when the fit is
+ *   fit of depth and fee from consecutive trades, fills against 0.85 of the fitted depth. The fit fails when it is
  *   unusable or when fewer than 3 sellers traded.
- * - `liquidity`: constant-product impact on half the pool's liquidity per side.
+ * - `liquidity`: constant-product impact on half the pool's liquidity per side. Also the fallback when the fit fails;
+ *   with no liquidity either, the order is refused with the fit's reason.
  * Both refuse an order over 5% of the depth they price against, except the `period_end` mark of a position still
  * held, and every order when the depth is under $1. With `end`, orders after trading stopped price on the pool's
  * liquidity at that point instead.
@@ -24,6 +25,7 @@ import type { Intent, Quote, QuoteFn } from "./api";
 
 /** What the depth fit reads from one pool trade. A CoinGecko trade row fits as it is. */
 export interface PoolTrade {
+  /** Unix milliseconds, like an intent's. */
   readonly ts: number;
   readonly kind: "buy" | "sell";
   readonly fromAmount: number;
@@ -167,19 +169,19 @@ export function fitPoolDepth(trades: readonly PoolTrade[], usdPerSol: number): P
   return { ok: true, depthUsd: fit.depth * DEPTH_FACTOR * usdPerSol, trades: trades.length };
 }
 
-function fromTrades(
-  intent: Intent,
-  amount: { readonly usd: number } | { readonly tokens: number },
-  feeRate: number,
-  trades: readonly PoolTrade[],
-): Quote {
-  // Callers pass at least one trade.
-  const last = trades.reduce((a, b) => (b.ts >= a.ts ? b : a));
-  // The last trade's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
-  const midSol = execPrice(last) / (1 + feeRate * side(last));
-  const depth = fitPoolDepth(trades, intent.marketPrice / midSol);
-  if (!depth.ok) return { kind: "refused", text: depth.reason };
-  return swap(intent, amount, feeRate, depth.depthUsd, { method: "pool_trades", trades: depth.trades });
+/** The depth the pool's trades near an intent give, in USD at the SOL price the intent's market price implies. */
+function tradeDepth(intent: Intent, feeRate: number, trades: readonly PoolTrade[]): PoolDepth {
+  // The window can reach past the fill, so the price anchor is the newest trade at or before it, else the earliest
+  // after it. Callers pass at least one trade.
+  const anchor = trades.reduce((a, b) => {
+    const aBefore = a.ts <= intent.ts;
+    if (aBefore !== b.ts <= intent.ts) return aBefore ? a : b;
+    if (aBefore) return b.ts >= a.ts ? b : a;
+    return b.ts < a.ts ? b : a;
+  });
+  // The anchor's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
+  const midSol = execPrice(anchor) / (1 + feeRate * side(anchor));
+  return fitPoolDepth(trades, intent.marketPrice / midSol);
 }
 
 /** Builds the quote function for one pool. Pure: the same intents and amounts always quote the same. */
@@ -204,9 +206,11 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
   const { liquidityUsd, trades } = input;
   return (intent, amount) => {
     const near = trades?.get(intent.ts);
-    if (near !== undefined && near.length > 0) return fromTrades(intent, amount, feeRate, near);
+    // Trades that cannot fit a depth leave the pool's liquidity to price the order; only with neither is it refused.
+    const depth = near !== undefined && near.length > 0 ? tradeDepth(intent, feeRate, near) : null;
+    if (depth?.ok) return swap(intent, amount, feeRate, depth.depthUsd, { method: "pool_trades", trades: depth.trades });
     if (liquidityUsd === null || liquidityUsd <= 0) {
-      return { kind: "refused", text: "The pool has no liquidity to price this order against." };
+      return { kind: "refused", text: depth?.ok === false ? depth.reason : "The pool has no liquidity to price this order against." };
     }
     return swap(intent, amount, feeRate, liquidityUsd / 2, { method: "liquidity", liquidityUsd });
   };

@@ -108,19 +108,32 @@ describe("makeQuote on the pool's trades", () => {
     expect(sell.kind).toBe("refused");
   });
 
-  test("refuses when fewer than 3 sellers traded", () => {
-    const few = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(1000, 30, 2).rows]]) });
-    expect(few(intent("buy", marketPrice, ts), { usd: 100 })).toEqual({
-      kind: "refused",
-      text: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order.",
-    });
+  // A fit can fail on a deep pool, for example with 17 trades in the window. The pool's liquidity then prices the
+  // order, and only a caller with no liquidity gets the fit's reason as a refusal.
+  test.each([
+    { name: "two sellers", rows: trades(1000, 30, 2).rows, reason: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order." },
+    { name: "ten trades", rows: trades(1000, 10, 4).rows, reason: "Too few pool trades to fit the pool's depth." },
+    { name: "a price that falls on buys", rows: trades(-1000, 30, 4).rows, reason: "The pool's recent trades did not fit a usable depth." },
+  ])("a failed fit on $name falls back to liquidity, and refuses with its reason without it", ({ rows, reason }) => {
+    const near = new Map([[ts, rows]]);
+    const withLiquidity = makeQuote({ feeBps: 0, liquidityUsd: 52_000, trades: near })(intent("buy", marketPrice, ts), { usd: 1000 });
+    if (withLiquidity.kind !== "filled") throw new Error(withLiquidity.text);
+    expect(withLiquidity.impact).toEqual({ method: "liquidity", liquidityUsd: 52_000 });
+    expect(withLiquidity.avgPrice / marketPrice).toBeCloseTo(1 + 1000 / 26_000, 12);
+    expect(makeQuote({ feeBps: 0, liquidityUsd: null, trades: near })(intent("buy", marketPrice, ts), { usd: 1000 })).toEqual({ kind: "refused", text: reason });
   });
 
-  test("refuses when the fit is unusable: too few trades, or a price that falls on buys", () => {
-    const short = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(1000, 9, 3).rows]]) });
-    expect(short(intent("buy", marketPrice, ts), { usd: 100 }).kind).toBe("refused");
-    const inverted = makeQuote({ feeBps: 0, liquidityUsd: 1e9, trades: new Map([[ts, trades(-1000, 30, 4).rows]]) });
-    expect(inverted(intent("buy", marketPrice, ts), { usd: 100 }).kind).toBe("refused");
+  test("an order over 5% of a fitted depth is refused, not sent to the liquidity", () => {
+    expect(quote(intent("buy", marketPrice, ts), { usd: 4400 })).toEqual({ kind: "refused", text: "The order is over 5% of the pool's depth ($85k)." });
+  });
+
+  test("a window that reaches past the fill prices from the last trade at or before it", () => {
+    // Trades run at ts 0 to 29 and the fill sits at ts 14, so trade 14 sets the SOL price, not trade 29.
+    const t14 = rows[14]!;
+    const mid14 = t14.kind === "buy" ? t14.fromAmount / t14.toAmount : t14.toAmount / t14.fromAmount;
+    const q = makeQuote({ feeBps: 0, liquidityUsd: null, trades: new Map([[14, rows]]) })(intent("buy", mid14 * 100, 14), { usd: 1000 });
+    if (q.kind !== "filled") throw new Error(q.text);
+    expect(q.avgPrice / (mid14 * 100)).toBeCloseTo(1 + 1000 / 85_000, 6);
   });
 
   test("an intent with no trades near it falls back to liquidity", () => {

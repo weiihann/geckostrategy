@@ -183,17 +183,24 @@ export interface StressResult {
     readonly selection?: string;
   };
   readonly rows: readonly StressRow[];
-  readonly summary: {
-    readonly tested: number;
-    readonly skipped: number;
-    readonly profitable: number;
-    readonly medianPct: number | null;
-    readonly p10Pct: number | null;
-    readonly p90Pct: number | null;
-  };
+  readonly summary: StressSummary;
+  /**
+   * For a rule that buys at launch: the same sample with the buy at the close of the pool's first hour instead of the
+   * first finest candle. Launch results swing on entry speed, so the panel shows both. Absent for other rules.
+   */
+  readonly lateEntry?: { readonly summary: StressSummary; readonly text: string };
   readonly credits: number;
   /** How the numbers were made where that changes how to read them, such as when a held position was valued. */
   readonly notes?: readonly Note[];
+}
+
+export interface StressSummary {
+  readonly tested: number;
+  readonly skipped: number;
+  readonly profitable: number;
+  readonly medianPct: number | null;
+  readonly p10Pct: number | null;
+  readonly p90Pct: number | null;
 }
 
 export type StressErrorCode = "not_transferable" | "no_universe" | "invalid_strategy" | "upstream";
