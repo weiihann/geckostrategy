@@ -7,7 +7,7 @@ import type { Candle } from "../core/result";
 import type { ServerDeps } from "./deps";
 import { openSavedStore } from "./store";
 
-/** Answers a CoinGecko URL with its JSON body, or null for a 404. */
+/** Answers a CoinGecko URL with its JSON body, or null for a 404. A promise holds the answer back, for tests that need a call in flight. */
 export type Answer = (url: URL) => unknown;
 
 export function fixtureClient(answer: Answer): CoinGeckoClient {
@@ -17,7 +17,7 @@ export function fixtureClient(answer: Answer): CoinGeckoClient {
     minIntervalMs: 0,
     maxCredits: 1_000,
     fetch: async (url) => {
-      const body = answer(new URL(url));
+      const body: unknown = await answer(new URL(url));
       return body === null ? new Response('{"error":"not found"}', { status: 404 }) : Response.json(body);
     },
   });
@@ -29,9 +29,9 @@ export function fixtureDeps(answer: Answer, nowMs: number, dbPath = ":memory:"):
 
 /**
  * 24 trades from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after `fromMs` and then
- * every 30 seconds. Each moves the log price by its SOL flow over the depth, so the engine's fit finds that depth.
+ * every `spacingMs`. Each moves the log price by its SOL flow over the depth, so the engine's fit finds that depth.
  */
-export function tradesFrom(fromMs: number, token: string, quote: string) {
+export function tradesFrom(fromMs: number, token: string, quote: string, spacingMs = 30_000) {
   let mid = 0.01;
   return Array.from({ length: 24 }, (_, i) => {
     const side = [1, 1, -1, 1, -1, -1][i % 6] ?? 1;
@@ -43,7 +43,7 @@ export function tradesFrom(fromMs: number, token: string, quote: string) {
     return {
       id: `t${fromMs}-${i}`,
       attributes: {
-        block_timestamp: new Date(fromMs + 60_000 + i * 30_000).toISOString(),
+        block_timestamp: new Date(fromMs + 60_000 + i * spacingMs).toISOString(),
         kind: buy ? "buy" : "sell",
         from_token_address: buy ? quote : token,
         to_token_address: buy ? token : quote,

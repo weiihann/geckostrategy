@@ -10,7 +10,7 @@ import type { Candle, Fill, StressErrorCode, StressOutcome, StressRow, StressSum
 import type { Size, Strategy } from "../core/strategy";
 import { ledger, makeQuote, transfer } from "../engine";
 import type { Zoom } from "../engine/api";
-import { BudgetError, meter, type Meter } from "../ingest/client";
+import { BudgetError, CancelledError, meter, type Meter } from "../ingest/client";
 import { allPoolReserves, allTokenDetails, type TokenDetail } from "../ingest/coingecko";
 import {
   DEAD_HOURS,
@@ -29,7 +29,7 @@ import {
 } from "../ingest/launches";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
-import { DAY_MS, HOUR, HOUR_MS, must, resolvePeriod, simulate, solPrices, tradingStopped, UpstreamError } from "./market";
+import { DAY_MS, HOUR, HOUR_MS, must, resolvePeriod, simulate, solPrices, tradingStopped, UpstreamError, zoomCandles } from "./market";
 import { storedRun } from "./run";
 import { CandleSchema } from "./schemas";
 
@@ -139,6 +139,33 @@ interface LaunchTest {
   readonly takeProfitsAfterMs: readonly number[];
 }
 
+/**
+ * Where a pass that waits an hour after launch starts: the hourly candles from the hour holding launch + 60 minutes,
+ * with that hour rebuilt from its minutes at or after then. `at_start` then buys at the close of the first minute that
+ * ends at or after an hour past launch.
+ */
+interface DelayedStart {
+  readonly from: number;
+  readonly hourly: readonly Candle[];
+  readonly known: ReadonlyMap<number, Zoom>;
+}
+
+/** Null when the pool never traded again from an hour after launch. */
+async function delayedStart(api: Meter, p: RecordedPool, launch: Launch): Promise<DelayedStart | null> {
+  const minute = Math.floor((p.createdAt + HOUR_MS) / 60_000) * 60;
+  const hour = Math.floor(minute / HOUR) * HOUR;
+  const later = launch.candles.filter((c) => c[0] > hour);
+  const fromLater = (): DelayedStart | null => (later[0] === undefined ? null : { from: later[0][0], hourly: later, known: new Map() });
+  if (!launch.candles.some((c) => c[0] === hour && c[5] > 0)) return fromLater();
+  const minutes = (await zoomCandles(api, p.pool, { hour, timing: "minute" })).filter((c) => c[0] >= minute && c[0] < hour + HOUR);
+  const first = minutes[0];
+  const last = minutes.at(-1);
+  if (first === undefined || last === undefined) return fromLater();
+  const rebuilt: Candle = [hour, first[1], Math.max(...minutes.map((c) => c[2])), Math.min(...minutes.map((c) => c[3])), last[4], minutes.reduce((v, c) => v + c[5], 0)];
+  // No 15-second candles for the rebuilt hour: a fetch covers the whole hour, before the start too.
+  return { from: hour, hourly: [rebuilt, ...later], known: new Map([[hour, { minute: minutes, second: [] }]]) };
+}
+
 async function testLaunch(
   api: Meter,
   p: RecordedPool,
@@ -146,7 +173,7 @@ async function testLaunch(
   strategy: Strategy,
   toMs: number,
   solUsd: (ts: number) => number,
-  known: ReadonlyMap<number, Zoom>,
+  start: DelayedStart | null,
 ): Promise<LaunchTest> {
   const skipped = (text: string): LaunchTest => ({ verdict: { kind: "skipped", text }, firstBuy: null, takeProfitsAfterMs: [] });
   const hourly: Candle[] = launch.candles;
@@ -158,7 +185,7 @@ async function testLaunch(
   const stopped = tradingStopped(hourly, [{ to: launch.depth.to, lastTradeAt: launch.depth.lastTradeAt }]);
   const end = launch.endLiquidityUsd === null || stopped === null ? {} : { end: { liquidityUsd: launch.endLiquidityUsd, fromMs: stopped } };
   const supply = launch.totalSupply === null ? null : { tokens: launch.totalSupply, kind: "total" as const };
-  const sim = await simulate(api, p.pool, strategy, { from: span.from, to: span.to, hourly, supply }, known);
+  const sim = await simulate(api, p.pool, strategy, { from: start?.from ?? span.from, to: span.to, hourly: start?.hourly ?? hourly, supply }, start?.known);
   const quote = makeQuote({ feeBps: null, fitted: { depthUsd: launch.depth.depthUsd, trades: launch.depth.trades }, ...end });
   const books = ledger(strategy, sim.answer.intents, sim.market, quote, solUsd);
   const last = books.trades.at(-1);
@@ -211,11 +238,22 @@ function entrySpeed(tests: readonly { readonly launchedAt: number; readonly test
         ? `At launch buys at the close of the pool's first ${timing}, a median ${duration(median)} after creation.`
         : `The rule's first buy came a median ${duration(median)} after launch.`;
   const sentences = [first, tps.length === 0 ? null : `${fast} of ${tps.length} take profits fired within 5 minutes of the buy.`].filter((s) => s !== null);
+  const minutes = median === null ? null : Math.round(median / 60);
   return {
-    label: median === null ? "Bought at launch" : median < 60 ? "Bought within a minute of launch" : `Bought ${Math.round(median / 60)} minutes after launch`,
+    label:
+      median === null || minutes === null
+        ? "Bought at launch"
+        : median < 60
+          ? "Bought within a minute of launch"
+          : minutes >= 60 && minutes <= 62
+            ? "Bought an hour after launch"
+            : `Bought ${minutes} minutes after launch`,
     note: sentences.length === 0 ? null : { level: "info" as const, code: "entry_speed", text: sentences.join(" ") },
   };
 }
+
+/** Listings in flight by the day they list, so two cold stress tests at once list it once. */
+const listings = new Map<number, Promise<void>>();
 
 /**
  * The launches written down for the window. When none were, as on a fresh clone or a fresh volume, the megafilter
@@ -225,16 +263,26 @@ async function universe(deps: ServerDeps, api: Meter, toMs: number, emit: (p: Om
   const recorded = recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
   if (recorded.length > 0) return recorded;
   emit({ step: "universe", text: `No launches recorded on this server, so listing ${utc(toMs - DAY_MS)} to ${utc(toMs)} PumpSwap launches from CoinGecko` });
-  const nowMs = deps.now();
-  const listed = must(await listLaunches(api, { fromMs: toMs - DAY_MS, toMs, nowMs }), "the launch listing");
-  recordPools(deps.dbPath, listed, "megafilter", nowMs);
+  let listing = listings.get(toMs);
+  if (listing === undefined) {
+    const nowMs = deps.now();
+    listing = listLaunches(api, { fromMs: toMs - DAY_MS, toMs, nowMs })
+      .then((listed) => {
+        recordPools(deps.dbPath, must(listed, "the launch listing"), "megafilter", nowMs);
+      })
+      .finally(() => listings.delete(toMs));
+    listings.set(toMs, listing);
+  }
+  await listing;
   return recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
 }
 
+/** `signal` aborts the stress test's calls not yet made, as when the client that asked for it disconnects. */
 export async function stressTest(
   deps: ServerDeps,
   request: { readonly runId: string; readonly size: Size },
   onProgress: (progress: Progress) => void,
+  signal?: AbortSignal,
 ): Promise<StressOutcome> {
   const emit = (p: Omit<Progress, "type">) => onProgress({ type: "progress", ...p });
   const source = storedRun(deps, request.runId);
@@ -245,13 +293,13 @@ export async function stressTest(
   const atLaunch = strategy.entry.type === "at_start" && strategy.period.type === "since_launch";
 
   const toMs = Math.floor(deps.now() / DAY_MS) * DAY_MS;
-  const api = meter(deps.api, STRESS_BUDGET);
-  const budgetText = `Not tested: the stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.`;
+  const api = meter(deps.api, STRESS_BUDGET, { message: `This stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.`, ...(signal === undefined ? {} : { signal }) });
+  const notTested = (error: BudgetError | UpstreamError | CancelledError) => (error instanceof BudgetError ? `Not tested: ${error.message.replace(/^This /, "the ")}` : error.message);
   let recorded: RecordedPool[];
   try {
     recorded = await universe(deps, api, toMs, emit);
   } catch (error) {
-    if (error instanceof UpstreamError || error instanceof BudgetError) return fail("upstream", error.message);
+    if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
   }
   const first = recorded[0];
@@ -280,11 +328,11 @@ export async function stressTest(
       try {
         const launch = await load(p);
         readAt = Math.max(readAt ?? 0, launch.endLiquidityAt);
-        const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, new Map());
+        const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, null);
         pools.push({ p, launch, test, row: { ...base, symbol: launch.symbol, dead: isDead(launch.candles, toMs / 1000), ...test.verdict } });
       } catch (error) {
-        if (!(error instanceof BudgetError || error instanceof UpstreamError)) throw error;
-        const text = error instanceof BudgetError ? budgetText : error.message;
+        if (!(error instanceof BudgetError || error instanceof UpstreamError || error instanceof CancelledError)) throw error;
+        const text = notTested(error);
         pools.push({ p, launch: null, test: null, row: { ...base, symbol: p.token.slice(0, 4).toUpperCase(), dead: false, kind: "skipped", text } });
       }
       emit({ step: "pools", text: `Tested ${i + 1} of ${total}`, done: i + 1, total });
@@ -294,27 +342,36 @@ export async function stressTest(
       pools.flatMap(({ p, test }) => (test === null ? [] : [{ launchedAt: p.createdAt, test }])),
       atLaunch,
     );
+    const unpriced = pools.filter(({ launch }) => launch !== null && launch.depth.depthUsd === null).length;
 
-    // A launch buy at the first finest candle needs a bot's speed. The same sample bought at the close of the first
-    // hour shows how much of the result that speed carries. The empty zoom makes the engine decide that hour hourly.
-    let late: StressRow[] | null = null;
+    // A launch buy at the first finest candle needs a bot's speed. The same sample bought an hour after launch shows how
+    // much of the result that speed carries.
+    let late: { rows: StressRow[]; label: string } | null = null;
     if (atLaunch) {
-      late = [];
+      const lateRows: StressRow[] = [];
+      const lateTests: { launchedAt: number; test: LaunchTest }[] = [];
       for (const [i, { p, launch, row }] of pools.entries()) {
         if (launch === null) {
-          late.push(row);
+          lateRows.push(row);
         } else {
-          const launchHour = Math.floor(p.createdAt / HOUR_MS) * HOUR;
           try {
-            const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, new Map([[launchHour, { minute: [], second: [] }]]));
-            late.push({ ...row, ...test.verdict });
+            const start = await delayedStart(api, p, launch);
+            if (start === null) {
+              lateRows.push({ ...row, kind: "skipped", text: "The pool did not trade from an hour after launch, so there was nothing to buy." });
+            } else {
+              const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, start);
+              lateRows.push({ ...row, ...test.verdict });
+              lateTests.push({ launchedAt: p.createdAt, test });
+            }
           } catch (error) {
-            if (!(error instanceof BudgetError || error instanceof UpstreamError)) throw error;
-            late.push({ ...row, kind: "skipped", text: error instanceof BudgetError ? budgetText : error.message });
+            if (!(error instanceof BudgetError || error instanceof UpstreamError || error instanceof CancelledError)) throw error;
+            lateRows.push({ ...row, kind: "skipped", text: notTested(error) });
           }
         }
-        emit({ step: "pools", text: `Bought at the close of the first hour: tested ${i + 1} of ${total}`, done: i + 1, total });
+        emit({ step: "pools", text: `Bought an hour after launch: tested ${i + 1} of ${total}`, done: i + 1, total });
       }
+      // With no buy to measure, the label says what the pass tried.
+      late = { rows: lateRows, label: lateTests.some(({ test }) => test.firstBuy !== null) ? entrySpeed(lateTests, false).label : "Bought an hour after launch" };
     }
 
     const id = new Bun.CryptoHasher("sha256").update(JSON.stringify({ strategy, toMs, engine: ENGINE })).digest("hex").slice(0, 20);
@@ -336,10 +393,19 @@ export async function stressTest(
         },
         rows,
         summary: summaryOf(rows),
-        ...(late === null ? {} : { lateEntry: { entryText: speed.label, text: "Bought at the close of the first hour", summary: summaryOf(late) } }),
+        ...(late === null ? {} : { lateEntry: { entryText: speed.label, text: late.label, summary: summaryOf(late.rows) } }),
         credits: api.spent,
         notes: [
           ...(speed.note === null ? [] : [speed.note]),
+          ...(unpriced === 0
+            ? []
+            : [
+                {
+                  level: "warn" as const,
+                  code: "unpriced_launches",
+                  text: `${unpriced} launch${unpriced === 1 ? "" : "es"} had too few trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.`,
+                },
+              ]),
           {
             level: "info",
             code: "window_end",
@@ -358,7 +424,7 @@ export async function stressTest(
       },
     };
   } catch (error) {
-    if (error instanceof UpstreamError || error instanceof BudgetError) return fail("upstream", error.message);
+    if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
   }
 }

@@ -143,7 +143,8 @@ export interface RunResult {
   readonly credits: number;
 }
 
-export type RunErrorCode = "token_not_found" | "pool_mismatch" | "no_data" | "invalid_strategy" | "upstream";
+/** `rate_limited`: this client has too many runs open or spent its hour's credits. The message says which and when. */
+export type RunErrorCode = "token_not_found" | "pool_mismatch" | "no_data" | "invalid_strategy" | "upstream" | "rate_limited";
 
 export interface RunError {
   readonly code: RunErrorCode;
@@ -205,7 +206,7 @@ export interface StressSummary {
   readonly p90Pct: number | null;
 }
 
-export type StressErrorCode = "not_transferable" | "no_universe" | "invalid_strategy" | "upstream";
+export type StressErrorCode = "not_transferable" | "no_universe" | "invalid_strategy" | "upstream" | "rate_limited";
 
 export type StressOutcome =
   | { readonly ok: true; readonly result: StressResult }

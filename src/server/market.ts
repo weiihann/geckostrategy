@@ -80,7 +80,7 @@ export function tradingStopped(hourly: readonly Candle[], windows: readonly Trad
  * One hour's finer candles: 60 minutes, or 240 candles of 15 seconds, ending with the hour. CoinGecko leaves out
  * intervals with no trade, so a page can reach into the hour before; the engine keeps only the hour's own.
  */
-async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRequest): Promise<Candle[]> {
+export async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRequest): Promise<Candle[]> {
   const page =
     request.timing === "minute"
       ? { timeframe: "minute" as const, limit: 60 }
@@ -89,16 +89,46 @@ async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRe
   return [...must(r, `${request.timing} candles`)].sort((a, b) => a[0] - b[0]);
 }
 
+/** Network calls one fan-out keeps in flight. The client spaces calls anyway; this bounds what a cancel leaves queued. */
+export const CONCURRENCY = 8;
+/** Finer-candle fetches one simulation makes. Later hours are decided on their hourly candle. */
+export const MAX_ZOOM_FETCHES = 300;
+
+/**
+ * `fn` over every item with at most `limit` running at once, results in item order. After one call fails no new call
+ * starts, so a refused budget or a disconnect stops the fan-out instead of draining the queue.
+ */
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  let next = 0;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        out[i] = await fn(items[i]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 export interface Simulated {
   readonly answer: Extract<Timeline, { kind: "done" }>;
   readonly market: Market;
   /** Hours timed on minute candles, and hours split further on 15-second candles. */
   readonly zoomed: { readonly minute: number; readonly second: number };
+  /** Finer candles the engine asked for past `MAX_ZOOM_FETCHES`, answered empty so the hour decided. */
+  readonly unzoomed: number;
 }
 
 /**
- * Calls `timeline` until it answers `done`, fetching every hour it asks for. Each round's hours load together. `known`
- * answers hours up front, such as an empty zoom that makes the engine decide an hour on its hourly candle.
+ * Calls `timeline` until it answers `done`, fetching every hour it asks for, eight at a time. `known` answers hours up
+ * front, such as an empty zoom that makes the engine decide an hour on its hourly candle.
  */
 export async function simulate(
   api: CoinGeckoGet,
@@ -109,26 +139,29 @@ export async function simulate(
 ): Promise<Simulated> {
   const zoom = new Map<number, Zoom>(known);
   const market: Market = { ...base, zoom };
+  let minute = 0;
+  let second = 0;
+  let unzoomed = 0;
   let answer = timeline(strategy, market);
   while (answer.kind === "zoom") {
     const fresh = answer.requests.filter((r) => (r.timing === "minute" ? zoom.get(r.hour)?.minute : zoom.get(r.hour)?.second) == null);
     // Each round asks only for a timing not yet fetched, so a repeat means the loop would never end.
     if (fresh.length === 0) throw new Error("The engine asked again for candles it already has.");
-    const fetched = await Promise.all(fresh.map(async (r) => ({ r, candles: await zoomCandles(api, pool, r) })));
-    for (const { r, candles } of fetched) {
+    const room = Math.max(0, MAX_ZOOM_FETCHES - minute - second);
+    const fetched = await mapConcurrent(fresh.slice(0, room), CONCURRENCY, async (r) => ({ r, candles: await zoomCandles(api, pool, r) }));
+    const empty = fresh.slice(room).map((r) => ({ r, candles: [] }));
+    unzoomed += empty.length;
+    for (const { r, candles } of [...fetched, ...empty]) {
       const had = zoom.get(r.hour);
       zoom.set(r.hour, r.timing === "minute" ? { minute: candles, second: had?.second ?? null } : { minute: had?.minute ?? [], second: candles });
     }
+    for (const { r } of fetched) {
+      if (r.timing === "minute") minute++;
+      else second++;
+    }
     answer = timeline(strategy, market);
   }
-  let minute = 0;
-  let second = 0;
-  for (const [hour, z] of zoom) {
-    if (known.has(hour)) continue;
-    if (z.minute !== null) minute++;
-    if (z.second !== null) second++;
-  }
-  return { answer, market, zoomed: { minute, second } };
+  return { answer, market, zoomed: { minute, second }, unzoomed };
 }
 
 /**

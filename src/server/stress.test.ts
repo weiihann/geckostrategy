@@ -71,8 +71,17 @@ function sourceRun(id: string, strategy: Strategy): RunResult {
   };
 }
 
-/** CoinGecko for one drained launch. The megafilter lists it in whichever hour of age it is asked about. */
-function launchDeps(dbPath: string) {
+/** A launch's own data, for fixtures that change it: its hours, its minutes, and its trades after creation. */
+interface LaunchScene {
+  readonly hourly: readonly Candle[];
+  readonly minutes: readonly Candle[];
+  readonly trades: (fromMs: number) => unknown[];
+}
+
+const DRAINED: LaunchScene = { hourly: HOURLY, minutes: MINUTES, trades: (from) => tradesFrom(from, TOKEN, QUOTE) };
+
+/** CoinGecko for one launch, drained by default. The megafilter lists it in whichever hour of age it is asked about. */
+function launchDeps(dbPath: string, launch: LaunchScene = DRAINED) {
   return fixtureDeps((url) => {
     if (url.pathname.endsWith("/onchain/pools/megafilter")) {
       return {
@@ -88,16 +97,25 @@ function launchDeps(dbPath: string) {
     const before = Number(url.searchParams.get("before_timestamp"));
     if (path.startsWith("/tokens/multi/")) return { data: [tokenData({ token: TOKEN, symbol: "LAUNCH", name: "Launch", supply: "1000000000" })] };
     if (path.startsWith("/pools/multi/")) return { data: [{ attributes: { address: POOL, reserve_in_usd: "0.5" } }] };
-    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= before));
-    if (path === `/pools/${POOL}/ohlcv/minute`) return ohlcvBody(MINUTES.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(launch.hourly.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/minute`) return ohlcvBody(launch.minutes.filter((c) => c[0] <= before && c[0] > before - HOUR_S));
     if (path === `/pools/${POOL}/ohlcv/second`) return ohlcvBody([]);
     if (path === `/pools/${POOL}/trades/range`) {
-      return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), TOKEN, QUOTE), meta: { next_cursor: null } };
+      return { data: launch.trades(Date.parse(`${url.searchParams.get("from")}:00Z`)), meta: { next_cursor: null } };
     }
     return null;
   }, NOW, dbPath);
 }
 
+/** A launch that keeps trading for two hours: up 40% in its first hour, then flat at $1.40 with one wobble. */
+const KEPT_TRADING: LaunchScene = {
+  hourly: [...HOURLY, [LAUNCH_HOUR + HOUR_S, 1.4, 1.45, 1.35, 1.4, 50]],
+  minutes: [
+    ...MINUTES,
+    ...Array.from({ length: 60 }, (_, m): Candle => (m === 10 ? [LAUNCH_HOUR + HOUR_S + m * 60, 1.4, 1.45, 1.35, 1.4, 5] : [LAUNCH_HOUR + HOUR_S + m * 60, 1.4, 1.4, 1.4, 1.4, 5])),
+  ],
+  trades: (from) => tradesFrom(from, TOKEN, QUOTE, 5 * 60_000),
+};
 async function stressOn(deps: ServerDeps, strategy: Strategy, progress: string[] = []) {
   deps.store.put("run", "source", sourceRun("source", strategy));
   const outcome = await stressTest(deps, { runId: "source", size: { amount: 100, currency: "USD" } }, (p) => progress.push(p.text));
@@ -111,12 +129,12 @@ const exits: Strategy["exits"] = [{ type: "gain_pct", pct: 30, portion: "rest" }
 const base = { token: "SRC", exits, size: { amount: 1000, currency: "USD" as const }, repeat: "once" as const };
 
 describe("the stress test", () => {
-  test("a launch buy is retested at the first hour's close, which a pool drained within that hour cannot fill", async () => {
+  test("a launch buy is retested an hour after launch, which a pool drained within its first hour cannot fill", async () => {
     const result = await stress({ ...base, entry: { type: "at_start" }, period: { type: "since_launch" } });
     expect(result.summary).toMatchObject({ tested: 1, profitable: 1 });
     expect(result.rows[0]).toMatchObject({ kind: "tested", exit: "take_profit" });
     expect(result.lateEntry?.entryText).toBe("Bought within a minute of launch");
-    expect(result.lateEntry?.text).toBe("Bought at the close of the first hour");
+    expect(result.lateEntry?.text).toBe("Bought an hour after launch");
     expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 1 });
   });
 
@@ -156,5 +174,48 @@ describe("a stress test on a server the recorder never ran on", () => {
     expect(again.some((text) => text.includes("listing"))).toBe(false);
     expect(warm.universe.source).toBe("megafilter");
     expect(warm.credits).toBe(0);
+  });
+});
+
+describe("the stress test's honesty", () => {
+  const atLaunch: Strategy = { ...base, entry: { type: "at_start" }, period: { type: "since_launch" } };
+
+  test("the comparison buys at the first minute close an hour or more after launch, not at the next hour's close", async () => {
+    const result = await stressOn(launchDeps(recorder(), KEPT_TRADING), atLaunch);
+    expect(result.lateEntry?.text).toBe("Bought an hour after launch");
+    expect(result.lateEntry?.summary.tested).toBe(1);
+  });
+
+  test("launches too thin to price an order are counted, since fast rugs hide among them", async () => {
+    const thin: LaunchScene = { ...DRAINED, trades: (from) => tradesFrom(from, TOKEN, QUOTE).slice(0, 3) };
+    const result = await stressOn(launchDeps(recorder(), thin), atLaunch);
+    expect(result.rows[0]?.kind).toBe("skipped");
+    expect(result.notes?.find((n) => n.code === "unpriced_launches")?.text).toBe(
+      "1 launch had too few trades to price an order; fast rugs are likely among them, so the tested group leans toward pools that kept trading.",
+    );
+  });
+
+  test("two cold stress tests at once list the day's launches once", async () => {
+    let listings = 0;
+    const dbPath = join(dir, "cold-twice.sqlite");
+    const deps = launchDeps(dbPath);
+    const counted = {
+      ...deps,
+      api: {
+        get: (path: string, params?: Parameters<typeof deps.api.get>[1], options?: Parameters<typeof deps.api.get>[2]) => {
+          if (path.endsWith("/megafilter")) listings++;
+          return deps.api.get(path, params, options);
+        },
+        get credits() {
+          return deps.api.credits;
+        },
+      },
+    };
+    counted.store.put("run", "source", sourceRun("source", atLaunch));
+    const size = { amount: 100, currency: "USD" as const };
+    const [a, b] = await Promise.all([stressTest(counted, { runId: "source", size }, () => {}), stressTest(counted, { runId: "source", size }, () => {})]);
+    expect(a.ok && b.ok).toBe(true);
+    // The day ended an hour before now, so one listing reads ages 1 to 25 hours: 24 windows of one page each.
+    expect(listings).toBe(24);
   });
 });

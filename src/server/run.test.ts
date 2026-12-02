@@ -34,25 +34,44 @@ const strategy: Strategy = {
   period: { type: "last_days", days: 1 },
 };
 
-function fixture() {
+/** One pool's CoinGecko answers. Minute candles come per hour asked; trades per window asked, empty when absent. */
+interface Scene {
+  readonly hourly: readonly Candle[];
+  readonly minutes?: (hour: number) => readonly Candle[];
+  readonly trades?: (fromMs: number, toMs: number) => unknown[];
+  readonly reserveUsd?: string;
+  readonly createdAt?: number;
+  readonly now?: number;
+}
+
+function scene(s: Scene) {
   const minuteQueries: URLSearchParams[] = [];
+  const tradeQueries: { from: number; to: number }[] = [];
   const deps = fixtureDeps((url) => {
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
     const before = Number(url.searchParams.get("before_timestamp"));
-    if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: T0, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "200000" });
+    if (path === `/pools/${POOL}`) {
+      return poolBody({ pool: POOL, token: TOKEN, createdAt: s.createdAt ?? T0, name: "TEST / SOL", feePercent: "0.25", reserveUsd: s.reserveUsd ?? "200000" });
+    }
     if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "$TEST", name: "Test", supply: "1000000" }) };
-    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(s.hourly.filter((c) => c[0] <= before));
     if (path === `/pools/${POOL}/ohlcv/minute`) {
       minuteQueries.push(url.searchParams);
-      return ohlcvBody(MINUTES.filter((c) => c[0] <= before));
+      return ohlcvBody((s.minutes?.(before - 3_599) ?? []).filter((c) => c[0] <= before));
     }
     if (path === `/pools/${POOL}/trades/range`) {
-      return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), TOKEN, QUOTE), meta: { next_cursor: null } };
+      const from = Date.parse(`${url.searchParams.get("from")}:00Z`);
+      const to = Date.parse(`${url.searchParams.get("to")}:00Z`);
+      tradeQueries.push({ from, to });
+      return { data: s.trades?.(from, to) ?? [], meta: { next_cursor: null } };
     }
     return null;
-  }, NOW);
-  return { deps, minuteQueries };
+  }, s.now ?? NOW);
+  return { deps, minuteQueries, tradeQueries };
 }
+
+const fixture = () =>
+  scene({ hourly: HOURLY, minutes: (h) => (h === hour(3) ? MINUTES : []), trades: (from) => tradesFrom(from, TOKEN, QUOTE) });
 
 describe("a live run", () => {
   test("times a take profit inside an hour on minute candles, prices fills from pool trades, and repeats for free", async () => {
@@ -92,5 +111,67 @@ describe("a live run", () => {
     const { deps } = fixture();
     const outcome = await runStrategy(deps, { strategy: { ...strategy, token: "WIF" }, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     expect(outcome.ok ? null : outcome.error.code).toBe("pool_mismatch");
+  });
+});
+
+describe("a run's bounds", () => {
+  test("prices at most 150 fill times from pool trades and fetches finer candles for at most 300 hours, saying so", async () => {
+    const now = T0 + 31 * 86_400_000;
+    const flat: Candle[] = Array.from({ length: 31 * 24 }, (_, i): Candle => [hour(i), 1, 1, 1, 1, 100]);
+    const { deps, minuteQueries, tradeQueries } = scene({
+      hourly: flat,
+      minutes: (h) => Array.from({ length: 60 }, (_, m): Candle => [h + m * 60, 1, 1, 1, 1, 1]),
+      trades: (from) => tradesFrom(from, TOKEN, QUOTE),
+      now,
+    });
+    const dca: Strategy = { ...strategy, entry: { type: "schedule", every_hours: 1.25 }, exits: [], size: { amount: 10, currency: "USD" }, period: { type: "last_days", days: 30 } };
+    const outcome = await runStrategy(deps, { strategy: dca, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(minuteQueries).toHaveLength(300);
+    expect(tradeQueries).toHaveLength(150);
+    const codes = outcome.result.notes.map((n) => n.code);
+    expect(codes).toContain("zoom_cap");
+    expect(codes).toContain("impact_cap");
+    const fills = outcome.result.trades.flatMap((t) => t.buys);
+    expect(fills.filter((f) => f.impact.method === "pool_trades").length).toBeLessThanOrEqual(150);
+  });
+});
+
+describe("the trades a fill's impact is fitted from", () => {
+  test("a quiet quarter hour falls back to the hour before the fill, never to trades after it", async () => {
+    // Nothing in any 15-minute window; a full hour before each fill holds a dozen minutes of trades.
+    const { deps, tradeQueries } = scene({
+      hourly: HOURLY,
+      minutes: (h) => (h === hour(3) ? MINUTES : []),
+      trades: (from, to) => (to - from >= 30 * 60_000 ? tradesFrom(from, TOKEN, QUOTE) : []),
+    });
+    const outcome = await runStrategy(deps, { strategy, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const fills = outcome.result.trades.flatMap((t) => [...t.buys, ...t.sells]);
+    expect(fills.map((f) => f.impact.method)).toEqual(["pool_trades", "pool_trades"]);
+    expect(outcome.result.notes.find((n) => n.code === "impact_wide_window")?.text).toContain("the hour before");
+    // Each fill reads its quarter hour, then its hour; no window starts at or after a fill.
+    const fillTimes = new Set(fills.map((f) => f.ts));
+    expect(tradeQueries.filter((q) => fillTimes.has(q.from))).toHaveLength(0);
+    expect(tradeQueries.map((q) => q.to - q.from).sort((a, b) => a - b)).toEqual([16 * 60_000, 16 * 60_000, 61 * 60_000, 61 * 60_000]);
+  });
+
+  test("a past period whose last hour was quiet is not taken for a pool that stopped, so today's drained reserve does not value it", async () => {
+    const oct1 = Date.UTC(2026, 9, 1) / 1000;
+    const traded: Candle[] = [
+      ...Array.from({ length: 23 }, (_, i): Candle => [oct1 + i * 3_600, 1, 1.01, 0.99, 1, 100]),
+      ...Array.from({ length: 24 }, (_, i): Candle => [oct1 + (24 + i) * 3_600, 1, 1.01, 0.99, 1, 100]),
+    ];
+    const { deps } = scene({
+      hourly: traded,
+      trades: (from) => tradesFrom(from, TOKEN, QUOTE),
+      reserveUsd: "0.5",
+      createdAt: Date.UTC(2026, 8, 1),
+      now: Date.UTC(2026, 9, 3, 12),
+    });
+    const hold: Strategy = { ...strategy, exits: [], period: { type: "range", from: "2026-10-01", to: "2026-10-01" } };
+    const outcome = await runStrategy(deps, { strategy: hold, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(outcome.result.metrics.pnlPct).toBeGreaterThan(-5);
   });
 });

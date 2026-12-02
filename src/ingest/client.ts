@@ -24,6 +24,11 @@ export interface ClientOptions {
   readonly baseUrl?: string;
   /** Credits this process may spend. The client refuses the call that would exceed it. */
   readonly maxCredits?: number;
+  /**
+   * Credits every process sharing `dbPath` may spend in one UTC month, counted in SQLite so a restart does not reset
+   * it. Unlimited when absent; the count is kept either way.
+   */
+  readonly maxCreditsPerMonth?: number;
   /** Minimum spacing between two network calls. The Analyst plan allows 500 per minute, which is 120 ms. */
   readonly minIntervalMs?: number;
   /** The network. Tests answer from fixtures through it. */
@@ -35,6 +40,8 @@ export interface GetOptions {
   fresh?: boolean | undefined;
   /** Answer from the cache only when the stored page is at most this old. For live figures such as reserves and prices. */
   maxAgeMs?: number | undefined;
+  /** Cancels the call while it waits for its turn. A call already sent is spent and runs to its end. */
+  signal?: AbortSignal | undefined;
 }
 
 export interface CoinGeckoClient {
@@ -81,6 +88,7 @@ function parseBody(text: string): unknown {
 export function openClient(options: ClientOptions): CoinGeckoClient {
   const baseUrl = options.baseUrl ?? BASE_URL;
   const maxCredits = options.maxCredits ?? 250;
+  const maxPerMonth = options.maxCreditsPerMonth ?? Number.POSITIVE_INFINITY;
   const minIntervalMs = options.minIntervalMs ?? 120;
   const send = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
   const redact = (text: string): string => text.split(options.apiKey).join("[redacted]");
@@ -95,14 +103,24 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
       fetched_at INTEGER NOT NULL,
       status     INTEGER NOT NULL,
       body       TEXT    NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS credit_months (
+      month   TEXT    PRIMARY KEY,
+      credits INTEGER NOT NULL
     )
   `);
   const selectPage = db.prepare<PageRow, [string]>(
     "SELECT status, body, fetched_at FROM pages WHERE url = ?",
   );
-  const insertError = db.prepare(
-    "INSERT OR IGNORE INTO pages (url, fetched_at, status, body) VALUES (?, ?, ?, ?)",
-  );
+  // An error never replaces a good page, but a newer error replaces an older one, so a cached 404 ages honestly.
+  const upsertError = db.prepare(`
+    INSERT INTO pages (url, fetched_at, status, body) VALUES (?, ?, ?, ?)
+    ON CONFLICT (url) DO UPDATE SET
+      fetched_at = excluded.fetched_at,
+      status     = excluded.status,
+      body       = excluded.body
+    WHERE pages.status != 200
+  `);
   const upsertOk = db.prepare(`
     INSERT INTO pages (url, fetched_at, status, body) VALUES (?, ?, ?, ?)
     ON CONFLICT (url) DO UPDATE SET
@@ -110,13 +128,34 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
       status     = excluded.status,
       body       = excluded.body
   `);
+  const openMonth = db.prepare("INSERT OR IGNORE INTO credit_months (month, credits) VALUES (?, 0)");
+  // One statement checks and takes the credit, so processes sharing the file cannot both take the last one.
+  const takeMonth = db.prepare("UPDATE credit_months SET credits = credits + 1 WHERE month = ? AND credits < ?");
+  const giveMonth = db.prepare("UPDATE credit_months SET credits = credits - 1 WHERE month = ?");
+  const month = () => new Date().toISOString().slice(0, 7);
 
   let credits = 0;
-  // One turn per call: every caller waits for the previous caller's interval, so concurrent
-  // callers cannot burst past the plan's rate limit.
+  /** Takes one credit before a network call, synchronously, so callers started together cannot all pass the caps. */
+  function reserve(path: string): string {
+    if (credits >= maxCredits) throw new BudgetError(maxCredits, `Credit budget of ${maxCredits} reached. No call was made for ${path}.`);
+    const m = month();
+    openMonth.run(m);
+    if (takeMonth.run(m, maxPerMonth).changes === 0) {
+      throw new BudgetError(maxPerMonth, `This month's CoinGecko budget of ${maxPerMonth.toLocaleString("en-US")} credits is spent. No call was made for ${path}.`);
+    }
+    credits++;
+    return m;
+  }
+  function refund(m: string): void {
+    credits--;
+    giveMonth.run(m);
+  }
+
+  // One turn per call: every caller waits for the previous caller's interval, so concurrent callers cannot burst past
+  // the plan's rate limit. A cancelled call passes its turn on without waiting.
   let turn: Promise<void> = Promise.resolve();
-  function throttle(): Promise<void> {
-    const mine = turn.then(() => Bun.sleep(minIntervalMs));
+  function throttle(signal: AbortSignal | undefined): Promise<void> {
+    const mine = turn.then(() => (signal?.aborted ? undefined : Bun.sleep(minIntervalMs)));
     turn = mine;
     return mine;
   }
@@ -124,22 +163,29 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
   async function get(path: string, params: Query = {}, request: GetOptions = {}): Promise<Page> {
     const url = buildUrl(baseUrl, path, params);
     const hit = request.fresh ? null : selectPage.get(url);
-    const young = hit !== null && (request.maxAgeMs === undefined || Date.now() - hit.fetched_at <= request.maxAgeMs);
-    if (hit && hit.status === 200 && young) {
-      return { url, status: 200, body: parseBody(hit.body), cached: true, fetchedAt: hit.fetched_at, credits: 0 };
-    }
-    if (credits >= maxCredits) {
-      throw new Error(`Credit budget of ${maxCredits} reached. No call was made for ${path}.`);
+    if (hit !== null) {
+      const age = Date.now() - hit.fetched_at;
+      const young = request.maxAgeMs === undefined || age <= request.maxAgeMs;
+      // A 404 is billed, and a caller can ask for a made-up address again and again; ten minutes stops that.
+      const fresh404 = hit.status === 404 && age <= NOT_FOUND_TTL_MS;
+      if ((hit.status === 200 && young) || fresh404) {
+        return { url, status: hit.status, body: parseBody(hit.body), cached: true, fetchedAt: hit.fetched_at, credits: 0 };
+      }
     }
 
     for (let attempt = 0; ; attempt++) {
-      await throttle();
-      credits++;
+      if (request.signal?.aborted) throw cancelled(request.signal);
+      const m = reserve(path);
+      await throttle(request.signal);
+      if (request.signal?.aborted) {
+        refund(m);
+        throw cancelled(request.signal);
+      }
       const res = await send(url, { headers: { "x-cg-pro-api-key": options.apiKey } });
       const text = await res.text();
       const fetchedAt = Date.now();
       if (res.ok) upsertOk.run(url, fetchedAt, res.status, text);
-      else insertError.run(url, fetchedAt, res.status, text);
+      else upsertError.run(url, fetchedAt, res.status, text);
 
       log("coingecko.get", { path, status: res.status, credits, attempt });
       if (res.ok) return { url, status: res.status, body: parseBody(text), cached: false, fetchedAt, credits: attempt + 1 };
@@ -163,35 +209,78 @@ export function openClient(options: ClientOptions): CoinGeckoClient {
   };
 }
 
+/** A cached 404 answers for this long before the address is asked about again. */
+const NOT_FOUND_TTL_MS = 10 * 60_000;
+
+/** The work that asked for the call was stopped before the call was made, so nothing was spent. */
+export class CancelledError extends Error {}
+
+function cancelled(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new CancelledError("The request was cancelled before CoinGecko was called.");
+}
+
 /** What the typed endpoints need from a client: one GET. A metered view and the process client both qualify. */
 export type CoinGeckoGet = Pick<CoinGeckoClient, "get">;
 
 export interface Meter extends CoinGeckoGet {
   /** Credits spent through this view. */
   readonly spent: number;
+  /** Stops the work: calls not yet made throw instead. */
+  abort(reason: Error): void;
+}
+
+export interface MeterOptions {
+  /** Aborting it stops the metered work, as when the client that asked for it disconnects. */
+  readonly signal?: AbortSignal;
+  /** Why a call past the budget is refused, for budgets that are not one request's, such as a client's hour. */
+  readonly message?: string;
 }
 
 /**
  * A view of the client that counts the credits one piece of work spends and refuses calls past `budget`. The process
- * cap protects the plan; this keeps one run or stress test from eating what every other request needs.
+ * cap protects the plan; this keeps one run or stress test from eating what every other request needs. A credit is
+ * taken before the call and given back when the cache answers, so calls started together cannot all pass the check.
+ * Once one call is refused, every call still queued is cancelled.
  */
-export function meter(client: CoinGeckoGet, budget: number): Meter {
+export function meter(client: CoinGeckoGet, budget: number, options: MeterOptions = {}): Meter {
   let spent = 0;
+  const stop = new AbortController();
+  const signals = options.signal === undefined ? [stop.signal] : [stop.signal, options.signal];
+  const signal = AbortSignal.any(signals);
   return {
-    async get(path, params, options) {
-      if (spent >= budget) throw new BudgetError(budget);
-      const page = await client.get(path, params, options);
-      spent += page.credits;
+    async get(path, params, request = {}) {
+      if (signal.aborted) throw cancelled(signal);
+      if (spent >= budget) {
+        const refused = new BudgetError(budget, options.message);
+        stop.abort(refused);
+        throw refused;
+      }
+      spent++;
+      let page: Page;
+      try {
+        page = await client.get(path, params, { ...request, signal: request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]) });
+      } catch (error) {
+        // Thrown before the network call, so the credit was never spent.
+        spent--;
+        throw error;
+      }
+      spent += page.credits - 1;
       return page;
     },
     get spent() {
       return spent;
     },
+    abort(reason) {
+      stop.abort(reason);
+    },
   };
 }
 
 export class BudgetError extends Error {
-  constructor(readonly budget: number) {
-    super(`This request reached its budget of ${budget.toLocaleString("en-US")} CoinGecko credits.`);
+  constructor(
+    readonly budget: number,
+    message = `This request reached its budget of ${budget.toLocaleString("en-US")} CoinGecko credits.`,
+  ) {
+    super(message);
   }
 }

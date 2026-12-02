@@ -12,11 +12,23 @@ const port = Number(process.env.PORT ?? 8787);
 const dbPath = "data/coingecko.sqlite";
 mkdirSync(dirname(dbPath), { recursive: true });
 
-const api = openClient({ dbPath, apiKey: readApiKey(process.env), maxCredits: Number(process.env.MAX_CREDITS_PER_PROCESS ?? 20_000) });
+const api = openClient({
+  dbPath,
+  apiKey: readApiKey(process.env),
+  maxCredits: Number(process.env.MAX_CREDITS_PER_PROCESS ?? 20_000),
+  maxCreditsPerMonth: Number(process.env.MAX_CREDITS_PER_MONTH ?? 300_000),
+});
 const store = openSavedStore(dbPath);
+const publicUrl = process.env.PUBLIC_URL || null;
 const app = createApp(
-  { api, store, dbPath, now: Date.now, publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}` },
-  { skill: await Bun.file("skill/SKILL.md").text(), jupiter: jupiterRoutes({ apiKey: process.env.JUPITER_API_KEY || null }) },
+  { api, store, dbPath, now: Date.now, publicUrl: publicUrl ?? `http://localhost:${port}` },
+  {
+    skill: await Bun.file("skill/SKILL.md").text(),
+    jupiter: jupiterRoutes({ apiKey: process.env.JUPITER_API_KEY || null }),
+    publicOrigin: publicUrl === null ? null : new URL(publicUrl).origin,
+    // Fly sets FLY_APP_NAME on its machines, and only behind Fly's proxy is fly-client-ip the caller's address.
+    trustFlyClientIp: Boolean(process.env.FLY_APP_NAME),
+  },
 );
 
 // On a host without the systemd timer, RECORDER=1 keeps the stress universe growing from inside this process. Two
@@ -40,14 +52,16 @@ function spa(request: Request): Response {
   });
 }
 
+const withIp = (request: Request, server: Bun.Server<undefined>) => app.fetch(request, { ip: server.requestIP(request)?.address });
+
 Bun.serve({
   port,
-  // Runs and stress tests stream for longer than Bun's default 10 seconds of quiet between events.
-  idleTimeout: 255,
+  // Streams send a comment every 15 seconds; this only has to outlast that.
+  idleTimeout: 60,
   routes: {
-    "/api/*": app.fetch,
-    "/mcp": app.fetch,
-    "/skill.md": app.fetch,
+    "/api/*": withIp,
+    "/mcp": withIp,
+    "/skill.md": withIp,
     "/*": spa,
   },
 });
