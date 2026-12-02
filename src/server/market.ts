@@ -3,8 +3,7 @@
  * candles, and the SOL price for SOL sizes.
  */
 import type { Candle } from "../core/result";
-import type { Period, Strategy } from "../core/strategy";
-import { timeline } from "../engine";
+import type { Period } from "../core/strategy";
 import type { Market, Timeline, Zoom, ZoomRequest } from "../engine/api";
 import type { CoinGeckoGet } from "../ingest/client";
 import { poolOhlcv, poolOhlcvBetween, tokenAddress, tokenPools, type ApiResult, type PoolAddress } from "../ingest/coingecko";
@@ -126,14 +125,17 @@ export interface Simulated {
   readonly unzoomed: number;
 }
 
-/** Calls `timeline` until it answers `done`, fetching every hour it asks for, eight at a time. */
-export async function simulate(api: CoinGeckoGet, pool: PoolAddress, strategy: Strategy, base: Omit<Market, "zoom">): Promise<Simulated> {
+/**
+ * Calls `decide` until it answers `done`, fetching every hour it asks for, eight at a time. `decide` is a rule's
+ * `timeline` or a script's, so both run on the same zoom loop.
+ */
+export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (market: Market) => Timeline, base: Omit<Market, "zoom">): Promise<Simulated> {
   const zoom = new Map<number, Zoom>();
   const market: Market = { ...base, zoom };
   let minute = 0;
   let second = 0;
   let unzoomed = 0;
-  let answer = timeline(strategy, market);
+  let answer = decide(market);
   while (answer.kind === "zoom") {
     const fresh = answer.requests.filter((r) => (r.timing === "minute" ? zoom.get(r.hour)?.minute : zoom.get(r.hour)?.second) == null);
     // Each round asks only for a timing not yet fetched, so a repeat means the loop would never end.
@@ -150,7 +152,7 @@ export async function simulate(api: CoinGeckoGet, pool: PoolAddress, strategy: S
       if (r.timing === "minute") minute++;
       else second++;
     }
-    answer = timeline(strategy, market);
+    answer = decide(market);
   }
   return { answer, market, zoomed: { minute, second }, unzoomed };
 }

@@ -1,17 +1,21 @@
 /**
  * One run on live CoinGecko data: the pool's hourly candles over the period, minute and 15-second candles where a
  * trigger lands inside an hour, the pool's own trades near every swap for its price impact, and the result stored
- * under an id that names the work, so asking again spends nothing.
+ * under an id that names the work, so asking again spends nothing. A run's plan is a rule the parser read or a script
+ * a model wrote, and both go through the same zoom loop, quote and ledger.
  */
 import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
-import type { Defaulted, Strategy } from "../core/strategy";
-import { fitPoolDepth, ledger, makeQuote, mergeNotes, type PoolTrade } from "../engine";
-import type { Intent } from "../engine/api";
+import type { Defaulted, Period, Plan, Script } from "../core/strategy";
+import { fitPoolDepth, ledger, makeQuote, mergeNotes, timeline, type PoolTrade } from "../engine";
+import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
+import { scriptTimelineFn, SCRIPT_HISTORY_HOURS } from "../script/adapter";
+import { ScriptError } from "../script/error";
+import { loadQuickJS } from "../script/sandbox";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import {
@@ -43,7 +47,7 @@ const WIDE_WINDOW_MS = 60 * 60_000;
 const LIVE_MS = 10 * 60_000;
 
 export interface RunRequest {
-  readonly strategy: Strategy;
+  readonly plan: Plan;
   readonly defaulted: readonly Defaulted[];
   readonly pool: PoolAddress;
 }
@@ -54,15 +58,19 @@ const plural = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? "" :
 const its = (n: number) => (n === 1 ? "its" : "their");
 const day = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const bare = (s: string) => s.trim().replace(/^\$/, "").toUpperCase();
+const sha = (value: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 20);
 
-/** A name for the work: the same strategy on the same pool over the same hours by the same engine is the same run. */
-export function runId(strategy: Strategy, pool: string, period: { from: number; to: number }): string {
-  return new Bun.CryptoHasher("sha256").update(JSON.stringify({ strategy, pool, period, engine: ENGINE })).digest("hex").slice(0, 20);
+/** A name for the work: the same plan on the same pool over the same hours by the same engine is the same run. */
+export function runId(plan: Plan, pool: string, period: { from: number; to: number }): string {
+  return sha({ plan, pool, period, engine: ENGINE });
 }
+
+/** A name for a posted script. It hashes the parsed script, so posting the same script twice gives the same id. */
+export const scriptId = (script: Script): string => sha(script);
 
 /** The stored run, parsed. Null when the id is unknown, or when it was stored in a shape this server no longer reads. */
 function storedRun(deps: Pick<ServerDeps, "store">, id: string): RunResult | null {
-  const text = deps.store.get(id);
+  const text = deps.store.get("run", id);
   if (text === null) return null;
   const parsed = RunResultSchema.safeParse(JSON.parse(text));
   return parsed.success ? parsed.data : null;
@@ -110,12 +118,13 @@ async function tradesNear(api: CoinGeckoGet, pool: PoolAddress, ts: number, nowM
 export const MAX_TRADE_PRICED = 150;
 
 /** `signal` aborts the run's calls not yet made, as when the client that asked for it disconnects. */
-export async function runStrategy(deps: ServerDeps, request: RunRequest, onProgress: (progress: Progress) => void, signal?: AbortSignal): Promise<RunOutcome> {
+export async function runPlan(deps: ServerDeps, request: RunRequest, onProgress: (progress: Progress) => void, signal?: AbortSignal): Promise<RunOutcome> {
   const api = meter(deps.api, RUN_BUDGET, signal === undefined ? {} : { signal });
   const emit = (p: Omit<Progress, "type">) => onProgress({ type: "progress", ...p });
   try {
     return await run(deps, api, request, emit);
   } catch (error) {
+    if (error instanceof ScriptError) return fail("script_error", error.message);
     if (error instanceof BudgetError && error.rateLimited) return fail("rate_limited", error.message);
     if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
@@ -123,7 +132,8 @@ export async function runStrategy(deps: ServerDeps, request: RunRequest, onProgr
 }
 
 async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: Omit<Progress, "type">) => void): Promise<RunOutcome> {
-  const { strategy, defaulted, pool } = request;
+  const { plan, defaulted, pool } = request;
+  const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
   const nowMs = deps.now();
   // Creation, fee and name never change, so any stored answer resolves the period and finds a stored run for free.
   const known = await poolDetail(api, { pool });
@@ -131,9 +141,9 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     return known.status === 404 ? fail("token_not_found", `CoinGecko has no Solana pool ${pool}.`) : fail("upstream", `CoinGecko answered ${known.status} for the pool.`);
   }
   const createdAt = known.data.info.createdAt ?? 0;
-  const span = resolvePeriod(strategy.period, createdAt, nowMs);
+  const span = resolvePeriod(period, createdAt, nowMs);
   if (span === null) return fail("no_data", "The period ends before the pool was created, so there is nothing to run on.");
-  const id = runId(strategy, pool, { from: span.from, to: span.to });
+  const id = runId(plan, pool, { from: span.from, to: span.to });
   const stored = storedRun(deps, id);
   if (stored !== null) {
     emit({ step: "simulate", text: "This exact run is stored, so it loaded without a call to CoinGecko" });
@@ -146,9 +156,8 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   ]);
   const poolInfo = must(detail, "the pool").info;
   const coin = must(token, "the token");
-  const named = bare(strategy.token);
-  if (named !== bare(coin.symbol) && named !== coin.name.trim().toUpperCase() && strategy.token.trim() !== coin.token) {
-    return fail("pool_mismatch", `${poolInfo.name} trades ${bare(coin.symbol)}, not ${strategy.token}.`);
+  if (bare(named) !== bare(coin.symbol) && bare(named) !== coin.name.trim().toUpperCase() && named.trim() !== coin.token) {
+    return fail("pool_mismatch", `${poolInfo.name} trades ${bare(coin.symbol)}, not ${named}.`);
   }
   const info: TokenInfo = {
     address: coin.token,
@@ -163,8 +172,10 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const liquidity = poolInfo.liquidityUsd;
   emit({ step: "token", text: `Found ${info.symbol}'s pool ${poolInfo.name} on ${poolInfo.dex}${liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}` });
 
-  // Lookback rules read hours before the period; the engine finds them in the same array.
-  const lookback = strategy.entry.type === "drop_from_high" ? strategy.entry.lookback_hours : strategy.entry.type === "rise_within" ? strategy.entry.within_hours : 0;
+  // Lookback rules read hours before the period, and a script's indicators read its history. The walk finds both in
+  // the same array.
+  const entry = plan.kind === "rule" ? plan.strategy.entry : null;
+  const lookback = entry?.type === "drop_from_high" ? entry.lookback_hours : entry?.type === "rise_within" ? entry.within_hours : plan.kind === "script" ? SCRIPT_HISTORY_HOURS : 0;
   const loadFrom = Math.max(Math.floor(createdAt / HOUR_MS) * HOUR, span.from - Math.ceil(lookback) * HOUR);
   const hourly = await hourlyCandles(api, pool, loadFrom, span.to);
   const candles: Candle[] = hourly.filter((c) => c[0] >= span.from && c[0] < span.to);
@@ -177,7 +188,8 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   });
 
   const supply = coin.totalSupply === null ? null : { tokens: coin.totalSupply, kind: "total" as const };
-  const sim = await simulate(api, pool, strategy, { from: span.from, to: span.to, hourly, supply });
+  const decide: (market: Market) => Timeline = plan.kind === "rule" ? (m) => timeline(plan.strategy, m) : scriptTimelineFn(await loadQuickJS(), plan.script.source);
+  const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply });
   emit({
     step: "zoom",
     text:
@@ -219,8 +231,8 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const stoppedMs = tradingStopped(candles, fetched.map((f) => f.window)) ?? lastEndMs;
   const end = endsOnReserve && liquidity !== null ? { end: { liquidityUsd: liquidity, fromMs: stoppedMs } } : {};
   const quote = makeQuote({ feeBps: poolInfo.feeBps, trades, liquidityUsd: liquidity, ...end });
-  const solUsd = strategy.size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
-  const books = ledger(strategy, intents, sim.market, quote, solUsd);
+  const solUsd = size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
+  const books = ledger(size, intents, sim.market, quote, solUsd);
   emit({ step: "simulate", text: `Simulated ${plural(books.metrics.trades, "trade")} over ${plural(candles.length, "hour")}` });
 
   const fills = books.trades.flatMap((t) => [...t.buys, ...t.sells]);
@@ -269,7 +281,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     id,
     engine: ENGINE,
     createdAt: nowMs,
-    strategy,
+    plan,
     defaulted,
     token: info,
     period: { from: span.from * 1000, to: span.to * 1000 },
@@ -281,12 +293,12 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     notes,
     credits: api.spent,
   };
-  deps.store.put(id, result);
+  deps.store.put("run", id, result);
   return { ok: true, result };
 }
 
 /** Hourly candles for the chart before a run, over the period as a run would resolve it. */
-export async function previewCandles(deps: ServerDeps, pool: PoolAddress, period: Strategy["period"]): Promise<Candle[]> {
+export async function previewCandles(deps: ServerDeps, pool: PoolAddress, period: Period): Promise<Candle[]> {
   const known = must(await poolDetail(deps.api, { pool }), "the pool");
   const span = resolvePeriod(period, known.info.createdAt ?? 0, deps.now());
   return span === null ? [] : hourlyCandles(deps.api, pool, span.from, span.to);

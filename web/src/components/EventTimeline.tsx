@@ -1,6 +1,6 @@
 /** "What happened": the run as a timeline of plain sentences, every one of them taken from the RunResult. */
 import { useMemo, type ReactNode } from "react";
-import type { RunResult } from "../../../src/core/result";
+import type { Fill, FillReason, RunResult } from "../../../src/core/result";
 import { compactUsd, pct, priceText } from "../../../src/core/format";
 import { valueAt } from "../chart";
 import { runFacts } from "../runFacts";
@@ -20,12 +20,20 @@ interface Event {
 /** Events at the same moment: what happened, then what is still held, the notes, and the period end last. */
 const TIE_ORDER: Record<Event["kind"], number> = { start: 0, buy: 0, sell: 0, stop: 0, low: 0, skip: 0, held: 1, note: 2, end: 3 };
 
-const REASON: Record<string, string> = {
+const REASON: Record<FillReason, string> = {
   entry: "Entry", schedule: "Scheduled buy", take_profit: "Take profit", stop: "Stop", trailing_stop: "Trailing stop", time: "Time exit", period_end: "Marked at the end",
+  signal: "Market order",
 };
 
+/** How a fill was timed. The fill's own text already names a script order's tag, such as "(rsi under 30)". */
+function timing(f: Fill): string {
+  const signal = f.reason === "signal" ? " · A market order from the script fills at the open of the next hour" : "";
+  return `Timed with ${f.timing} candles${signal}${f.gap ? " · The price gapped through the level, so the fill took the candle's open" : ""}`;
+}
+
 function entryWaiting(r: RunResult): string {
-  const e = r.strategy.entry;
+  if (r.plan.kind === "script") return " The script checks every closed hour.";
+  const e = r.plan.strategy.entry;
   switch (e.type) {
     case "price": return e.op === "<=" ? ` Waiting for the price to drop to $${priceText(e.usd)}.` : e.op === ">=" ? ` Waiting for the price to rise to $${priceText(e.usd)}.` : ` Waiting for a touch of $${priceText(e.usd)}.`;
     case "market_cap": return ` Waiting for a ${compactUsd(e.usd)} market cap.`;
@@ -56,7 +64,7 @@ function events(r: RunResult): Event[] {
         key: `b${f.ts}-${f.marketPrice}`, ts: f.ts, kind: "buy", when: stamp(f.ts),
         text: <>{f.text}. <b>Bought {int(f.tokens)} {sym} at {dollars(f.avgPrice)}.</b></>,
         costs: <><span className="cost">Fee {usd(f.feeUsd)}</span><span className="cost">Impact {usd(f.impactUsd)}</span></>,
-        how: <>{impactHow(r, f)} · Timed with {f.timing} candles{f.gap && " · The price gapped through the level, so the fill took the candle's open"}. <Credit kind="data" /></>,
+        how: <>{impactHow(r, f)} · {timing(f)}. <Credit kind="data" /></>,
       });
     }
     for (const f of tr.sells) {
@@ -64,7 +72,7 @@ function events(r: RunResult): Event[] {
       const stop = f.reason === "stop" || f.reason === "trailing_stop";
       out.push({
         key: `s${f.ts}-${f.marketPrice}`, ts: f.ts, kind: stop ? "stop" : "sell", when: stamp(f.ts),
-        text: <>{f.text}. <b>Sold {int(f.tokens)} {sym} at {dollars(f.avgPrice)}. {REASON[f.reason] ?? "Exit"}.</b></>,
+        text: <>{f.text}. <b>Sold {int(f.tokens)} {sym} at {dollars(f.avgPrice)}. {REASON[f.reason]}.</b></>,
         costs: (
           <>
             <span className="cost">Fee {usd(f.feeUsd)}</span><span className="cost">Impact {usd(f.impactUsd)}</span>
@@ -72,7 +80,7 @@ function events(r: RunResult): Event[] {
             {closing && <span className={`cost res ${tr.pnlUsd < 0 ? "neg" : ""}`}>{signedUsd(tr.pnlUsd)} ({pct(tr.pnlPct)})</span>}
           </>
         ),
-        how: <>{impactHow(r, f)} · Timed with {f.timing} candles{f.gap && " · The price gapped through the level, so the fill took the candle's open"}{f.ambiguous && " · The take profit and the stop both sat inside this candle. The stop won"}. <Credit kind="data" /></>,
+        how: <>{impactHow(r, f)} · {timing(f)}{f.ambiguous && " · The take profit and the stop both sat inside this candle. The stop won"}. <Credit kind="data" /></>,
       });
     }
   }

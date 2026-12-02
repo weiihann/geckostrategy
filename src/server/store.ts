@@ -1,11 +1,14 @@
 import { Database } from "bun:sqlite";
 
-/** Finished runs, kept so a reload of `/?run=<id>&say=<sentence>` reopens the lab on the same result. */
+/** `run`: a finished run, so a reload of `/?run=<id>&say=<sentence>` reopens it. `script`: a script a run can name. */
+export type SavedKind = "run" | "script";
+
+/** Finished runs and posted scripts, each under an id that hashes what it holds. */
 export interface SavedStore {
-  /** The run's JSON text as stored, or null. Callers parse it with zod. */
-  get(id: string): string | null;
-  /** Idempotent: the same id always holds the same run, so a second write replaces it with an equal one. */
-  put(id: string, value: unknown): void;
+  /** The JSON text as stored, or null. Callers parse it with zod. */
+  get(kind: SavedKind, id: string): string | null;
+  /** Idempotent: the same id always holds the same value, so a second write replaces it with an equal one. */
+  put(kind: SavedKind, id: string, value: unknown): void;
   close(): void;
 }
 
@@ -22,12 +25,12 @@ export function openSavedStore(path: string): SavedStore {
       PRIMARY KEY (kind, key)
     )
   `);
-  const select = db.prepare<{ body: string }, [string]>("SELECT body FROM saved WHERE kind = 'run' AND key = ?");
-  const upsert = db.prepare("INSERT OR REPLACE INTO saved (kind, key, saved_at, body) VALUES ('run', ?, ?, ?)");
+  const select = db.prepare<{ body: string }, [SavedKind, string]>("SELECT body FROM saved WHERE kind = ? AND key = ?");
+  const upsert = db.prepare("INSERT OR REPLACE INTO saved (kind, key, saved_at, body) VALUES (?, ?, ?, ?)");
   return {
-    get: (id) => select.get(id)?.body ?? null,
-    put: (id, value) => {
-      upsert.run(id, Date.now(), JSON.stringify(value));
+    get: (kind, id) => select.get(kind, id)?.body ?? null,
+    put: (kind, id, value) => {
+      upsert.run(kind, id, Date.now(), JSON.stringify(value));
     },
     close: () => db.close(),
   };

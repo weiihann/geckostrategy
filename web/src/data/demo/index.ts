@@ -1,14 +1,16 @@
 /**
  * The demo DataSource. It runs the real engine in the browser on CoinGecko candles bundled at build time, so every
- * example and every edit is a real computation on real history. Where the demo is simpler than the server, the
+ * example and every edit is a real computation on real history. A script runs in the same QuickJS sandbox as on the
+ * server, loaded on the first script run so a rule never downloads it. Where the demo is simpler than the server, the
  * result carries a note that says so: hourly timing, impact from pool liquidity, a fixed set of tokens.
  */
 import type { Progress } from "../../../../src/core/api";
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
-import type { Period, Strategy } from "../../../../src/core/strategy";
+import type { Period, Plan, Size } from "../../../../src/core/strategy";
 import { ledger, makeQuote, mergeNotes, timeline } from "../../../../src/engine";
-import type { Intent, Ledger, Market, QuoteFn, Zoom } from "../../../../src/engine/api";
+import type { Intent, Ledger, Market, QuoteFn, Timeline, Zoom } from "../../../../src/engine/api";
+import { ScriptError } from "../../../../src/script/error";
 import type { DataSource } from "../source";
 import { bundle, unpackCandles, type BundledToken } from "./bundle";
 import { defaultStore, type RunStore } from "./store";
@@ -94,20 +96,40 @@ interface Simulation {
   readonly zoomed: number;
 }
 
-/** Calls `timeline` until it answers `done`, answering every zoom with no finer candles, then `ledger`. */
-function simulate(strategy: Strategy, span: Span, hourly: readonly Candle[], supply: Market["supply"], quote: QuoteFn, solUsd: (ts: number) => number): Simulation {
+/** Calls `decide` until it answers `done`, answering every zoom with no finer candles, then `ledger`. */
+function simulate(
+  decide: (market: Market) => Timeline,
+  size: Size,
+  span: Span,
+  hourly: readonly Candle[],
+  supply: Market["supply"],
+  quote: QuoteFn,
+  solUsd: (ts: number) => number,
+): Simulation {
   const zoom = new Map<number, Zoom>();
   const market: Market = { from: span.from, to: span.to, hourly, zoom, supply };
-  let answer = timeline(strategy, market);
+  let answer = decide(market);
   while (answer.kind === "zoom") {
     const fresh = answer.requests.filter((r) => !zoom.has(r.hour));
     // An hour answered once with no candles is decided on the hour, so asking again would never end.
     if (fresh.length === 0) throw new Error("The engine asked again for hours it was told have no finer candles.");
     for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
-    answer = timeline(strategy, market);
+    answer = decide(market);
   }
-  const books = ledger(strategy, answer.intents, market, quote, solUsd);
+  const books = ledger(size, answer.intents, market, quote, solUsd);
   return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
+}
+
+/**
+ * How the plan decides, and the hours it reads. A script loads the sandbox on first use and reads the history its
+ * toolkit promises before the period.
+ */
+async function decider(plan: Plan, span: Span, hourly: readonly Candle[]): Promise<{ decide: (market: Market) => Timeline; hourly: readonly Candle[] }> {
+  if (plan.kind === "rule") return { decide: (m) => timeline(plan.strategy, m), hourly };
+  // Dynamic, so the QuickJS chunk and its 503 KB of wasm load only when a script runs.
+  const [{ scriptTimelineFn, SCRIPT_HISTORY_HOURS }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
+  const from = span.from - SCRIPT_HISTORY_HOURS * HOUR;
+  return { decide: scriptTimelineFn(await loadQuickJS(), plan.script.source), hourly: hourly.filter((c) => c[0] >= from) };
 }
 
 /** A short random id for the lab URL. */
@@ -177,17 +199,17 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       return span ? candlesIn(span, candles) : [];
     },
 
-    async run({ strategy, defaulted, pool }, onProgress): Promise<RunOutcome> {
+    async run({ plan, defaulted, pool }, onProgress): Promise<RunOutcome> {
       const emit = pacer(onProgress, paceMs);
+      const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
       const token = await tokenByPool(pool);
       if (!token) {
         const symbols = (await bundle.tokens()).map((t) => t.info.symbol).join(", ");
         return { ok: false, error: { code: "token_not_found", message: `The demo bundles CoinGecko history for ${symbols} only.` } };
       }
       const { info } = token;
-      const named = normalized(strategy.token);
-      if (named !== info.symbol.toUpperCase() && named !== info.name.toUpperCase() && strategy.token.trim() !== info.address) {
-        return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${strategy.token}.` } };
+      if (normalized(named) !== info.symbol.toUpperCase() && normalized(named) !== info.name.toUpperCase() && named.trim() !== info.address) {
+        return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${named}.` } };
       }
       const liquidity = info.pool.liquidityUsd;
       const { depth } = token;
@@ -210,12 +232,12 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       });
 
       const [manifest, file, solFile] = await Promise.all([bundle.manifest(), bundle.candles(token.id), bundle.candles("sol")]);
-      const hourly = unpackCandles(file);
-      const span = resolvePeriod(strategy.period, hourly, manifest.asOf / 1000);
+      const all = unpackCandles(file);
+      const span = resolvePeriod(period, all, manifest.asOf / 1000);
       if (!span) {
         return { ok: false, error: { code: "no_data", message: `The bundle has no ${info.symbol} candles in that period.` } };
       }
-      const candles = candlesIn(span, hourly);
+      const candles = candlesIn(span, all);
       await emit({
         step: "candles",
         text: `Loaded ${plural(candles.length, "hourly candle")}, ${dayFormat.format(span.from * 1000)} to ${dayFormat.format(span.to * 1000)}`,
@@ -223,7 +245,15 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         total: candles.length,
       });
 
-      const sim = simulate(strategy, span, hourly, supplyOf(info.supply), pricing.quote, solPrice(unpackCandles(solFile)));
+      const { decide, hourly } = await decider(plan, span, all);
+      let sim: Simulation;
+      try {
+        sim = simulate(decide, size, span, hourly, supplyOf(info.supply), pricing.quote, solPrice(unpackCandles(solFile)));
+      } catch (error) {
+        // A script's own failure is an outcome the model loop can repair. Anything else is a bug.
+        if (error instanceof ScriptError) return { ok: false, error: { code: "script_error", message: error.message } };
+        throw error;
+      }
       await emit({
         step: "zoom",
         text:
@@ -252,7 +282,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         id: newId(),
         engine: ENGINE,
         createdAt: Date.now(),
-        strategy,
+        plan,
         defaulted,
         token: info,
         period: { from: span.from * 1000, to: span.to * 1000 },

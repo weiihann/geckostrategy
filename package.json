@@ -11,9 +11,11 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "hono": "^4.13.23",
     "lightweight-charts": "^5.3.0",
     "lucide-react": "^1.85.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4"

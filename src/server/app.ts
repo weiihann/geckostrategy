@@ -1,16 +1,18 @@
 /** The HTTP routes in src/core/api.ts. */
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { Health, PreviewResponse, Progress, RunEvent, TokensResponse } from "../core/api";
-import { decodeParam, PeriodSchema, StrategySchema } from "../core/strategy";
+import type { Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse } from "../core/api";
+import type { RunOutcome } from "../core/result";
+import { decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
 import { BudgetError, CancelledError } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
 import { log } from "../ingest/log";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import { clientLimits, DEFAULT_LIMITS, type LimitOptions } from "./limits";
-import { previewCandles, runStrategy } from "./run";
+import { previewCandles, runPlan, scriptId } from "./run";
 import { DefaultedSchema } from "./schemas";
 import { searchTokens } from "./tokens";
 
@@ -31,6 +33,8 @@ type AppContext = Context<{ Bindings: Bindings }>;
 type RunOutcomeEvent = Extract<RunEvent, { type: "outcome" }>;
 
 const HEARTBEAT_MS = 15_000;
+/** A script's source is at most 16,000 characters, so a body past this is not a script. */
+const MAX_SCRIPT_BYTES = 32 * 1024;
 
 /**
  * Streams a run's progress as it happens and the outcome last, each as one JSON `message` event, with a comment every
@@ -107,6 +111,37 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return c.json({ candles: await previewCandles(scoped(ip), pool.data, period) } satisfies PreviewResponse);
   });
 
+  // Idempotent: the id hashes the script, so posting it again stores nothing new.
+  app.post(
+    "/api/scripts",
+    bodyLimit({ maxSize: MAX_SCRIPT_BYTES, onError: (c) => c.json({ error: `A script is at most ${MAX_SCRIPT_BYTES / 1024} KB.` }, 413) }),
+    async (c) => {
+      const body: unknown = await c.req.json().catch(() => undefined);
+      const script = ScriptSchema.safeParse(body);
+      if (!script.success) {
+        const issue = script.error.issues[0];
+        return c.json({ error: `The body is not a script${issue === undefined ? "" : `: ${issue.path.join(".") || "body"} ${issue.message}`}.` }, 400);
+      }
+      const id = scriptId(script.data);
+      deps.store.put("script", id, script.data);
+      return c.json({ id } satisfies ScriptSaved);
+    },
+  );
+
+  /** The plan a run link names: a rule in `s`, or a posted script's id in `script`. */
+  const planOf = (c: AppContext): Plan | RunOutcome => {
+    const id = c.req.query("script");
+    if (id === undefined) {
+      const strategy = decodeParam(c.req.query("s") ?? "", StrategySchema);
+      if (strategy === null) return { ok: false, error: { code: "invalid_strategy", message: "The strategy in the link does not decode to a valid strategy." } };
+      return { kind: "rule", strategy };
+    }
+    const text = deps.store.get("script", id);
+    const script = text === null ? null : ScriptSchema.safeParse(JSON.parse(text));
+    if (script === null || !script.success) return { ok: false, error: { code: "invalid_strategy", message: "No script with that id. Post it to /api/scripts first." } };
+    return { kind: "script", script: script.data };
+  };
+
   app.get("/api/run", (c) => {
     const ip = ipOf(c);
     const slot = limits.admit(ip);
@@ -118,20 +153,19 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
       }));
     }
     return streamRun(c, heartbeatMs, slot.release, async (onProgress, signal) => {
-      const strategy = decodeParam(c.req.query("s") ?? "", StrategySchema);
+      const plan = planOf(c);
       const defaulted = DefaultedSchema.array().safeParse((c.req.query("d") ?? "").split(",").filter((x) => x !== ""));
       const pool = poolAddress.safeParse(c.req.query("pool") ?? "");
-      if (strategy === null || !defaulted.success) {
-        return { type: "outcome", outcome: { ok: false, error: { code: "invalid_strategy", message: "The strategy in the link does not decode to a valid strategy." } } };
-      }
+      if ("ok" in plan) return { type: "outcome", outcome: plan };
+      if (!defaulted.success) return { type: "outcome", outcome: { ok: false, error: { code: "invalid_strategy", message: "The defaults in the link are not valid." } } };
       if (!pool.success) return { type: "outcome", outcome: { ok: false, error: { code: "token_not_found", message: "pool must be a Solana pool address." } } };
-      return { type: "outcome", outcome: await runStrategy(scoped(ip), { strategy, defaulted: defaulted.data, pool: pool.data }, onProgress, signal) };
+      return { type: "outcome", outcome: await runPlan(scoped(ip), { plan, defaulted: defaulted.data, pool: pool.data }, onProgress, signal) };
     });
   });
 
   // The lab reopens a run from `/?run=<id>&say=<sentence>` by loading it here.
   app.get("/api/runs/:id", (c) => {
-    const text = deps.store.get(c.req.param("id"));
+    const text = deps.store.get("run", c.req.param("id"));
     return text === null ? c.json({ error: "No run with that id." }, 404) : c.body(text, 200, { "content-type": "application/json; charset=utf-8" });
   });
 

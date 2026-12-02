@@ -8,7 +8,7 @@ import { ledger } from "./ledger";
 import { mergeNotes } from "./notes";
 
 /** The timeline's intents on hourly candles alone, then the books under `quote`. */
-const books = (s: Strategy, m: Market, quote: QuoteFn = free) => ledger(s, run(s, m).intents, m, quote, solAt20);
+const books = (s: Strategy, m: Market, quote: QuoteFn = free) => ledger(s.size, run(s, m).intents, m, quote, solAt20);
 
 /** No impact, and a fee of `pct` percent of the swap's USD. */
 const feePct =
@@ -195,7 +195,7 @@ describe("ledger", () => {
     const s = strategy({ type: "at_start" }, exits);
     const m = market(hours([candle(1, 1.05, 0.98, 1), candle(0.8, 2.1, 0.75, 2)]));
     const t = run(s, m);
-    const l = ledger(s, t.intents, m, sellsTooBig, solAt20);
+    const l = ledger(s.size, t.intents, m, sellsTooBig, solAt20);
     expect(l.trades.map((x) => x.open)).toEqual([true]);
     expect(l.skips.map((x) => x.cause)).toEqual(causes);
     expect(l.notes.map((n) => n.code)).toEqual(ledgerNotes);

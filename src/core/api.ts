@@ -3,15 +3,18 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
 /**
  * The HTTP contract between the server and the web app. `encodeParam` in strategy.ts writes the s and period values.
  *
- * GET /api/health                                             -> Health
- * GET /api/tokens?q=<symbol, name or mint>                    -> TokensResponse
- * GET /api/preview?pool=<address>&period=<encodeParam(period)> -> PreviewResponse, hourly candles for the chart before a run
- * GET /api/run?s=<encodeParam(strategy)>&d=<defaulted, comma separated>&pool=<address>
- *                                                             -> text/event-stream of RunEvent, ending with the outcome
- * GET /api/runs/:id                                           -> RunResult, 404 when unknown
+ * GET  /api/health                                             -> Health
+ * GET  /api/tokens?q=<symbol, name or mint>                    -> TokensResponse
+ * GET  /api/preview?pool=<address>&period=<encodeParam(period)> -> PreviewResponse, hourly candles for the chart before a run
+ * POST /api/scripts  body: Script (ScriptSchema in strategy.ts) -> ScriptSaved. Idempotent: the id hashes the script.
+ * GET  /api/run?s=<encodeParam(strategy)>&d=<defaulted, comma separated>&pool=<address>
+ * GET  /api/run?script=<ScriptSaved id>&d=<defaulted>&pool=<address>
+ *                                                              -> text/event-stream of RunEvent, ending with the outcome
+ * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
  *
  * Each stream event is the default `message` event, with one JSON object as its data.
  * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
+ * A model key never reaches the server: the browser asks the model, then posts the script it wrote.
  */
 
 export interface Health {
@@ -28,7 +31,12 @@ export interface PreviewResponse {
   readonly candles: readonly Candle[];
 }
 
-export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate";
+export interface ScriptSaved {
+  readonly id: string;
+}
+
+/** `write` and `fix` happen in the browser while a model writes or repairs a script; the server sends the rest. */
+export type ProgressStep = "write" | "fix" | "token" | "candles" | "zoom" | "costs" | "simulate";
 
 /** A step the UI shows while a run works, such as "Loaded 2,160 hourly candles". */
 export interface Progress {

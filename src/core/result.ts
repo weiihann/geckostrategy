@@ -1,4 +1,4 @@
-import type { Strategy, Defaulted } from "./strategy";
+import type { Defaulted, Plan } from "./strategy";
 
 /** `[unix seconds, open, high, low, close, volume]`, prices in USD, oldest first. */
 export type Candle = readonly [number, number, number, number, number, number];
@@ -39,7 +39,8 @@ export interface TokenCandidate {
   readonly pool: PoolInfo;
 }
 
-export type FillReason = "entry" | "schedule" | "take_profit" | "stop" | "trailing_stop" | "time" | "period_end";
+/** `signal`: a script's market order, filled at the next open. A script's resting orders use the other reasons. */
+export type FillReason = "entry" | "schedule" | "take_profit" | "stop" | "trailing_stop" | "time" | "period_end" | "signal";
 
 /** How the engine priced a fill's impact. */
 export type ImpactMethod =
@@ -52,6 +53,8 @@ export interface Fill {
   /** Unix milliseconds. */
   readonly ts: number;
   readonly reason: FillReason;
+  /** The name a script gave the order, such as "rsi-exit". Absent for rules and for untagged orders. */
+  readonly tag?: string;
   /** A plain sentence, for example "The price touched $0.12". */
   readonly text: string;
   /** USD per token before costs: the level, or the candle open when the price gapped through it. */
@@ -136,7 +139,7 @@ export interface RunResult {
   /** Hash of the engine source, so a result names the code that made it. */
   readonly engine: string;
   readonly createdAt: number;
-  readonly strategy: Strategy;
+  readonly plan: Plan;
   readonly defaulted: readonly Defaulted[];
   readonly token: TokenInfo;
   /** Unix milliseconds, after clamping to the data that exists. */
@@ -153,8 +156,19 @@ export interface RunResult {
   readonly credits: number;
 }
 
-/** `rate_limited`: this client has too many runs open or spent its hour's credits. The message says which and when. */
-export type RunErrorCode = "token_not_found" | "pool_mismatch" | "no_data" | "invalid_strategy" | "upstream" | "rate_limited";
+/**
+ * `rate_limited`: this client has too many runs open or spent its hour's credits. The message says which and when.
+ * `script_error`: a script threw, timed out, ran out of memory, or placed an invalid order. The message names the
+ * bar time and the error, so the model that wrote it can fix it.
+ */
+export type RunErrorCode =
+  | "token_not_found"
+  | "pool_mismatch"
+  | "no_data"
+  | "invalid_strategy"
+  | "upstream"
+  | "rate_limited"
+  | "script_error";
 
 export interface RunError {
   readonly code: RunErrorCode;

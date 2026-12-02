@@ -98,6 +98,30 @@ export type Size = z.infer<typeof SizeSchema>;
 export type Repeat = z.infer<typeof RepeatSchema>;
 export type Strategy = z.infer<typeof StrategySchema>;
 
+/**
+ * A strategy as a program: JavaScript a model wrote against the toolkit in src/script/toolkit.ts, for the prompts the
+ * parser cannot read. `source` exports `default function onBar(t)` and may export `onFill(t)`. The token, size and
+ * period sit outside the program, so the card can change them without rewriting it.
+ */
+export const ScriptSchema = z.strictObject({
+  token: z.string().trim().min(1).max(64),
+  source: z.string().min(1).max(16_000),
+  /** What the program does, one plain sentence per line, written with it. The card shows these. */
+  summary: z.array(z.string().trim().min(1).max(300)).min(1).max(12),
+  /** Choices the prompt left open that the program made, such as a 14-bar RSI. */
+  assumptions: z.array(z.string().trim().min(1).max(300)).max(12),
+  size: SizeSchema,
+  period: PeriodSchema,
+});
+export type Script = z.infer<typeof ScriptSchema>;
+
+/** What a run runs: a rule the parser read, or a program a model wrote. */
+export const PlanSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("rule"), strategy: StrategySchema }),
+  z.strictObject({ kind: z.literal("script"), script: ScriptSchema }),
+]);
+export type Plan = z.infer<typeof PlanSchema>;
+
 /** What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. */
 export const DraftSchema = z.strictObject({
   token: z.string().trim().min(1).max(64).nullable(),

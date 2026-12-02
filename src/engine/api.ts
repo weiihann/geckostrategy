@@ -1,5 +1,5 @@
 import type { Candle, FillReason, ImpactMethod, Metrics, Note, Skip, SkipCause, Trade } from "../core/result";
-import type { Strategy } from "../core/strategy";
+import type { Size, Strategy } from "../core/strategy";
 
 /**
  * The seam between the pure engine and the server that feeds it.
@@ -49,6 +49,8 @@ export interface Intent {
   readonly ts: number;
   readonly reason: FillReason;
   readonly text: string;
+  /** The name a script gave the order. The ledger copies it to the fill. */
+  readonly tag?: string;
   /** USD per token: the level, or the open when the price gapped through it. */
   readonly marketPrice: number;
   /** Sells only: a fraction of everything bought into the position, or all that is left. Null for buys. */
@@ -89,11 +91,8 @@ export interface Ledger {
   readonly notes: readonly Note[];
 }
 
-/** Pure. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused buy becomes a skip and its position never opens. */
-export type LedgerFn = (
-  strategy: Strategy,
-  intents: readonly Intent[],
-  market: Market,
-  quote: QuoteFn,
-  solUsd: (ts: number) => number,
-) => Ledger;
+/**
+ * Pure. Every buy spends `size`. `solUsd` gives the SOL price at a unix ms, for SOL sizes. A refused buy becomes a skip
+ * and its position never opens.
+ */
+export type LedgerFn = (size: Size, intents: readonly Intent[], market: Market, quote: QuoteFn, solUsd: (ts: number) => number) => Ledger;

@@ -10,7 +10,7 @@
  */
 import { utc } from "../core/format";
 import type { Candle, Fill, Metrics, Skip, Trade } from "../core/result";
-import type { Strategy } from "../core/strategy";
+import type { Size } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 import { periodCandles } from "./timeline";
@@ -58,12 +58,12 @@ const newBook = (): Book => ({
  * Buying the size when the first candle closes and selling at the last close through the same quote function, in
  * percent. It buys at the first close for the reason `at_start` does: a new pool's first print is a seed trade.
  */
-function hold(strategy: Strategy, candles: readonly Candle[], quote: QuoteFn, solUsd: (ts: number) => number): number {
+function hold(size: Size, candles: readonly Candle[], quote: QuoteFn, solUsd: (ts: number) => number): number {
   const first = candles[0];
   const last = candles.at(-1);
   if (first === undefined || last === undefined) return 0;
   const startMs = (first[0] + HOUR) * 1000;
-  const usd = strategy.size.amount * (strategy.size.currency === "SOL" ? solUsd(startMs) : 1);
+  const usd = size.amount * (size.currency === "SOL" ? solUsd(startMs) : 1);
   const buy: Intent = { position: 0, side: "buy", ts: startMs, reason: "entry", text: "", marketPrice: first[4], portion: null, timing: "hour", gap: false, ambiguous: false };
   const q = quote(buy, { usd });
   // A pool that refuses the size still has a price history, so the raw move stands in.
@@ -79,7 +79,7 @@ function exitValue(quote: QuoteFn, position: number, tokens: number, ts: number,
   return q.kind === "filled" ? tokens * q.avgPrice - q.feeUsd : 0;
 }
 
-export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
+export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   const candles = periodCandles(market);
   const last = candles.at(-1);
   const lastClose = last?.[4] ?? 0;
@@ -107,9 +107,10 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
       timing: intent.timing,
       gap: intent.gap,
       ambiguous: intent.ambiguous,
+      ...(intent.tag === undefined ? {} : { tag: intent.tag }),
     };
     if (intent.side === "buy") {
-      const usd = strategy.size.amount * (strategy.size.currency === "SOL" ? solUsd(intent.ts) : 1);
+      const usd = size.amount * (size.currency === "SOL" ? solUsd(intent.ts) : 1);
       const q = quote(intent, { usd });
       if (q.kind === "refused") {
         skips.push({ ts: intent.ts, side: "buy", cause: q.cause, text: q.text });
@@ -231,7 +232,7 @@ export const ledger: LedgerFn = (strategy, intents, market, quote, solUsd) => {
     realizedUsd,
     unrealizedUsd,
     maxInvestedUsd,
-    holdPct: hold(strategy, candles, quote, solUsd),
+    holdPct: hold(size, candles, quote, solUsd),
     feesUsd: fills.reduce((s, f) => s + f.feeUsd, 0),
     impactUsd: fills.reduce((s, f) => s + f.impactUsd, 0),
     maxDrawdownPct: maxInvestedUsd > 0 ? (drawdownUsd / maxInvestedUsd) * 100 : 0,

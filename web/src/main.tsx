@@ -36,7 +36,7 @@ class ErrorBoundary extends Component<{ readonly children: ReactNode }, { readon
 /** "demo" runs the bundled engine in the browser; anything else talks to the server. The demo bundle loads only when chosen. */
 async function pickSource(): Promise<DataSource> {
   if (import.meta.env.VITE_DATA_SOURCE === "demo") return (await import("./data/demo")).demoSource;
-  return createLiveSource({ fetch: (url) => fetch(url), openStream: openEventSource });
+  return createLiveSource({ fetch: (url, init) => fetch(url, init), openStream: openEventSource });
 }
 
 /** The lab reopens on `/?run=…&say=…` when the run is still stored; an unknown run opens a fresh lab at /. */

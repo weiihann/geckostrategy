@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../core/api";
 import type { Candle } from "../core/result";
-import type { Strategy } from "../core/strategy";
+import type { Plan, Strategy } from "../core/strategy";
 import { poolAddress } from "../ingest/coingecko";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData, tradesFrom } from "./fixture";
-import { runStrategy } from "./run";
+import { runPlan } from "./run";
 
 const POOL = "P".repeat(43);
 const TOKEN = "T".repeat(43);
@@ -33,6 +33,7 @@ const strategy: Strategy = {
   repeat: "once",
   period: { type: "last_days", days: 1 },
 };
+const rule = (s: Strategy): Plan => ({ kind: "rule", strategy: s });
 
 /** One pool's CoinGecko answers. Minute candles come per hour asked; trades per window asked, empty when absent. */
 interface Scene {
@@ -77,7 +78,7 @@ describe("a live run", () => {
   test("times a take profit inside an hour on minute candles, prices fills from pool trades, and repeats for free", async () => {
     const { deps, minuteQueries } = fixture();
     const pool = poolAddress.parse(POOL);
-    const first = await runStrategy(deps, { strategy, defaulted: ["size"], pool }, () => {});
+    const first = await runPlan(deps, { plan: rule(strategy), defaulted: ["size"], pool }, () => {});
     if (!first.ok) throw new Error(first.error.message);
     const { result } = first;
 
@@ -101,7 +102,7 @@ describe("a live run", () => {
 
     const spentBefore = deps.api.credits;
     const progress: Progress[] = [];
-    const again = await runStrategy(deps, { strategy, defaulted: ["size"], pool }, (p) => progress.push(p));
+    const again = await runPlan(deps, { plan: rule(strategy), defaulted: ["size"], pool }, (p) => progress.push(p));
     expect(deps.api.credits).toBe(spentBefore);
     expect(again.ok && again.result.id).toBe(result.id);
     expect(progress).toHaveLength(1);
@@ -109,8 +110,50 @@ describe("a live run", () => {
 
   test("a pool that trades another token is refused before any candle is fetched", async () => {
     const { deps } = fixture();
-    const outcome = await runStrategy(deps, { strategy: { ...strategy, token: "WIF" }, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    const outcome = await runPlan(deps, { plan: rule({ ...strategy, token: "WIF" }), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     expect(outcome.ok ? null : outcome.error.code).toBe("pool_mismatch");
+  });
+});
+
+const script = (source: string): Plan => ({
+  kind: "script",
+  script: { token: "TEST", source, summary: ["A test script."], assumptions: [], size: { amount: 1000, currency: "USD" }, period: { type: "last_days", days: 1 } },
+});
+
+describe("a script run", () => {
+  test("fills a script's orders through the same zoom loop and ledger, with its tags, and repeats for free", async () => {
+    const { deps, minuteQueries } = fixture();
+    const pool = poolAddress.parse(POOL);
+    const plan = script(`export default function onBar(t) {
+  if (t.positions === 0) t.buy({ tag: "first" });
+  t.sellLimit({ fromEntry: 10 }, { tag: "tp" });
+}`);
+    const first = await runPlan(deps, { plan, defaulted: [], pool }, () => {});
+    if (!first.ok) throw new Error(first.error.message);
+    const { result } = first;
+    expect(result.plan).toEqual(plan);
+    const [trade] = result.trades;
+    expect(trade?.buys.map((f) => [f.reason, f.tag, f.ts, f.impact.method])).toEqual([["signal", "first", T0, "pool_trades"]]);
+    expect(trade?.sells.map((f) => [f.reason, f.tag, f.timing, f.ts])).toEqual([["take_profit", "tp", "minute", (hour(3) + 20 * 60) * 1000]]);
+    expect(minuteQueries.map((q) => q.get("before_timestamp"))).toContain(String(hour(3) + 3_599));
+
+    const spent = deps.api.credits;
+    const again = await runPlan(deps, { plan, defaulted: [], pool }, () => {});
+    expect(again.ok && again.result.id).toBe(result.id);
+    expect(deps.api.credits).toBe(spent);
+  });
+
+  test("a script that throws ends with a script_error that names the bar and the error", async () => {
+    const { deps } = fixture();
+    const plan = script(`export default function onBar(t) {
+  if (t.bars.length >= 3) return t.position.entryPrice;
+}`);
+    const outcome = await runPlan(deps, { plan, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (outcome.ok) throw new Error("the script should have failed");
+    expect(outcome.error.code).toBe("script_error");
+    expect(outcome.error.message).toStartWith(`onBar at `);
+    expect(outcome.error.message).toContain(`(t.now ${hour(3)}): TypeError:`);
+    expect(outcome.error.message).toContain("script.js:2");
   });
 });
 
@@ -125,7 +168,7 @@ describe("a run's bounds", () => {
       now,
     });
     const dca: Strategy = { ...strategy, entry: { type: "schedule", every_hours: 1.25 }, exits: [], size: { amount: 10, currency: "USD" }, period: { type: "last_days", days: 30 } };
-    const outcome = await runStrategy(deps, { strategy: dca, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    const outcome = await runPlan(deps, { plan: rule(dca), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
     expect(minuteQueries).toHaveLength(300);
     expect(tradeQueries).toHaveLength(150);
@@ -145,7 +188,7 @@ describe("the trades a fill's impact is fitted from", () => {
       minutes: (h) => (h === hour(3) ? MINUTES : []),
       trades: (from, to) => (to - from >= 30 * 60_000 ? tradesFrom(from, TOKEN, QUOTE) : []),
     });
-    const outcome = await runStrategy(deps, { strategy, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
     const fills = outcome.result.trades.flatMap((t) => [...t.buys, ...t.sells]);
     expect(fills.map((f) => f.impact.method)).toEqual(["pool_trades", "pool_trades"]);
@@ -170,7 +213,7 @@ describe("the trades a fill's impact is fitted from", () => {
       now: Date.UTC(2026, 9, 3, 12),
     });
     const hold: Strategy = { ...strategy, exits: [], period: { type: "range", from: "2026-10-01", to: "2026-10-01" } };
-    const outcome = await runStrategy(deps, { strategy: hold, defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    const outcome = await runPlan(deps, { plan: rule(hold), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
     expect(outcome.result.metrics.pnlPct).toBeGreaterThan(-5);
   });

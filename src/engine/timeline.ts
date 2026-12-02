@@ -28,11 +28,11 @@ const MINUTE_WIDTH = 60;
 const SECOND_WIDTH = 15;
 
 type Timing = Intent["timing"];
-type Direction = "up" | "down";
+export type Direction = "up" | "down";
 /** Stop-type exits sell everything, take-profit-type exits may sell a part, and a time exit waits for its minute. */
 type Class = "stop" | "tp" | "time";
 
-interface Hit {
+export interface Hit {
   readonly price: number;
   readonly gap: boolean;
   readonly atOpen: boolean;
@@ -133,7 +133,7 @@ const usd = (x: number): string => `$${priceText(Math.abs(x) >= 0.01 ? Math.roun
 const multiple = (pct: number): string => String(Math.round((1 + pct / 100) * 1e4) / 1e4);
 
 /** The fill a level gets when the candle reaches it: the level, or the open when the price had already passed it. */
-function reach(dir: Direction, level: number, candle: Candle): Hit | null {
+export function reach(dir: Direction, level: number, candle: Candle): Hit | null {
   const [, open, high, low] = candle;
   if (dir === "up") {
     if (high < level) return null;
@@ -152,7 +152,7 @@ function reach(dir: Direction, level: number, candle: Candle): Hit | null {
  * after that extreme, under the assumption that the extreme came first, so it fills at the level and never at the open.
  * `extreme` is the high or low the filled level hangs off.
  */
-function trailHit(candle: Candle, dir: Direction, before: number | null, pct: number): (Hit & { readonly extreme: number }) | null {
+export function trailHit(candle: Candle, dir: Direction, before: number | null, pct: number): (Hit & { readonly extreme: number }) | null {
   const [, open, high, low] = candle;
   const shift = dir === "down" ? 1 - pct / 100 : 1 + pct / 100;
   if (before !== null && (dir === "down" ? open <= before * shift : open >= before * shift)) {
@@ -561,13 +561,13 @@ function hourWindow(hourly: readonly Candle[], i: number, hours: number, high: b
   return best;
 }
 
-type Fine = { readonly candles: readonly Candle[]; readonly timing: Timing };
+export type Fine = { readonly candles: readonly Candle[]; readonly timing: Timing };
 
 /**
  * The finest candles fetched for the hour that sit inside it and reproduce its range: seconds, else minutes. Null
  * means the hour decides alone. An empty second fetch leaves the minutes in charge.
  */
-function fineCandles(zoom: Zoom, hour: Candle): Fine | null {
+export function fineCandles(zoom: Zoom, hour: Candle): Fine | null {
   return (zoom.second === null ? null : spanning(zoom.second, hour, "second")) ?? (zoom.minute === null ? null : spanning(zoom.minute, hour, "minute"));
 }
 

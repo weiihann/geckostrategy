@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import type { Candle, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
-import { StrategySchema, type Defaulted } from "../core/strategy";
+import { PlanSchema, type Defaulted } from "../core/strategy";
 
 const num = z.number();
 const nullableNum = num.nullable();
@@ -33,7 +33,7 @@ const TokenInfoSchema: z.ZodType<TokenInfo> = z.object({
   pool: PoolInfoSchema,
 });
 
-const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end"]);
+const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal"]);
 
 const ImpactSchema: z.ZodType<ImpactMethod> = z.discriminatedUnion("method", [
   z.object({ method: z.literal("pool_trades"), trades: num }),
@@ -44,6 +44,7 @@ const FillSchema: z.ZodType<Fill> = z.object({
   side: z.enum(["buy", "sell"]),
   ts: num,
   reason: FillReasonSchema,
+  tag: z.string().exactOptional(),
   text: z.string(),
   marketPrice: num,
   avgPrice: num,
@@ -98,7 +99,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
   createdAt: num,
-  strategy: StrategySchema,
+  plan: PlanSchema,
   defaulted: z.array(DefaultedSchema),
   token: TokenInfoSchema,
   period: z.object({ from: num, to: num }),

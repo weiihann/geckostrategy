@@ -4,11 +4,11 @@
  */
 import { z } from "zod";
 import type { Progress } from "../../../src/core/api";
-import type { RunOutcome } from "../../../src/core/result";
+import type { RunErrorCode, RunOutcome } from "../../../src/core/result";
 import { encodeParam } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { PreviewSchema, RunEventSchema, RunResultSchema, TokensSchema } from "./wire";
+import { PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -21,7 +21,8 @@ export const openEventSource: OpenStream = (url, on) => {
 };
 
 export interface LiveSourceOptions {
-  readonly fetch: (url: string) => Promise<Response>;
+  /** Pass `init` through: a script run posts the script before it streams. */
+  readonly fetch: (url: string, init?: RequestInit) => Promise<Response>;
   readonly openStream: OpenStream;
 }
 
@@ -97,9 +98,26 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
     async preview(pool, period) {
       return (await getJson(`/api/preview?${query({ pool, period: encodeParam(period) })}`, PreviewSchema)).candles;
     },
-    run({ strategy, defaulted, pool }, onProgress) {
-      const url = `/api/run?${query({ s: encodeParam(strategy), d: defaulted.join(","), pool })}`;
-      return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => ({ ok: false, error: { code: "upstream", message } }));
+    async run({ plan, defaulted, pool }, onProgress) {
+      const failed = (code: RunErrorCode, message: string): RunOutcome => ({ ok: false, error: { code, message } });
+      const d = defaulted.join(",");
+      if (plan.kind === "rule") {
+        const url = `/api/run?${query({ s: encodeParam(plan.strategy), d, pool })}`;
+        return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message));
+      }
+      // The server runs a script it holds, so the script goes up first and the run names it by id.
+      const posted = await options
+        .fetch("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(plan.script) })
+        .catch(() => null);
+      if (posted === null) return failed("upstream", "The server could not be reached to save the script. Try again.");
+      if (!posted.ok) {
+        const code: RunErrorCode = posted.status === 429 ? "rate_limited" : posted.status === 400 || posted.status === 413 ? "invalid_strategy" : "upstream";
+        return failed(code, await refusalText(posted, "/api/scripts"));
+      }
+      const saved = ScriptSavedSchema.safeParse(await posted.json().catch(() => undefined));
+      if (!saved.success) return failed("upstream", "The server sent a script id this page could not read.");
+      const url = `/api/run?${query({ script: saved.data.id, d, pool })}`;
+      return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message));
     },
     async getRun(id) {
       const response = await options.fetch(`/api/runs/${encodeURIComponent(id)}`);

@@ -1,8 +1,9 @@
 /** The sentence input: a transparent textarea over a tinted mirror, one tint per clause, with Tab-completed ghost text. */
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, FlaskConical, Sparkles } from "lucide-react";
 import type { ParseResult, Span } from "../../../src/core/parse";
 import type { Draft } from "../../../src/core/strategy";
+import type { ExampleScript } from "../../../src/script/examples";
 import { suggest } from "../../../src/parse";
 import { int } from "../text";
 
@@ -57,14 +58,21 @@ interface Props {
   /** The empty state: larger type, the lede and the example chips around it. */
   readonly hero: boolean;
   readonly examples: readonly string[];
+  /** Bundled scripts that run with no key. */
+  readonly scriptExamples: readonly ExampleScript[];
   readonly onChange: (text: string) => void;
   readonly onRun: () => void;
-  /** Replaces the status line, for a reason the parser can't know, such as a token outside the demo. */
-  readonly note?: string | null;
+  /** Present when a key is set: sends the sentence to Claude whatever the parser read. */
+  readonly onWrite: (() => void) | null;
+  /** Replaces the status line, for what the parser can't know, such as a token outside the demo or a script route. */
+  readonly status?: { readonly text: string; readonly bad: boolean } | null;
+  /** The sentence runs as a script, which handles what the parser refused, so it shows untinted. */
+  readonly plain: boolean;
   readonly onExample: (text: string) => void;
+  readonly onScriptExample: (example: ExampleScript) => void;
 }
 
-export function Composer({ value, parsed, canRun, hero, examples, note, onChange, onRun, onExample }: Props) {
+export function Composer({ value, parsed, canRun, hero, examples, scriptExamples, status, plain, onChange, onRun, onWrite, onExample, onScriptExample }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const caretAtEnd = useRef(true);
 
@@ -76,7 +84,7 @@ export function Composer({ value, parsed, canRun, hero, examples, note, onChange
   }, [value, hero]);
 
   const ghost = caretAtEnd.current && !hero && value.trim() !== "" ? (suggest(value)[0] ?? "") : "";
-  const segs = segments(value, parsed);
+  const segs = plain ? [] : segments(value, parsed);
 
   const nodes: ReactNode[] = [];
   let pos = 0;
@@ -132,13 +140,20 @@ export function Composer({ value, parsed, canRun, hero, examples, note, onChange
           }}
         />
         <div className="cfoot">
-          <span className={parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
-            {note ?? statusText(parsed, canRun)}
+          <span className={(status ? status.bad : parsed.refusals.length > 0) ? "cstatus bad" : "cstatus"} role="status">
+            {status?.text ?? statusText(parsed, canRun)}
             {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
           </span>
-          <button type="button" className="run" disabled={!canRun} onClick={onRun} aria-label="Run the idea">
-            <ArrowRight size={13} strokeWidth={2.6} />Run
-          </button>
+          <span className="cactions">
+            {onWrite && (
+              <button type="button" className="write" disabled={value.trim() === ""} onClick={onWrite} title="Claude writes this idea as a script, even when the parser reads it">
+                <Sparkles size={13} strokeWidth={2.4} />Write with Claude
+              </button>
+            )}
+            <button type="button" className="run" disabled={!canRun} onClick={onRun} aria-label="Run the idea">
+              <ArrowRight size={13} strokeWidth={2.6} />Run
+            </button>
+          </span>
         </div>
       </div>
       {hero && (
@@ -148,6 +163,19 @@ export function Composer({ value, parsed, canRun, hero, examples, note, onChange
               <button key={ex} type="button" className="chip-ex" onClick={() => onExample(ex)}>{ex}</button>
             ))}
           </div>
+          {scriptExamples.length > 0 && (
+            <>
+              <p className="chips-head">Example scripts. They run with no key.</p>
+              <div className="chips script">
+                {scriptExamples.map((ex) => (
+                  <button key={ex.prompt} type="button" className="chip-ex script" onClick={() => onScriptExample(ex)}>
+                    <span className="chip-tag"><FlaskConical size={12} aria-hidden="true" />Example script</span>
+                    {ex.prompt}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <p className="fine">Prices: Data by CoinGecko API.</p>
         </>
       )}

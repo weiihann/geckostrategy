@@ -34,7 +34,7 @@ function isRunResult(value: unknown): value is RunResult {
   return (
     field(value, "id", "string") &&
     field(value, "engine", "string") &&
-    field(value, "strategy", "object") &&
+    field(value, "plan", "object") &&
     field(value, "token", "object") &&
     field(value, "period", "object") &&
     field(value, "candles", "object") &&

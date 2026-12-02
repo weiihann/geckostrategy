@@ -3,9 +3,9 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { PreviewResponse, Progress, RunEvent, TokensResponse } from "../../../src/core/api";
+import type { PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse } from "../../../src/core/api";
 import type { Candle, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
-import { StrategySchema } from "../../../src/core/strategy";
+import { PlanSchema } from "../../../src/core/strategy";
 
 const num = z.number();
 const nullableNum = z.number().nullable();
@@ -44,13 +44,14 @@ const CandidateSchema: z.ZodType<TokenCandidate> = z.object({
   pool: PoolSchema,
 });
 
-const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end"]);
+const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal"]);
 
 const FillSchema: z.ZodType<Fill> = z.object({
   side: z.enum(["buy", "sell"]),
   ts: num,
   reason: FillReasonSchema,
   text: z.string(),
+  tag: z.string().exactOptional(),
   marketPrice: num,
   avgPrice: num,
   tokens: num,
@@ -84,7 +85,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
   createdAt: num,
-  strategy: StrategySchema,
+  plan: PlanSchema,
   defaulted: z.array(z.enum(["size", "repeat", "period", "exits"])),
   token: TokenSchema,
   period: z.object({ from: num, to: num }),
@@ -114,7 +115,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
 
 const ProgressSchema: z.ZodType<Progress> = z.object({
   type: z.literal("progress"),
-  step: z.enum(["token", "candles", "zoom", "costs", "simulate"]),
+  step: z.enum(["write", "fix", "token", "candles", "zoom", "costs", "simulate"]),
   text: z.string(),
   done: num.exactOptional(),
   total: num.exactOptional(),
@@ -122,6 +123,7 @@ const ProgressSchema: z.ZodType<Progress> = z.object({
 
 export const TokensSchema: z.ZodType<TokensResponse> = z.object({ candidates: z.array(CandidateSchema) });
 export const PreviewSchema: z.ZodType<PreviewResponse> = z.object({ candles: z.array(CandleSchema) });
+export const ScriptSavedSchema: z.ZodType<ScriptSaved> = z.object({ id: z.string().min(1) });
 
 export const RunEventSchema: z.ZodType<RunEvent> = z.union([
   ProgressSchema,
@@ -131,7 +133,7 @@ export const RunEventSchema: z.ZodType<RunEvent> = z.union([
       z.object({ ok: z.literal(true), result: RunResultSchema }),
       z.object({
         ok: z.literal(false),
-        error: z.object({ code: z.enum(["token_not_found", "pool_mismatch", "no_data", "invalid_strategy", "upstream", "rate_limited"]), message: z.string() }),
+        error: z.object({ code: z.enum(["token_not_found", "pool_mismatch", "no_data", "invalid_strategy", "upstream", "rate_limited", "script_error"]), message: z.string() }),
       }),
     ]),
   }),

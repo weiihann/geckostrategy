@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../../../../src/core/api";
 import type { Candle } from "../../../../src/core/result";
-import { complete } from "../../../../src/core/strategy";
+import { complete, type Script } from "../../../../src/core/strategy";
 import { parseStrategy } from "../../../../src/parse";
+import { EXAMPLE_SCRIPTS } from "../../../../src/script/examples";
 import { createDemoSource, EXAMPLES, resolvePeriod } from "./index";
 import { memoryStore } from "./store";
 
@@ -21,7 +22,7 @@ async function runSentence(text: string, demo = source()) {
   const [token] = await demo.searchTokens(done.strategy.token);
   if (!token) throw new Error(`No bundled token for ${done.strategy.token}`);
   const progress: Progress[] = [];
-  const outcome = await demo.run({ strategy: done.strategy, defaulted: done.defaulted, pool: token.pool.address }, (p) => progress.push(p));
+  const outcome = await demo.run({ plan: { kind: "rule", strategy: done.strategy }, defaulted: done.defaulted, pool: token.pool.address }, (p) => progress.push(p));
   if (!outcome.ok) throw new Error(`${text}: ${outcome.error.message}`);
   return { result: outcome.result, progress };
 }
@@ -36,6 +37,40 @@ describe("examples", () => {
 
   test("the first example is WIF", () => {
     expect(EXAMPLES[0]).toContain("WIF");
+  });
+});
+
+describe("example scripts", () => {
+  async function runScript(script: Script, demo = source()) {
+    const [token] = await demo.searchTokens(script.token);
+    if (!token) throw new Error(`No bundled token for ${script.token}`);
+    const progress: Progress[] = [];
+    const outcome = await demo.run({ plan: { kind: "script", script }, defaulted: [], pool: token.pool.address }, (p) => progress.push(p));
+    return { outcome, progress };
+  }
+
+  test.each(EXAMPLE_SCRIPTS.map((e) => [e.prompt, e.script] as const))("%s trades on the bundled history in the browser's sandbox", async (_, script) => {
+    const { outcome, progress } = await runScript(script);
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(outcome.result.metrics.trades).toBeGreaterThanOrEqual(2);
+    expect(outcome.result.plan).toEqual({ kind: "script", script });
+    const fills = outcome.result.trades.flatMap((t) => [...t.buys, ...t.sells]);
+    expect(fills.every((f) => f.tag !== undefined)).toBe(true);
+    expect(progress.map((p) => p.step)).toEqual(["token", "candles", "zoom", "costs", "simulate"]);
+  });
+
+  test("a script that fails comes back as a script_error naming the bar, and a stored script run reloads", async () => {
+    const demo = source();
+    const [example] = EXAMPLE_SCRIPTS;
+    if (!example) throw new Error("no example script");
+    const broken = await runScript({ ...example.script, source: `export default function onBar(t) {\n  if (t.ta.rsi(14).value < 30) t.sellLimit(t.position.entryPrice * 2);\n}` }, demo);
+    if (broken.outcome.ok) throw new Error("the script should have failed");
+    expect(broken.outcome.error.code).toBe("script_error");
+    expect(broken.outcome.error.message).toMatch(/^onBar at .+ UTC \(t\.now \d+\): TypeError: .+ \(script\.js:2:\d+\)$/);
+
+    const { outcome } = await runScript(example.script, demo);
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(await demo.getRun(outcome.result.id)).toEqual(outcome.result);
   });
 });
 

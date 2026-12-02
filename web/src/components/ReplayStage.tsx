@@ -39,11 +39,12 @@ function markersOf(result: RunResult): Marker[] {
 }
 
 /** What the strategy was doing at `ts`, in words, from the fills alone. */
-function positionAt(result: RunResult, ts: number): string {
+export function positionAt(result: RunResult, ts: number): string {
   const sym = result.token.symbol;
   const started = result.trades.filter((t) => (t.buys[0]?.ts ?? Infinity) <= ts);
   if (started.length === 0) {
-    const e = result.strategy.entry;
+    if (result.plan.kind === "script") return "Waiting for the script's first buy";
+    const e = result.plan.strategy.entry;
     if (e.type === "price") return `Waiting for ${dollars(e.usd)}`;
     return "Waiting for the entry";
   }
@@ -74,6 +75,7 @@ interface MovingLevel {
  * high comes from the hourly candles the stage draws, so it steps up at the close of each candle that set a new high.
  */
 function movingLevelsOf(result: RunResult, s: Series): MovingLevel[] {
+  if (result.plan.kind === "script") return [];
   const endOf = (tr: RunResult["trades"][number]) => (tr.open ? result.period.to : (tr.sells[tr.sells.length - 1]?.ts ?? result.period.to));
   const fromEntry = (factor: number) =>
     result.trades.map((tr): Steps => {
@@ -104,7 +106,7 @@ function movingLevelsOf(result: RunResult, s: Series): MovingLevel[] {
       out.push([end, peak * keep]);
       return [out];
     });
-  return result.strategy.exits.flatMap((x): MovingLevel[] => {
+  return result.plan.strategy.exits.flatMap((x): MovingLevel[] => {
     switch (x.type) {
       case "gain_pct": return [{ kind: "tp", label: `Sell at ${gainWord(x.pct)}`, positions: fromEntry(1 + x.pct / 100) }];
       case "loss_pct": return [{ kind: "stop", label: `Stop ${x.pct}%`, positions: fromEntry(1 - x.pct / 100) }];
@@ -125,6 +127,21 @@ function stepPath(steps: Steps, cut: number, x: (ts: number) => number, y: (v: n
   return d === "" ? "" : `${d}H${x(Math.min(cut, end)).toFixed(1)}`;
 }
 
+/** A hovered hour, pinned to where the playhead was when the pointer moved there. */
+export interface Hover {
+  readonly ts: number;
+  readonly t: number;
+}
+
+/**
+ * The moment the readout describes. The playhead is the one time source: a hover counts only while the playhead
+ * hasn't moved since, so playback, its end and every scrub show the playhead's moment at once.
+ */
+export function readoutTime(result: RunResult, t: number, hover: Hover | null): { readonly ts: number; readonly hovering: boolean } {
+  if (hover !== null && hover.t === t) return { ts: hover.ts, hovering: true };
+  return { ts: result.period.from + t * (result.period.to - result.period.from), hovering: false };
+}
+
 interface Props {
   readonly result: RunResult;
   /** Playback position, 0 to 1 across the period. */
@@ -136,15 +153,17 @@ interface Props {
 
 export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
   const [ref, W] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
   const facts = useMemo(() => runFacts(result), [result]);
   const markers = useMemo(() => markersOf(result), [result]);
   const levels = useMemo(() => {
+    if (result.plan.kind === "script") return [];
+    const strategy = result.plan.strategy;
     const firstBuy = result.trades[0]?.buys[0]?.marketPrice ?? null;
     const supply = result.token.supply.circulating ?? result.token.supply.total;
     // Percent exits are drawn per position below; only levels that hold for the whole chart go full width.
-    const fixed = result.strategy.exits.filter((x) => x.type !== "gain_pct" && x.type !== "loss_pct");
-    return levelsOf({ entry: result.strategy.entry, exits: fixed }, { entryPrice: firstBuy, supply });
+    const fixed = strategy.exits.filter((x) => x.type !== "gain_pct" && x.type !== "loss_pct");
+    return levelsOf({ entry: strategy.entry, exits: fixed }, { entryPrice: firstBuy, supply });
   }, [result]);
   const moving = useMemo(() => movingLevelsOf(result, facts.candles), [result, facts]);
 
@@ -155,7 +174,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
   const plotW = w - PADL - PADR;
   const x = (ts: number) => PADL + ((ts - from) / span) * plotW;
   const cut = from + t * span;
-  const showTs = hover ?? cut;
+  const { ts: showTs, hovering } = readoutTime(result, t, hover);
   const narrow = w < 520;
 
   const s = facts.candles;
@@ -193,11 +212,14 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
   const inv = result.metrics.maxInvestedUsd;
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
+    // Chrome sends a mouse move with no movement when the page scrolls or shifts under a resting cursor. Only a
+    // pointer that moved is hovering.
+    if (e.pointerType === "mouse" && e.movementX === 0 && e.movementY === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const fx = (e.clientX - rect.left - PADL) / plotW;
     if (fx < -0.02 || fx > 1.02) { setHover(null); return; }
     // Candles are hourly, so the readout snaps to the hour rather than inventing minutes the data does not have.
-    setHover(Math.min(to, Math.max(from, Math.round((from + fx * span) / 3_600_000) * 3_600_000)));
+    setHover({ ts: Math.min(to, Math.max(from, Math.round((from + fx * span) / 3_600_000) * 3_600_000)), t });
   };
 
   return (
@@ -233,7 +255,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
               {!many && !narrow && <text y="-11" textAnchor="middle" className={`mkt ${m.kind}`}>{m.label}</text>}
             </g>
           ))}
-          <line x1={x(showTs)} x2={x(showTs)} y1={PT - 12} y2={EQ_TOP + EQ_H} className={hover === null ? "playhead" : "playhead hover"} />
+          <line x1={x(showTs)} x2={x(showTs)} y1={PT - 12} y2={EQ_TOP + EQ_H} className={hovering ? "playhead hover" : "playhead"} />
           <circle cx={x(showTs)} cy={py(priceNow)} r="4.5" className="pdot" />
           {xTicks.map((ts) => (
             <text key={ts} x={x(ts)} y={H - 8} textAnchor={ts === from ? "start" : ts === to ? "end" : "middle"} className="ax">{dateTick(ts)}</text>
@@ -248,7 +270,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
         </svg>
         <div className="cap">
           <span>
-            {dateLong(from)} to {dateLong(to)} · {result.strategy.repeat === "every_time" ? "every time" : "once"}
+            {dateLong(from)} to {dateLong(to)} · {result.plan.kind === "script" ? "script" : result.plan.strategy.repeat === "every_time" ? "every time" : "once"}
             {outOfRange.length > 0 && <span className="dim"> · Off the chart: {outOfRange.map((l) => l.label).join(", ")}</span>}
             {narrow && (inRange.length > 0 || moving.length > 0) && (
               <span className="lvkeys">
@@ -270,8 +292,8 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
           <input type="range" min={0} max={1000} step={1} value={Math.round(t * 1000)} aria-label="Position in the period" onChange={(e) => onScrub(Number(e.target.value) / 1000)} />
           <div className="ticks">{xTicks.map((ts, i) => (<span key={i} style={{ left: `${[0, 33.33, 66.67, 100][i]}%` }}>{dateTick(ts)}</span>))}</div>
         </div>
-        <div className={hover === null ? "readout" : "readout hover"} aria-live="off">
-          <b>{dayShort(showTs)}{hover !== null && `, ${timeUtc(showTs)}`}</b>
+        <div className={hovering ? "readout hover" : "readout"} aria-live="off">
+          <b>{dayShort(showTs)}{hovering && `, ${timeUtc(showTs)}`}</b>
           <span>{dollars(priceNow)} · {positionAt(result, showTs)}{started(result, showTs) && <span className={eqNow < 0 ? "loss" : "gain"}> {signedUsd(eqNow)}</span>}</span>
         </div>
       </div>

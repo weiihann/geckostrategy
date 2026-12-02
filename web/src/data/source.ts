@@ -1,6 +1,6 @@
 import type { Progress } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, TokenCandidate } from "../../../src/core/result";
-import type { Defaulted, Period, Strategy } from "../../../src/core/strategy";
+import type { Defaulted, Period, Plan } from "../../../src/core/strategy";
 
 /**
  * Where the web app gets tokens, prices and runs. The demo source runs the engine in the browser on CoinGecko candles
@@ -13,9 +13,12 @@ export interface DataSource {
   searchTokens(query: string): Promise<readonly TokenCandidate[]>;
   /** Hourly candles for the pool over the period, for the chart that shows the levels before a run. */
   preview(pool: string, period: Period): Promise<readonly Candle[]>;
-  /** `defaulted` comes from `complete()`, so a stored run still marks the values the trader never said. */
+  /**
+   * Runs a rule or a script. `defaulted` names the values the trader never said, so a stored run still marks them. A
+   * script that fails comes back as a `script_error` outcome, which the browser's model loop can repair.
+   */
   run(
-    request: { readonly strategy: Strategy; readonly defaulted: readonly Defaulted[]; readonly pool: string },
+    request: { readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly pool: string },
     onProgress: (progress: Progress) => void,
   ): Promise<RunOutcome>;
   /** A run made earlier, so a reload of `/?run=<id>&say=<sentence>` reopens it. Null when unknown. */
