@@ -50,18 +50,41 @@ function harness(options: { limits?: Partial<LimitOptions>; heartbeatMs?: number
   return { request, open: () => gate.resolve(), firstCall: reached.promise, calls };
 }
 
+/** The outcome a run or stress stream ended with. */
+function outcomeOf(stream: string): { ok: boolean; error?: { code: string; message: string } } {
+  const last = stream.split("\n").filter((line) => line.startsWith("data: ")).at(-1);
+  if (last === undefined) throw new Error(`No event in ${stream}`);
+  return JSON.parse(last.slice("data: ".length)).outcome;
+}
+
 describe("per-client limits", () => {
-  test("a third run at once from one address is refused with a message, while another address still starts", async () => {
+  test("a third run at once from one address ends at once with a rate_limited outcome, while another address still runs", async () => {
     const { request, open } = harness();
     const first = await request(runPath);
     const second = await request(runPath);
-    const third = await request(runPath);
-    expect(third.status).toBe(429);
-    expect((await third.json()).error).toContain("already has 2 runs or stress tests going");
-    expect((await request(runPath, {}, "10.0.0.2")).status).toBe(200);
+    const third = outcomeOf(await (await request(runPath)).text());
+    expect(third.error?.code).toBe("rate_limited");
+    expect(third.error?.message).toContain("already has 2 runs or stress tests going");
+    const elsewhere = await request(runPath, {}, "10.0.0.2");
     open();
     await Promise.all([first.text(), second.text()]);
-    expect((await request(runPath)).status).toBe(200);
+    expect(outcomeOf(await elsewhere.text()).error?.code).not.toBe("rate_limited");
+    expect(outcomeOf(await (await request(runPath)).text()).error?.code).not.toBe("rate_limited");
+  });
+
+  test("an MCP run past the client's slots is a tool error that says why", async () => {
+    const { request, open } = harness({ limits: { concurrent: 1 } });
+    const busy = await request(runPath);
+    const call = await request("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "run_strategy", arguments: { strategy, pool: POOL } } }),
+    });
+    const { result } = await call.json();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("already has a run or stress test going");
+    open();
+    await busy.text();
   });
 
   test("an address that spent its credits for the hour is refused before any new call", async () => {
@@ -127,6 +150,6 @@ describe("streams", () => {
     await Bun.sleep(30);
     // The call already sent finishes; nothing after it is made.
     expect(calls.length).toBe(before);
-    expect((await request(runPath)).status).toBe(200);
+    expect(outcomeOf(await (await request(runPath)).text()).error?.code).not.toBe("rate_limited");
   });
 });

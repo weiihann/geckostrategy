@@ -161,7 +161,7 @@ export const RunEventSchema: z.ZodType<RunEvent> = z.union([
       z.object({ ok: z.literal(true), result: RunResultSchema }),
       z.object({
         ok: z.literal(false),
-        error: z.object({ code: z.enum(["token_not_found", "pool_mismatch", "no_data", "invalid_strategy", "upstream"]), message: z.string() }),
+        error: z.object({ code: z.enum(["token_not_found", "pool_mismatch", "no_data", "invalid_strategy", "upstream", "rate_limited"]), message: z.string() }),
       }),
     ]),
   }),
@@ -175,7 +175,7 @@ export const StressEventSchema: z.ZodType<StressEvent> = z.union([
       z.object({ ok: z.literal(true), result: StressResultSchema }),
       z.object({
         ok: z.literal(false),
-        error: z.object({ code: z.enum(["not_transferable", "no_universe", "invalid_strategy", "upstream"]), message: z.string() }),
+        error: z.object({ code: z.enum(["not_transferable", "no_universe", "invalid_strategy", "upstream", "rate_limited"]), message: z.string() }),
       }),
     ]),
   }),

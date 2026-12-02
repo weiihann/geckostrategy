@@ -32,6 +32,7 @@ const ERROR_COPY: Record<string, (e: { readonly message: string }) => string> = 
   pool_mismatch: () => "That pool doesn't trade the token. Pick another pool on the card.",
   invalid_strategy: (e) => e.message,
   upstream: () => "CoinGecko didn't answer. Try again in a moment.",
+  rate_limited: (e) => e.message,
 };
 
 export function Header({ kind }: { kind: "demo" | "live" }) {
@@ -184,7 +185,8 @@ export function App({ source, restored }: Props) {
                   blocked={blocked}
                   note={unknown ? (source.kind === "demo"
                     ? { title: `${token} isn't in this demo`, body: "The demo ships a fixed set of tokens, so there is no history to draw. Swap in one from the card and your levels appear here." }
-                    : { title: `No Solana pool for ${token}`, body: "CoinGecko found no pool for that symbol or address, so there is no history to draw. Check the spelling, or paste the mint address." }) : null}
+                    : { title: `No Solana pool for ${token}`, body: "CoinGecko found no pool for that symbol or address, so there is no history to draw. Check the spelling, or paste the mint address." })
+                    : candidates.status === "error" ? { title: `Couldn't look up ${token ?? "the token"}`, body: candidates.error.message } : null}
                   canRun={lab.canRun && pool !== null}
                 />
               )}

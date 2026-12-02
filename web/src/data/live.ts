@@ -2,7 +2,7 @@
  * The live DataSource: the server routes in src/core/api.ts. Every response is parsed against the contract at this
  * boundary, and runs and stress tests stream their progress as server-sent events that end with the outcome.
  */
-import type { z } from "zod";
+import { z } from "zod";
 import type { Progress } from "../../../src/core/api";
 import type { RunOutcome, StressOutcome } from "../../../src/core/result";
 import { encodeParam } from "../../../src/core/strategy";
@@ -31,6 +31,15 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The server explains a refusal, such as a 429 rate limit, as `{ "error": "<message>" }`. */
+const RefusalSchema = z.object({ error: z.string().min(1) });
+
+/** The server's own words for a failed request when it sent them, else the status. */
+async function refusalText(response: Response, url: string): Promise<string> {
+  const parsed = RefusalSchema.safeParse(await response.json().catch(() => undefined));
+  return parsed.success ? parsed.data.error : `The server answered ${response.status} for ${url.split("?")[0]}.`;
 }
 
 type Outcome<O> = Progress | { readonly type: "outcome"; readonly outcome: O };
@@ -72,7 +81,7 @@ export function followStream<O>(
 export function createLiveSource(options: LiveSourceOptions): DataSource {
   const getJson = async <T>(url: string, schema: z.ZodType<T>): Promise<T> => {
     const response = await options.fetch(url);
-    if (!response.ok) throw new Error(`The server answered ${response.status} for ${url.split("?")[0]}.`);
+    if (!response.ok) throw new Error(await refusalText(response, url));
     const parsed = schema.safeParse(await response.json());
     if (!parsed.success) throw new Error("The server sent data this page could not read.");
     return parsed.data;
@@ -95,7 +104,7 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
     async getRun(id) {
       const response = await options.fetch(`/api/runs/${encodeURIComponent(id)}`);
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`The server answered ${response.status} for this run.`);
+      if (!response.ok) throw new Error(await refusalText(response, "/api/runs"));
       const parsed = RunResultSchema.safeParse(await response.json());
       if (!parsed.success) throw new Error("The server sent a run this page could not read.");
       return parsed.data;

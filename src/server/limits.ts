@@ -25,6 +25,8 @@ export interface ClientLimits {
   api(ip: string): Meter;
   /** Why the client may not spend more this hour, or null when it may. */
   spent(ip: string): string | null;
+  /** The hour's check, then a slot: what a run, a stress test or an MCP run needs before it starts. */
+  admit(ip: string): Slot;
   /** Counts one Jupiter call, and says why when it is one too many this minute. */
   jupiter(ip: string): string | null;
 }
@@ -55,7 +57,7 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     const kept = hours.get(ip);
     if (kept !== undefined && kept.window === window) return kept.meter;
     prune(hours, window);
-    const fresh = meter(api, options.creditsPerHour, { message: hourMessage() });
+    const fresh = meter(api, options.creditsPerHour, { message: hourMessage(), rateLimit: true });
     hours.set(ip, { window, meter: fresh });
     return fresh;
   }
@@ -64,7 +66,8 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     start(ip) {
       const busy = running.get(ip) ?? 0;
       if (busy >= options.concurrent) {
-        return { ok: false, message: `This address already has ${n(busy)} runs or stress tests going. Wait for one to finish, then try again.` };
+        const going = busy === 1 ? "a run or stress test" : `${n(busy)} runs or stress tests`;
+        return { ok: false, message: `This address already has ${going} going. Wait for one to finish, then try again.` };
       }
       running.set(ip, busy + 1);
       let released = false;
@@ -82,6 +85,10 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     api: hourly,
     spent(ip) {
       return hourly(ip).spent >= options.creditsPerHour ? hourMessage() : null;
+    },
+    admit(ip) {
+      if (hourly(ip).spent >= options.creditsPerHour) return { ok: false, message: hourMessage() };
+      return this.start(ip);
     },
     jupiter(ip) {
       const window = Math.floor(now() / MINUTE_MS);

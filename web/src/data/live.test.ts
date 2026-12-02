@@ -107,3 +107,38 @@ describe("live stress stream", () => {
     expect(await pending).toEqual(failure);
   });
 });
+
+describe("rate limits", () => {
+  const LIMIT = "You have 2 runs open. Wait for one to finish, then try again.";
+
+  test("a run the server refuses for the rate limit ends with the server's message, not a generic failure", async () => {
+    const streams = fakeStreams();
+    const live = createLiveSource({ fetch: noFetch, openStream: streams.open });
+    const { request } = await realRun();
+    const pending = live.run(request, () => undefined);
+    const refused: RunOutcome = { ok: false, error: { code: "rate_limited", message: LIMIT } };
+    streams.last().message(JSON.stringify({ type: "outcome", outcome: refused }));
+    expect(await pending).toEqual(refused);
+  });
+
+  test("a stress test the server refuses for the rate limit ends with the server's message", async () => {
+    const streams = fakeStreams();
+    const live = createLiveSource({ fetch: noFetch, openStream: streams.open });
+    const pending = live.stress({ runId: "abc123", size: { amount: 100, currency: "USD" } }, () => undefined);
+    const refused: StressOutcome = { ok: false, error: { code: "rate_limited", message: "This hour's 2,500 credits are spent. More at 14:00 UTC." } };
+    streams.last().message(JSON.stringify({ type: "outcome", outcome: refused }));
+    expect(await pending).toEqual(refused);
+  });
+
+  const tooMany = () => Promise.resolve(new Response(JSON.stringify({ error: LIMIT }), { status: 429 }));
+
+  test("a 429 on token search fails with the server's message, so the card never reads it as no pool found", async () => {
+    const live = createLiveSource({ fetch: tooMany, openStream: fakeStreams().open });
+    await expect(live.searchTokens("WIF")).rejects.toThrow(LIMIT);
+  });
+
+  test("a 429 on the preview fails with the server's message", async () => {
+    const live = createLiveSource({ fetch: tooMany, openStream: fakeStreams().open });
+    await expect(live.preview("EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx", { type: "last_days", days: 90 })).rejects.toThrow(LIMIT);
+  });
+});

@@ -299,6 +299,7 @@ export async function stressTest(
   try {
     recorded = await universe(deps, api, toMs, emit);
   } catch (error) {
+    if (error instanceof BudgetError && error.rateLimited) return fail("rate_limited", error.message);
     if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
   }
@@ -424,6 +425,7 @@ export async function stressTest(
       },
     };
   } catch (error) {
+    if (error instanceof BudgetError && error.rateLimited) return fail("rate_limited", error.message);
     if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
   }

@@ -122,10 +122,14 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
 
   app.get("/api/run", (c) => {
     const ip = ipOf(c);
-    const spent = limits.spent(ip);
-    if (spent !== null) return tooMany(c, spent);
-    const slot = limits.start(ip);
-    if (!slot.ok) return tooMany(c, slot.message);
+    const slot = limits.admit(ip);
+    // An EventSource cannot read a refused response, so the refusal arrives as the stream's outcome.
+    if (!slot.ok) {
+      return streamEvents<Extract<RunEvent, { type: "outcome" }>>(c, heartbeatMs, () => {}, async () => ({
+        type: "outcome",
+        outcome: { ok: false, error: { code: "rate_limited", message: slot.message } },
+      }));
+    }
     return streamEvents<Extract<RunEvent, { type: "outcome" }>>(c, heartbeatMs, slot.release, async (onProgress, signal) => {
       const strategy = decodeParam(c.req.query("s") ?? "", StrategySchema);
       const defaulted = DefaultedSchema.array().safeParse((c.req.query("d") ?? "").split(",").filter((x) => x !== ""));
@@ -145,10 +149,13 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
 
   app.get("/api/stress", (c) => {
     const ip = ipOf(c);
-    const spent = limits.spent(ip);
-    if (spent !== null) return tooMany(c, spent);
-    const slot = limits.start(ip);
-    if (!slot.ok) return tooMany(c, slot.message);
+    const slot = limits.admit(ip);
+    if (!slot.ok) {
+      return streamEvents<Extract<StressEvent, { type: "outcome" }>>(c, heartbeatMs, () => {}, async () => ({
+        type: "outcome",
+        outcome: { ok: false, error: { code: "rate_limited", message: slot.message } },
+      }));
+    }
     return streamEvents<Extract<StressEvent, { type: "outcome" }>>(c, heartbeatMs, slot.release, async (onProgress, signal) => {
       const runId = c.req.query("run") ?? "";
       const size = decodeParam(c.req.query("size") ?? "", SizeSchema);
@@ -171,17 +178,10 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   });
   app.route("/api/jupiter", options.jupiter);
 
-  app.all("/mcp", async (c) => {
+  // Only run_strategy takes a slot: listing tools or parsing a sentence spends nothing.
+  app.all("/mcp", (c) => {
     const ip = ipOf(c);
-    const spent = limits.spent(ip);
-    if (spent !== null) return tooMany(c, spent);
-    const slot = limits.start(ip);
-    if (!slot.ok) return tooMany(c, slot.message);
-    try {
-      return await handleMcp(scoped(ip), c.req.raw);
-    } finally {
-      slot.release();
-    }
+    return handleMcp(scoped(ip), c.req.raw, () => limits.admit(ip));
   });
   app.get("/skill.md", (c) => c.text(options.skill, 200, { "content-type": "text/markdown; charset=utf-8" }));
 

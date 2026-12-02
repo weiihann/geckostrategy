@@ -10,6 +10,7 @@ import { complete, StrategySchema } from "../core/strategy";
 import { poolAddress } from "../ingest/coingecko";
 import { EXAMPLES, parseStrategy } from "../parse";
 import type { ServerDeps } from "./deps";
+import type { Slot } from "./limits";
 import { runStrategy, storedRun } from "./run";
 import { DefaultedSchema } from "./schemas";
 import { searchTokens } from "./tokens";
@@ -76,13 +77,17 @@ export function summarize(result: RunResult, publicUrl: string): Record<string, 
   };
 }
 
-/** Handles one MCP request. Stateless: no session id is issued, so a fresh transport per request is safe. */
-export async function handleMcp(deps: ServerDeps, request: Request): Promise<Response> {
+/**
+ * Handles one MCP request. Stateless: no session id is issued, so a fresh transport per request is safe. `admit` takes
+ * the client's run slot, or says why it may not run now.
+ */
+export async function handleMcp(deps: ServerDeps, request: Request, admit: () => Slot): Promise<Response> {
   const server = new McpServer({ name: "geckostrategy", version: "0.2.0" });
   const json = (value: Record<string, unknown>) => ({
     content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
     structuredContent: value,
   });
+  const toolError = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
   server.registerTool(
     "describe_language",
@@ -145,10 +150,17 @@ export async function handleMcp(deps: ServerDeps, request: Request): Promise<Res
       const p = poolAddress.safeParse(pool.trim());
       if (!p.success) return json({ ok: false, error: "token_not_found", message: "pool must be a Solana pool address from search_tokens." });
       const d = z.array(DefaultedSchema).safeParse(defaulted ?? []);
+      const slot = admit();
+      if (!slot.ok) return toolError(slot.message);
       const progress: string[] = [];
-      const outcome = await runStrategy(deps, { strategy: s.data, defaulted: d.success ? d.data : [], pool: p.data }, (e) => progress.push(e.text));
-      if (!outcome.ok) return json({ ok: false, error: outcome.error.code, message: outcome.error.message, progress });
-      return json({ ok: true, progress, ...summarize(outcome.result, deps.publicUrl) });
+      try {
+        const outcome = await runStrategy(deps, { strategy: s.data, defaulted: d.success ? d.data : [], pool: p.data }, (e) => progress.push(e.text));
+        if (!outcome.ok && outcome.error.code === "rate_limited") return toolError(outcome.error.message);
+        if (!outcome.ok) return json({ ok: false, error: outcome.error.code, message: outcome.error.message, progress });
+        return json({ ok: true, progress, ...summarize(outcome.result, deps.publicUrl) });
+      } finally {
+        slot.release();
+      }
     },
   );
 

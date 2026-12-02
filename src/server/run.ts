@@ -113,6 +113,7 @@ export async function runStrategy(deps: ServerDeps, request: RunRequest, onProgr
   try {
     return await run(deps, api, request, emit);
   } catch (error) {
+    if (error instanceof BudgetError && error.rateLimited) return fail("rate_limited", error.message);
     if (error instanceof UpstreamError || error instanceof BudgetError || error instanceof CancelledError) return fail("upstream", error.message);
     throw error;
   }

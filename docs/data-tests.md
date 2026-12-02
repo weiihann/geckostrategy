@@ -75,15 +75,21 @@ The stress test moves a rule onto 120 PumpSwap launches picked from the recorder
 
 **A new pool's first print is a seed trade.** ABR's first hourly candle opened at 0.0000305 and closed at 8.2. Nobody could buy at that open, so a buy at launch fills at the close of the first candle.
 
-**At minute resolution, the first minute decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100:
+**At minute resolution, entry speed decides the result.** The same rule, a buy at launch with a 30% take profit and a 15% stop, at $100, on two samples of 120 launches:
 
-| Buy at | Tested | Made money | Median |
-|---|---|---|---|
-| Close of the first minute, a median 32 s after creation | 79 | 56 | +25.0% |
-| Close of the first hour | 39 | 19 | −1.8% |
+| Sample | Buy | Tested | Made money | Median |
+|---|---|---|---|---|
+| Recorder, 1,916 launches, 1 Dec 09:56 to 2 Dec 00:00 UTC | Within a minute, a median 32 s after creation | 79 | 56 | +25.0% |
+| | An hour after launch | 25 | 12 | −11.6% |
+| Megafilter, 2,884 launches on 1 Dec | Within a minute | 70 | 50 | +24.8% |
+| | An hour after launch | 28 | 13 | −13.8% |
 
 The close of a launch's first minute sits a median 21% below the typical close of minutes 2 to 10. Only 5 of 56 such entries sat below half of it, so this is real early trading, not a lone seed print. 42 of the 56 take profits fired within 5 minutes of the buy. The stress panel therefore shows both passes for a rule that buys at launch, and a note gives the entry's speed.
 
-**A pool that stops trading has usually been drained.** In the first-hour pass, 45 of the 120 launches had stopped trading and ended with under $1 of reserve before the buy. Those buys used to fill on launch depth and be marked at −100%. They are now refused, because the order would meet an empty pool. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise.
+The first version of the late pass bought at the close of the UTC hour that held the launch, which falls anywhere from 0 to 60 minutes in. It read 19 of 39 at a median of −1.8% on the recorder sample and +23.4% on the megafilter sample. A numbers review caught the mislabel, and the late pass now starts a full hour after launch. Both samples then agree.
+
+**A pool that stops trading has usually been drained.** In that first late pass, 45 of the 120 launches had stopped trading and ended with under $1 of reserve before the buy. Those buys used to fill on launch depth and be marked at −100%. They are now refused, because the order would meet an empty pool. The moment trading stopped is the pool's last trade when the loaded trades reach it, and the end of its last candle with volume otherwise. On a past range, a quiet last hour does not count: the pool must also show no trade in the 24 hours after the range.
+
+**Untested launches lean toward rugs.** 18 of the recorder sample's launches had too few trades to fit a depth, so no order could be priced. Fast rugs are likely among them, and the panel says so in a note.
 
 Each launch is cached once its window closes at the end of a UTC day, so a repeated stress test spends nothing. The window is short so far, because the recorder started on 1 Dec.

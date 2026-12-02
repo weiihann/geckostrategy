@@ -234,6 +234,8 @@ export interface MeterOptions {
   readonly signal?: AbortSignal;
   /** Why a call past the budget is refused, for budgets that are not one request's, such as a client's hour. */
   readonly message?: string;
+  /** The budget is a client's share, not the work's: a refusal is a rate limit the caller can wait out. */
+  readonly rateLimit?: boolean;
 }
 
 /**
@@ -251,7 +253,7 @@ export function meter(client: CoinGeckoGet, budget: number, options: MeterOption
     async get(path, params, request = {}) {
       if (signal.aborted) throw cancelled(signal);
       if (spent >= budget) {
-        const refused = new BudgetError(budget, options.message);
+        const refused = new BudgetError(budget, options.message, options.rateLimit ?? false);
         stop.abort(refused);
         throw refused;
       }
@@ -280,6 +282,8 @@ export class BudgetError extends Error {
   constructor(
     readonly budget: number,
     message = `This request reached its budget of ${budget.toLocaleString("en-US")} CoinGecko credits.`,
+    /** A client's hourly share ran out, rather than the work's own budget or the plan's. */
+    readonly rateLimited = false,
   ) {
     super(message);
   }
