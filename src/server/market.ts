@@ -122,7 +122,7 @@ export interface Simulated {
   readonly market: Market;
   /** Hours timed on minute candles, and hours split further on 15-second candles. */
   readonly zoomed: { readonly minute: number; readonly second: number };
-  /** Finer candles the engine asked for past `MAX_ZOOM_FETCHES`, answered empty so the hour decided. */
+  /** Finer candles the engine asked for past `MAX_ZOOM_FETCHES`, answered empty so their trigger kept its bar's timing. */
   readonly unzoomed: number;
 }
 

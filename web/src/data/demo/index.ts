@@ -125,7 +125,7 @@ function simulate(
  * toolkit promises before the period.
  */
 async function decider(plan: Plan, span: Span, hourly: readonly Candle[], spend: (tsMs: number) => number): Promise<{ decide: (market: Market) => Timeline; hourly: readonly Candle[] }> {
-  if (plan.kind === "rule") return { decide: (m) => timeline(plan.strategy, m), hourly };
+  if (plan.kind === "rule") return { decide: (m) => timeline(plan.strategy, m, spend), hourly };
   // Dynamic, so the QuickJS chunk and its 503 KB of wasm load only when a script runs.
   const [{ scriptTimelineFn, historyStart }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
   const from = historyStart(span.from);

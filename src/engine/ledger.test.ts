@@ -3,7 +3,7 @@ import type { Metrics, Skip, SkipCause } from "../core/result";
 import type { Exit, Strategy } from "../core/strategy";
 import type { Market, QuoteFn } from "./api";
 import { makeQuote } from "./costs";
-import { HOUR, T0, candle, free, hours, market, run, solAt20, sparse, strategy } from "./fixtures";
+import { HOUR, T0, candle, free, hours, market, noCandles, run, solAt20, sparse, strategy } from "./fixtures";
 import { ledger } from "./ledger";
 import { mergeNotes } from "./notes";
 
@@ -229,5 +229,19 @@ describe("ledger", () => {
     // The strategy holds the same 1,000 tokens, valued at the same $1,000 selling them would return.
     expect(l.trades[0]?.valueUsd).toBeCloseTo(1000, 9);
     expect(l.metrics.pnlUsd).toBeCloseTo(-40, 9);
+  });
+
+  // 1 SOL every hour with SOL at $300 for the first buy and $100 after: $300 at $2 and $100 at $1 buy 250 tokens for
+  // $400, an average entry of $1.60, so +20% sits at $1.92. Equal weights per buy would average $1.33 and sell at $1.70.
+  test.each<{ third: number; sells: (number | boolean | string)[][]; pnlPct: number }>([
+    { third: 1.7, sells: [], pnlPct: 5 },
+    { third: 2, sells: [[2, true, "The price opened at $2.00, past 1.2x the average entry ($1.92)"]], pnlPct: 25 },
+  ])("a SOL-sized take profit counts the USD each buy spent, with $third in the third hour", ({ third, sells, pnlPct }) => {
+    const s = strategy({ type: "schedule", every_hours: 1 }, [{ type: "gain_pct", pct: 20, portion: "rest" }], { size: { amount: 1, currency: "SOL" } });
+    const m = market(hours([candle(2, 2, 2, 2), candle(1, 1, 1, 1), candle(third, third, third, third)]));
+    const solUsd = (ms: number) => (ms < (T0 + HOUR) * 1000 ? 300 : 100);
+    const { intents } = run(s, m, noCandles, solUsd);
+    expect(intents.filter((i) => i.side === "sell").map((i) => [i.marketPrice, i.gap, i.text])).toEqual(sells);
+    expect(ledger(s.size, intents, m, free, solUsd).trades[0]?.pnlPct).toBeCloseTo(pnlPct, 9);
   });
 });

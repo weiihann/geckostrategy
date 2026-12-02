@@ -196,8 +196,9 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
 
   const supply = coin.totalSupply === null ? null : { tokens: coin.totalSupply, kind: "total" as const };
   const solUsd = size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
+  const spend = sizeUsd(size, solUsd);
   const decide: (market: Market) => Timeline =
-    plan.kind === "rule" ? (m) => timeline(plan.strategy, m) : scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes, sizeUsd: sizeUsd(size, solUsd) });
+    plan.kind === "rule" ? (m) => timeline(plan.strategy, m, spend) : scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes, sizeUsd: spend });
   const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply });
   const zoomed = minutes === null ? sim.zoomed.minute : sim.zoomed.second;
   emit({

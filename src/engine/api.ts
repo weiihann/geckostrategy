@@ -66,8 +66,12 @@ export type Timeline =
   | { readonly kind: "zoom"; readonly requests: readonly ZoomRequest[] }
   | { readonly kind: "done"; readonly intents: readonly Intent[]; readonly notes: readonly Note[] };
 
-/** Pure and deterministic. Call again with the requested zooms added to the market until it answers `done`. */
-export type TimelineFn = (strategy: Strategy, market: Market) => Timeline;
+/**
+ * Pure and deterministic. Call again with the requested zooms added to the market until it answers `done`. `spend` is
+ * the USD a buy at a unix ms spends, `sizeUsd` of the size and SOL price the ledger gets, so exits that hang off the
+ * average entry use the ledger's cost basis.
+ */
+export type TimelineFn = (strategy: Strategy, market: Market, spend: (tsMs: number) => number) => Timeline;
 
 export type Quote =
   | {

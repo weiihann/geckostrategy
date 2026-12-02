@@ -478,7 +478,7 @@ describe("timeline", () => {
     const s = strategy({ type: "market_cap", op: "touch", usd: 1_000_000 }, []);
     const total = run(s, market(flat(3, 0.2), new Map(), { tokens: 10_000_000, kind: "total" }));
     expect(total.notes.map((n) => [n.code, n.level])).toEqual([["supply_total", "warn"]]);
-    const none = timeline(s, market(flat(3, 0.2)));
+    const none = timeline(s, market(flat(3, 0.2)), () => s.size.amount);
     if (none.kind !== "done") throw new Error("expected done");
     expect(none.intents).toEqual([]);
     expect(none.notes.map((n) => [n.code, n.level])).toEqual([["no_supply", "warn"]]);
@@ -580,7 +580,7 @@ describe("timeline", () => {
   });
 
   test("no candle in the period means no intent", () => {
-    const t = timeline(strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]), market([]));
+    const t = timeline(strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]), market([]), () => 1000);
     if (t.kind !== "done") throw new Error("expected done");
     expect(t.intents).toEqual([]);
     expect(t.notes).toEqual([]);

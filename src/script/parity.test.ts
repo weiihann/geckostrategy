@@ -329,7 +329,7 @@ describe("a script fills as the rule it says fills, on minute and 15-second cand
             for (const i of s.intents) timings.add(i.timing);
             return ledger(c.strategy.size, s.intents, s.market, quote, () => 150);
           };
-          const engine = books((m) => timeline(c.strategy, m));
+          const engine = books((m) => timeline(c.strategy, m, () => c.strategy.size.amount));
           const script = books(scriptTimelineFn(qjs, c.source, { minutes: null, sizeUsd: () => c.strategy.size.amount }, 10_000, 60_000));
           fills += fillsOf(engine.trades).length;
           expect([seed, differences(engine, script)]).toEqual([seed, []]);

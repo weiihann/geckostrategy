@@ -2,6 +2,7 @@
 import type { Candle } from "../core/result";
 import type { Entry, Exit, Strategy } from "../core/strategy";
 import type { Market, QuoteFn, Timeline, Zoom, ZoomRequest } from "./api";
+import { sizeUsd } from "./ledger";
 import { timeline } from "./timeline";
 
 /** An hour-aligned unix second. Hour 0 of every test market opens here. */
@@ -69,12 +70,21 @@ export type Answer = (request: ZoomRequest, round: number) => readonly Candle[];
 /** Every zoom answered with no candles, which is what the demo does. */
 export const noCandles: Answer = () => [];
 
-/** Runs `timeline` to `done`, answering each request with `answer` and keeping what earlier fetches returned. */
-export function run(strategy: Strategy, market: Market, answer: Answer = noCandles): Extract<Timeline, { kind: "done" }> & { rounds: readonly (readonly ZoomRequest[])[] } {
+/**
+ * Runs `timeline` to `done`, answering each request with `answer` and keeping what earlier fetches returned. Buys
+ * spend the strategy's size at `solUsd`, the SOL price the ledger tests read.
+ */
+export function run(
+  strategy: Strategy,
+  market: Market,
+  answer: Answer = noCandles,
+  solUsd: (tsMs: number) => number = solAt20,
+): Extract<Timeline, { kind: "done" }> & { rounds: readonly (readonly ZoomRequest[])[] } {
   const zoom = new Map(market.zoom);
   const rounds: ZoomRequest[][] = [];
+  const spend = sizeUsd(strategy.size, solUsd);
   for (let round = 0; round < 10_000; round++) {
-    const t = timeline(strategy, { ...market, zoom });
+    const t = timeline(strategy, { ...market, zoom }, spend);
     if (t.kind === "done") return { ...t, rounds };
     rounds.push([...t.requests]);
     for (const r of t.requests) {

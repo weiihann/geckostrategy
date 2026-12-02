@@ -79,9 +79,9 @@ interface Position {
   readonly n: number;
   /** Unix seconds of the candle that holds the first buy. Time exits count from here. */
   readonly firstTs: number;
-  /** Sum of 1/price over the buys. Buys spend the same amount, so buys / invSum is their average price. */
-  invSum: number;
-  buys: number;
+  /** USD the buys spent, and the tokens that bought at market price, so `usd / tokens` is the average entry. */
+  usd: number;
+  tokens: number;
   /** Highest price since the first buy, up to the candle being decided. */
   high: number;
   readonly fired: boolean[];
@@ -125,6 +125,8 @@ interface Context {
   readonly strategy: Strategy;
   /** Unix seconds the schedule's grid counts from: the period's first candle. */
   readonly scheduleFrom: number;
+  /** The USD a buy at a unix ms spends, as the ledger charges it. */
+  readonly spend: (tsMs: number) => number;
 }
 
 /** Levels the engine computes (a trailing stop, a gain on an average) are floats, so prices from a cent up keep four decimals. */
@@ -166,7 +168,7 @@ export function trailHit(candle: Candle, dir: Direction, before: number | null, 
 function exitCandidates(ctx: Context, pos: Position, v: View): Sell[] {
   const candle = v.candle;
   const [, open] = candle;
-  const avg = pos.buys / pos.invSum;
+  const avg = pos.usd / pos.tokens;
   const out: Sell[] = [];
   ctx.strategy.exits.forEach((e, index) => {
     if (pos.fired[index]) return;
@@ -312,12 +314,12 @@ function entryHit(ctx: Context, v: View): Entry | null {
 }
 
 /**
- * Whether an exit of the position a buy at `price` opens or grows could fire later in this candle. `held` is the
- * position the sells at the open leave, null when there is none, and `gone` those sells.
+ * Whether an exit of the position a buy of `usd` at `price` opens or grows could fire later in this candle. `held` is
+ * the position the sells at the open leave, null when there is none, and `gone` those sells.
  */
-function exitsInside(ctx: Context, held: Position | null, gone: readonly Sell[], price: number, v: View): boolean {
+function exitsInside(ctx: Context, held: Position | null, gone: readonly Sell[], price: number, usd: number, v: View): boolean {
   const candle = v.candle;
-  const avg = held === null ? price : (held.buys + 1) / (held.invSum + 1 / price);
+  const avg = held === null ? price : (held.usd + usd) / (held.tokens + usd / price);
   const high = held === null ? price : Math.max(held.high, price);
   const from = held === null ? candle[0] : held.firstTs;
   for (const [index, e] of ctx.strategy.exits.entries()) {
@@ -400,7 +402,7 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
     } else {
       buy = { kind: "schedule", price: open, gap: false, atOpen: st.scheduleAt <= ts, text };
       // The buy moves the average, which may bring an exit into reach later in the candle.
-      if (exitsInside(ctx, held, sells, open, v)) critical = true;
+      if (exitsInside(ctx, held, sells, open, ctx.spend(ts * 1000), v)) critical = true;
     }
   } else if (e.type === "at_start") {
     if (v.first) {
@@ -411,7 +413,7 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   } else if (e.type !== "schedule" && st.pos === null && st.armed && ts > st.closedAt) {
     const hit = entryHit(ctx, v);
     if (hit !== null) {
-      if (hit.undecided || exitsInside(ctx, null, [], hit.price, v)) critical = true;
+      if (hit.undecided || exitsInside(ctx, null, [], hit.price, ctx.spend(ts * 1000), v)) critical = true;
       buy = hit;
     }
   }
@@ -451,10 +453,11 @@ function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, ts: number
 }
 
 function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing): void {
-  st.pos ??= { n: ++st.positions, firstTs: ts, invSum: 0, buys: 0, high: buy.price, fired: ctx.strategy.exits.map(() => false), sold: 0 };
+  st.pos ??= { n: ++st.positions, firstTs: ts, usd: 0, tokens: 0, high: buy.price, fired: ctx.strategy.exits.map(() => false), sold: 0 };
   const pos = st.pos;
-  pos.invSum += 1 / buy.price;
-  pos.buys += 1;
+  const usd = ctx.spend(ts * 1000);
+  pos.usd += usd;
+  pos.tokens += usd / buy.price;
   pos.high = Math.max(pos.high, buy.price);
   record(st, {
     position: pos.n,
@@ -644,7 +647,7 @@ export function periodCandles(market: Market): readonly Candle[] {
   return market.hourly.slice(Math.max(0, start), end === -1 ? market.hourly.length : end);
 }
 
-export const timeline: TimelineFn = (strategy, market) => {
+export const timeline: TimelineFn = (strategy, market, spend) => {
   const notes: Note[] = [];
   const usesCap = strategy.entry.type === "market_cap" || strategy.exits.some((e) => e.type === "market_cap");
   if (usesCap && (market.supply === null || !(market.supply.tokens > 0))) {
@@ -667,7 +670,7 @@ export const timeline: TimelineFn = (strategy, market) => {
   const endIndex = hourly.findIndex((c) => c[0] >= market.to);
   const end = endIndex === -1 ? hourly.length : endIndex;
   const scheduleFrom = hourly[start]?.[0] ?? 0;
-  const ctx: Context = { startPrice: hourly[start]?.[1] ?? 0, supplyTokens: market.supply?.tokens ?? 1, strategy, scheduleFrom };
+  const ctx: Context = { startPrice: hourly[start]?.[1] ?? 0, supplyTokens: market.supply?.tokens ?? 1, strategy, scheduleFrom, spend };
   const st: State = {
     pos: null,
     armed: true,
@@ -726,7 +729,7 @@ export const timeline: TimelineFn = (strategy, market) => {
     notes.unshift({
       level: "warn",
       code: "ambiguous_candle",
-      text: `${n} sell${n === 1 ? "" : "s"} sat in one candle with another trigger, and the engine took the stop.`,
+      text: `${n} sell${n === 1 ? "" : "s"} sat in one candle with another trigger. The engine took the stop, or the take profit when no stop was in it.`,
     });
   }
   if (strategy.entry.type === "at_start" && st.positions > 0) {
