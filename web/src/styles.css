@@ -365,6 +365,7 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 .head h2 { font-size: 17px; font-weight: 700; letter-spacing: -.01em; max-width: 60ch; line-height: 1.35; }
 .head p { margin: 3px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.5; max-width: 72ch; }
 .head p.sub { font-size: 15.5px; color: var(--ink); font-weight: 700; margin-top: 6px; }
+.head p.entries { font-size: 14px; color: var(--ink); margin-top: 6px; padding: 8px 12px; background: var(--canvas); border-radius: 8px; max-width: none; }
 .funnel { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 .f { background: var(--canvas); border-radius: 10px; padding: 12px 14px; }
 .f .n { font-size: 24px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }

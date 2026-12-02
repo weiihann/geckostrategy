@@ -9,7 +9,7 @@ import type { DataSource } from "./data/source";
 import { useLab } from "./useLab";
 import type { Restored, Version } from "./useLab";
 import { labUrl } from "./labUrl";
-import { useResource } from "./useResource";
+import { useResource, type Resource } from "./useResource";
 import { levelsOf, undrawn } from "./levels";
 import { periodShort } from "./describe";
 import { Gecko } from "./Gecko";
@@ -46,6 +46,18 @@ export function Header({ kind }: { kind: "demo" | "live" }) {
   );
 }
 
+const SEARCH_DEBOUNCE_MS = 400;
+
+/** `value`, once it has held still for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return settled;
+}
+
 interface Props {
   readonly source: DataSource;
   /** A run reopened from the lab URL, or null for a fresh lab. */
@@ -57,7 +69,10 @@ export function App({ source, restored }: Props) {
   const { parsed, completion } = lab;
   const token = parsed.draft.token;
 
-  const candidates = useResource((): Promise<readonly TokenCandidate[]> => (token === null ? Promise.resolve([]) : source.searchTokens(token)), [token, source]);
+  // A cold lookup costs CoinGecko credits on the live server, so the symbol is searched once typing pauses, not per keystroke.
+  const searchFor = useDebounced(token, SEARCH_DEBOUNCE_MS);
+  const found = useResource((): Promise<readonly TokenCandidate[]> => (searchFor === null ? Promise.resolve([]) : source.searchTokens(searchFor)), [searchFor, source]);
+  const candidates: Resource<readonly TokenCandidate[]> = searchFor === token ? found : { status: "loading", retry: found.retry };
   useEffect(() => {
     if (candidates.status !== "ready") return;
     if (!candidates.data.some((k) => k.pool.address === lab.pool)) lab.setPool(candidates.data[0]?.pool.address ?? null);

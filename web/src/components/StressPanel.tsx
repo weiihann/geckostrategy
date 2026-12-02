@@ -1,7 +1,7 @@
 /** The stress test: the same rule on recently launched PumpSwap tokens at a chosen size, as a funnel and a waffle. */
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
-import type { StressResult, StressRow } from "../../../src/core/result";
+import type { StressResult, StressRow, StressSummary } from "../../../src/core/result";
 import type { Size } from "../../../src/core/strategy";
 import type { StressState } from "../useLab";
 import { pct } from "../../../src/core/format";
@@ -36,6 +36,12 @@ function sizeChoices(own: Size): Size[] {
   return all.filter((s, i) => all.findIndex((t) => t.amount === s.amount && t.currency === s.currency) === i);
 }
 
+/** "56 of 80 made money, median +25.0%." for one entry's summary. The second of a pair drops the verb: "12 of 80, median −21.6%." */
+function entryLine(s: StressSummary, verb: boolean): string {
+  const made = s.profitable === 0 ? "none made money" : `${int(s.profitable)} of ${int(s.tested)}${verb ? " made money" : ""}`;
+  return `${made}${s.medianPct === null ? "" : `, median ${pct(s.medianPct)}`}.`;
+}
+
 function Done({ r }: { r: StressResult }) {
   const u = r.universe;
   const span = u.to - u.from;
@@ -68,6 +74,11 @@ function Done({ r }: { r: StressResult }) {
               ? `Of the ${int(r.summary.tested)} it could fill, none made money.`
               : `Of the ${int(r.summary.tested)} it could fill, ${int(r.summary.profitable)} made money, ${share(r.summary.profitable, r.summary.tested)}.`}
         </p>
+        {r.lateEntry !== undefined && (
+          <p className="entries">
+            {r.lateEntry.entryText}: {entryLine(r.summary, true)} {r.lateEntry.text}: {entryLine(r.lateEntry.summary, false)}
+          </p>
+        )}
         <p>One token flatters a rule, because people test tokens they know survived. Here is the same rule on {u.selection === undefined ? "every PumpSwap token" : "PumpSwap tokens"} launched {edge(u.from)} to {edge(u.to)}, dead ones included.{u.selection !== undefined && ` ${u.selection}`}</p>
       </div>
       <div className="funnel">

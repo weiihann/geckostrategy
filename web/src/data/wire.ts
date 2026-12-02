@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import type { PreviewResponse, Progress, RunEvent, StressEvent, TokensResponse } from "../../../src/core/api";
-import type { Candle, Fill, Note, PoolInfo, RunResult, StressResult, StressRow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { Candle, Fill, Note, PoolInfo, RunResult, StressResult, StressRow, StressSummary, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { StrategySchema } from "../../../src/core/strategy";
 
 const num = z.number();
@@ -119,6 +119,8 @@ const StressRowSchema: z.ZodType<StressRow> = z.discriminatedUnion("kind", [
   RowBase.extend({ kind: z.literal("skipped"), text: z.string() }),
 ]);
 
+const SummarySchema: z.ZodType<StressSummary> = z.object({ tested: num, skipped: num, profitable: num, medianPct: nullableNum, p10Pct: nullableNum, p90Pct: nullableNum });
+
 const StressResultSchema: z.ZodType<StressResult> = z.object({
   id: z.string(),
   engine: z.string(),
@@ -134,7 +136,8 @@ const StressResultSchema: z.ZodType<StressResult> = z.object({
     selection: z.string().exactOptional(),
   }),
   rows: z.array(StressRowSchema),
-  summary: z.object({ tested: num, skipped: num, profitable: num, medianPct: nullableNum, p10Pct: nullableNum, p90Pct: nullableNum }),
+  summary: SummarySchema,
+  lateEntry: z.object({ summary: SummarySchema, entryText: z.string(), text: z.string() }).exactOptional(),
   credits: num,
   notes: z.array(NoteSchema).exactOptional(),
 });
