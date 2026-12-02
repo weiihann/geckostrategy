@@ -46,17 +46,25 @@ The tools are `describe_toolkit` (the rules, the toolkit and an example), `searc
 
 ## Screenshots
 
-The sentence and how it was read, before the run.
+The home page.
 
-![Typing a rule](docs/screenshots/compose.png)
+![The home page](docs/screenshots/home.png)
 
-An idea the reader can't run, as a program: what it does, the choices it made, and its fills on WIF.
+An RSI idea read as you type, with no key: the defaults it filled in and the choices it made.
 
-![A program run on WIF](docs/screenshots/script.png)
+![Typing an RSI idea](docs/screenshots/compose.png)
+
+The same idea at nearby values. Yours is outlined, and a click runs a cell in full.
+
+![The what-if grid](docs/screenshots/whatif.png)
+
+A program Claude wrote through the MCP connector: what it does, the choices it made, and its fills on JUP.
+
+![A program run on JUP](docs/screenshots/script.png)
 
 ## How CoinGecko API is used
 
-Market data is by CoinGecko API, on the Analyst plan. Every return, fill, fee, impact and score is a GeckoStrategy computation, and the pages label which is which. Every response is cached by URL in one SQLite file, so a repeated run reads the cache. Each process has a credit cap, and calls are spaced to stay under 500 a minute.
+Market data is by CoinGecko API, on the Analyst plan. Every return, fill, fee, impact and score is a GeckoStrategy computation. The app credits CoinGecko by the chart and in the footer. Every response is cached by URL in one SQLite file, so a repeated run reads the cache. Each process has a credit cap, and calls are spaced to stay under 500 a minute.
 
 | Endpoint | Used for |
 |---|---|

@@ -36,9 +36,9 @@ export function PreviewStage({ symbol, periodLabel, candles, levels, undrawn, no
   let body;
   if (note) {
     body = message(note.title, note.body);
-  } else if (!symbol || !candles) {
+  } else if (!symbol) {
     body = message("Name a token to draw its chart");
-  } else if (candles.status === "loading") {
+  } else if (!candles || candles.status === "loading") {
     body = message(`Loading ${symbol}`);
   } else if (candles.status === "error") {
     body = message(`Couldn't load ${symbol}'s history`, candles.error.message);
