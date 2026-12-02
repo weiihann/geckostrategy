@@ -2,9 +2,8 @@
  * Prices one swap. The only file that knows swap arithmetic.
  *
  * Two methods, chosen per intent by what the caller has:
- * - `pool_trades`: the pool's trades near the intent, which the caller picks. The server reads the 15 minutes before
- *   it, then the hour before, then that hour and the hour after; the SOL price anchors on the newest trade at or
- *   before the order. Day-1 model, ported: a least-squares fit of depth and fee from consecutive trades, fills against
+ * - `pool_trades`: the pool's trades near the intent, which the caller picks. The SOL price anchors on the newest
+ *   trade at or before the order. A least-squares fit of depth and fee from consecutive trades, and fills against
  *   0.85 of the fitted depth. The fit fails when it is unusable, when fewer than 3 sellers traded, or when no trade
  *   came before the order.
  * - `liquidity`: constant-product impact on half the pool's liquidity per side. Also the fallback when the fit fails;
@@ -53,9 +52,9 @@ export type QuoteInput = {
   readonly end?: { readonly liquidityUsd: number; readonly fromMs: number };
 } & (
   | {
-      /** The pool's trades in the 15 minutes before an intent, keyed by the intent's ts. Absent or empty means liquidity. */
+      /** The pool's trades near each intent, keyed by the intent's ts. Absent or empty means liquidity. */
       readonly trades?: ReadonlyMap<number, readonly PoolTrade[]>;
-      /** The pool's reserves in USD. Null when the pool is dead, and every order is then refused. */
+      /** The pool's reserve in USD, or null when CoinGecko has no figure. With null, an order its trades cannot price is refused. */
       readonly liquidityUsd: number | null;
     }
   | { readonly fitted: { readonly depthUsd: number; readonly trades: number } }
@@ -75,13 +74,11 @@ const MIN_PAIRS = 10;
 /** Execution price in SOL per token, fee included. */
 const execPrice = (t: PoolTrade): number => (t.kind === "buy" ? t.fromAmount / t.toAmount : t.toAmount / t.fromAmount);
 
-/** +1 for a buy, -1 for a sell. */
 const side = (t: PoolTrade): number => (t.kind === "buy" ? 1 : -1);
 
-/** Signed SOL flow: positive for a buy, negative for a sell. */
 const flow = (t: PoolTrade): number => (t.kind === "buy" ? t.fromAmount : -t.toAmount);
 
-/** A depth fit that holds, or the reason it was rejected. `depth` is in the pool's quote token (SOL). */
+/** `depth` is in the pool's quote token, SOL. */
 type DepthFit = { readonly n: number } & (
   | { readonly depth: number; readonly rejected: null }
   | { readonly depth: null; readonly rejected: "degenerate" | "slope not positive" }
@@ -206,7 +203,6 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
   const { liquidityUsd, trades } = input;
   return (intent, amount) => {
     const near = trades?.get(intent.ts);
-    // Trades that cannot fit a depth leave the pool's liquidity to price the order; only with neither is it refused.
     const depth = near !== undefined && near.length > 0 ? tradeDepth(intent, feeRate, near) : null;
     if (depth?.ok) return swap(intent, amount, feeRate, depth.depthUsd, { method: "pool_trades", trades: depth.trades });
     if (depth?.ok === false && (liquidityUsd === null || liquidityUsd <= 0)) return { kind: "refused", cause: "unpriced", text: depth.reason };

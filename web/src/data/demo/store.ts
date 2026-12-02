@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import type { RunResult } from "../../../../src/core/result";
+import { RunResultSchema } from "../wire";
 
 export interface RunStore {
   get(id: string): RunResult | null;
@@ -26,26 +27,6 @@ const entryKey = (id: string) => `${INDEX_KEY}.${id}`;
 const MAX_RUNS = 24;
 const Index = z.array(z.string());
 
-const field = (object: object, key: string, type: string) => key in object && typeof Reflect.get(object, key) === type;
-
-/** A stored run is this app's own JSON. This checks the top-level shape and nothing deeper. */
-function isRunResult(value: unknown): value is RunResult {
-  if (typeof value !== "object" || value === null) return false;
-  return (
-    field(value, "id", "string") &&
-    field(value, "engine", "string") &&
-    field(value, "plan", "object") &&
-    field(value, "token", "object") &&
-    field(value, "period", "object") &&
-    field(value, "candles", "object") &&
-    field(value, "equity", "object") &&
-    field(value, "trades", "object") &&
-    field(value, "skips", "object") &&
-    field(value, "metrics", "object") &&
-    field(value, "notes", "object")
-  );
-}
-
 function readIds(): string[] {
   try {
     return Index.parse(JSON.parse(localStorage.getItem(INDEX_KEY) ?? "[]"));
@@ -58,14 +39,14 @@ function readEntry(id: string): RunResult | null {
   const text = localStorage.getItem(entryKey(id));
   if (text === null) return null;
   try {
-    const value: unknown = JSON.parse(text);
-    return isRunResult(value) ? value : null;
+    const parsed = RunResultSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
 
-/** localStorage, newest runs last. When the quota is hit the oldest runs make room. Falls back to memory per field when storage throws. */
+/** localStorage, newest runs last. When the quota is hit the oldest runs make room. Every run also stays in memory for this page, so a storage failure loses nothing before a reload. */
 export function browserStore(): RunStore {
   const session = new Map<string, RunResult>();
   return {
@@ -112,7 +93,6 @@ export function browserStore(): RunStore {
   };
 }
 
-/** localStorage in a browser, memory anywhere else. */
 export function defaultStore(): RunStore {
   return typeof localStorage === "undefined" ? memoryStore() : browserStore();
 }

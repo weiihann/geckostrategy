@@ -137,7 +137,6 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       maxInvestedUsd = Math.max(maxInvestedUsd, invested);
       continue;
     }
-    // A position that never opened, or has nothing left, has nothing to sell.
     if (book.tokens <= EMPTY) continue;
     const tokens = intent.portion === null || intent.portion === "rest" ? book.tokens : Math.min(book.tokens, intent.portion * book.bought);
     const q = quote(intent, { tokens });

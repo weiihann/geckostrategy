@@ -8,16 +8,12 @@ import { timeline } from "./timeline";
 export const T0 = 1_700_006_400;
 export const HOUR = 3600;
 
-/** One candle with no time yet: `[open, high, low, close]`. */
 export const candle = (o: number, h: number, l: number, c: number): Candle => [0, o, h, l, c, 0];
 
-/** The candle placed at hour `k` of the market. */
 export const at = (ts: number, c: Candle): Candle => [ts, c[1], c[2], c[3], c[4], 0];
 
-/** Candles for hours 0..n-1, one per hour. */
 export const hours = (cs: readonly Candle[]): Candle[] => cs.map((c, k) => at(T0 + k * HOUR, c));
 
-/** `n` hourly candles that do not move from `price`. */
 export const flat = (n: number, price: number): Candle[] => hours(Array.from({ length: n }, () => candle(price, price, price, price)));
 
 /** Interleave: candles at the given hours, flat at `price` everywhere else, through hour `last`. */
@@ -57,7 +53,6 @@ export const market = (hourly: readonly Candle[], zoom: ReadonlyMap<number, Zoom
   supply,
 });
 
-/** A strategy with the test defaults: $1,000 a buy, once, last 90 days. */
 export const strategy = (entry: Entry, exits: readonly Exit[] = [], over: Partial<Strategy> = {}): Strategy => ({
   token: "TEST",
   entry,

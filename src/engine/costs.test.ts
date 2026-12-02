@@ -98,8 +98,6 @@ describe("makeQuote on the pool's trades", () => {
     expect(sell.kind).toBe("refused");
   });
 
-  // A fit can fail on a deep pool, for example with 17 trades in the window. The pool's liquidity then prices the
-  // order, and only a caller with no liquidity gets the fit's reason as a refusal.
   test.each([
     { name: "two sellers", rows: trades(1000, 30, 2).rows, reason: "Only 2 sellers traded in the pool's recent trades, and 3 are needed to price an order." },
     { name: "ten trades", rows: trades(1000, 10, 4).rows, reason: "Too few pool trades to fit the pool's depth." },

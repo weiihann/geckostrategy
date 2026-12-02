@@ -91,7 +91,7 @@ async function zoomCandles(api: CoinGeckoGet, pool: PoolAddress, request: ZoomRe
 
 /** Network calls one fan-out keeps in flight. The client spaces calls anyway; this bounds what a cancel leaves queued. */
 export const CONCURRENCY = 8;
-/** Finer-candle fetches one simulation makes. Later hours are decided on their hourly candle. */
+/** Finer-candle fetches one simulation makes. Requests past it are answered empty, so their trigger keeps its bar's timing. */
 export const MAX_ZOOM_FETCHES = 300;
 
 /**
@@ -127,8 +127,8 @@ export interface Simulated {
 }
 
 /**
- * Calls `decide` until it answers `done`, fetching every hour it asks for, eight at a time. `decide` is a rule's
- * `timeline` or a script's, so both run on the same zoom loop.
+ * Calls `decide` until it answers `done`, fetching the finer candles it asks for. `decide` is a rule's `timeline` or a
+ * script's, so both run on the same zoom loop.
  */
 export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (market: Market) => Timeline, base: Omit<Market, "zoom">): Promise<Simulated> {
   const zoom = new Map<number, Zoom>();

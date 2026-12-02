@@ -22,7 +22,6 @@ export interface AppOptions {
   /** Read the client IP from `fly-client-ip`. Only Fly's proxy sets it; anywhere else a client could forge it. */
   readonly trustFlyClientIp: boolean;
   readonly limits?: LimitOptions;
-  /** How many posted scripts the server holds in memory, and for how long. */
   readonly held?: HeldOptions;
   /** Quiet time after which a stream sends a comment, so proxies and Bun keep it open. */
   readonly heartbeatMs?: number;
@@ -118,7 +117,6 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return c.json({ candles: await previewCandles(scoped(ip), pool.data, period) } satisfies PreviewResponse);
   });
 
-  // Idempotent: the id hashes the script, so posting it again holds the same script under the same id.
   app.post(
     "/api/scripts",
     async (c, next) => {
@@ -176,13 +174,11 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     });
   });
 
-  // The connector. Tools that spend credits go through the client's hour and run slots, as the HTTP routes do.
   app.all("/mcp", bodyLimit({ maxSize: MAX_MCP_BYTES, onError: (c) => c.json({ error: `An MCP request is at most ${MAX_MCP_BYTES / 1024} KB.` }, 413) }), (c) => {
     const ip = ipOf(c);
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
-  // The lab reopens a run from `/?run=<id>&say=<sentence>` by loading it here.
   app.get("/api/runs/:id", (c) => {
     const text = deps.store.get(c.req.param("id"));
     return text === null ? c.json({ error: "No run with that id." }, 404) : c.body(text, 200, { "content-type": "application/json; charset=utf-8" });

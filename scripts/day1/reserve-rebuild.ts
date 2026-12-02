@@ -27,7 +27,6 @@ function execPrice(t: Trade): number {
   return t.kind === "buy" ? t.fromAmount / t.toAmount : t.toAmount / t.fromAmount;
 }
 
-/** Signed SOL flow: positive for a buy, negative for a sell. */
 function flow(t: Trade): number {
   return t.kind === "buy" ? t.fromAmount : -t.toAmount;
 }
@@ -147,7 +146,6 @@ const PROTOCOL_SHARES = [0, 0.0004, 0.0005, 0.001, 0.0015, 0.002, 0.0021, 0.0022
 
 interface DepthFit {
   Q: number | null;
-  /** Fitted fee in basis points. */
   feeBps: number | null;
   n: number;
   rejected: string | null;
@@ -256,7 +254,7 @@ async function snapshot(pool: PoolAddress, maxTradePages: number, maxEventPages:
   };
 }
 
-// ---------- Part B: one trades page per candidate, which also shows which pools are active ----------
+// Part B. One trades page per candidate, which also shows which pools are active.
 
 const fitRows: FitRow[] = [];
 const firstPages = new Map<PoolAddress, Trade[]>();
@@ -278,7 +276,7 @@ for (const p of candidates.data) {
   });
 }
 
-// ---------- Part A: rebuild the five most active pools ----------
+// Part A. Rebuild the five most active pools.
 
 const active = [...firstPages.entries()]
   .filter(([, t]) => t.length >= 200)

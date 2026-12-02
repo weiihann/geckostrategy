@@ -106,7 +106,6 @@ interface State {
   intentsCapped: boolean;
 }
 
-/** One candle as the engine sees it, with what it needs to look back. */
 interface View {
   readonly candle: Candle;
   /** Unix seconds, exclusive. */
@@ -236,7 +235,6 @@ function exitCandidates(ctx: Context, pos: Position, v: View): Sell[] {
           level: hit.price,
           portion: "rest",
           text,
-          // The high is assumed to come before the low inside a candle; finer candles say otherwise.
           undecided: candle[2] > pos.high,
           ambiguous: false,
         });
@@ -291,7 +289,6 @@ function entryHit(ctx: Context, v: View): Entry | null {
       return { kind: "entry", ...hit, text, undecided: false };
     }
     case "drop_from_high": {
-      // The high is assumed to come before the low inside a candle; finer candles say otherwise.
       const before = v.beforeHigh(e.lookback_hours);
       const hit = trailHit(candle, "down", before, e.pct);
       if (hit === null) return null;
@@ -301,7 +298,6 @@ function entryHit(ctx: Context, v: View): Entry | null {
       return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[2] > before) };
     }
     case "rise_within": {
-      // The low is assumed to come before the high inside a candle; finer candles say otherwise.
       const before = v.beforeLow(e.within_hours);
       const hit = trailHit(candle, "up", before, e.pct);
       if (hit === null) return null;
@@ -361,7 +357,7 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   const [ts, open] = v.candle;
   let critical = false;
 
-  // Sells at the open are certain, so they fire first. Inside the candle one class wins: the stop.
+  // Sells at the open are certain, so they fire first. Inside the candle one class wins, the stop before the take profit before the time exit.
   let sells: Sell[] = [];
   let inner: Sell[] = [];
   if (st.pos !== null) {
@@ -425,7 +421,7 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   return { sells, buy, inside, critical };
 }
 
-/** Sells at one open: the stop first, then take profits from the nearest, then the time exit. */
+/** Sells at one open fire the stop first, then take profits, then the time exit. */
 function rank(s: Sell): number {
   return s.cls === "stop" ? 0 : s.cls === "tp" ? 1 : 2;
 }
@@ -715,11 +711,8 @@ export const timeline: TimelineFn = (strategy, market) => {
     if (plan.inside && (zoom === undefined || zoom.minute === null)) {
       requests.push({ hour: hour[0], timing: "minute" });
       if (plan.critical) return { kind: "zoom", requests };
-      apply(ctx, st, plan, view);
-    } else {
-      // No finer candles exist for this hour, so the hour decides.
-      apply(ctx, st, plan, view);
     }
+    apply(ctx, st, plan, view);
     if (st.done) break;
   }
   const last = hourly[end - 1];

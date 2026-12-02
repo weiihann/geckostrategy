@@ -8,17 +8,14 @@ export function execPrice(t: Pick<Trade, "kind" | "fromAmount" | "toAmount">): n
   return t.kind === "buy" ? t.fromAmount / t.toAmount : t.toAmount / t.fromAmount;
 }
 
-/** Signed SOL flow: positive for a buy, negative for a sell. */
 export function signedFlow(t: Pick<Trade, "kind" | "fromAmount" | "toAmount">): number {
   return t.kind === "buy" ? t.fromAmount : -t.toAmount;
 }
 
-/** +1 for a buy, -1 for a sell. */
 export function side(t: Pick<Trade, "kind">): number {
   return t.kind === "buy" ? 1 : -1;
 }
 
-/** A fit that holds a depth, or one that was rejected. */
 export type DepthFit = { n: number } & (
   | { Q: number; feeBps: number; rejected: null }
   | { Q: null; feeBps: number | null; rejected: "degenerate" | "slope not positive" }

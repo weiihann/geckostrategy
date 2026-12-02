@@ -81,9 +81,9 @@ function parseBody(text: string): unknown {
 }
 
 /**
- * Opens the raw-response cache. Every response is stored by URL in one SQLite table.
- * A stored 200 answers later requests for the same URL without a network call.
- * A stored error is kept for the record and does not answer later requests.
+ * Opens the raw-response cache. Every response is stored by URL in one SQLite table. A stored 200 answers later
+ * requests for the same URL without a network call. A stored 404 answers for `NOT_FOUND_TTL_MS`. Any other stored
+ * error is kept for the record only.
  */
 export function openClient(options: ClientOptions): CoinGeckoClient {
   const baseUrl = options.baseUrl ?? BASE_URL;

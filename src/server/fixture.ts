@@ -28,7 +28,7 @@ export function fixtureDeps(answer: Answer, nowMs: number): ServerDeps & { api: 
 }
 
 /**
- * `count` trades (24 by default) from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after
+ * `count` trades from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after
  * `fromMs` and then every `spacingMs`. Each moves the log price by its SOL flow over the depth, so the engine's fit
  * finds that depth.
  */

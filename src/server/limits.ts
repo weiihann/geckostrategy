@@ -40,7 +40,6 @@ const n = (x: number) => x.toLocaleString("en-US");
 /** The UTC clock time the window holding `nowMs` closes. */
 const nextWindow = (nowMs: number, windowMs: number) => new Date((Math.floor(nowMs / windowMs) + 1) * windowMs).toISOString().slice(11, 16);
 
-/** Drops entries of windows that have closed, once the map is large. */
 function prune<T extends { readonly window: number }>(map: Map<string, T>, window: number): void {
   if (map.size < PRUNE_AT) return;
   for (const [key, entry] of map) if (entry.window !== window) map.delete(key);

@@ -12,7 +12,6 @@ export interface Paged<T> {
   items: T[];
   /** Cursor for the next page. Null on the last page, so `items` is complete for the window. */
   nextCursor: string | null;
-  /** True when `nextCursor` is null. */
   exhausted: boolean;
   pages: number;
 }
@@ -40,8 +39,6 @@ const optNum = z
   .transform((s): number | null => (s === null || s === undefined ? null : Number(s)))
   .pipe(z.number().nullable());
 const relation = z.looseObject({ data: z.looseObject({ id: z.string() }) });
-
-// ---------- Pools ----------
 
 export interface PoolRow {
   pool: PoolAddress;
@@ -133,8 +130,6 @@ const poolCompositionSchema: z.ZodType<PoolComposition> = z
       r.attributes.reserve_in_usd === null ? null : Number(r.attributes.reserve_in_usd),
   }));
 
-// ---------- Candles ---------- |
-
 /** `[unix seconds, open, high, low, close, volume]`. Prices and volume are in the requested currency. */
 export type Candle = readonly [number, number, number, number, number, number];
 
@@ -152,8 +147,6 @@ const ohlcvList = z
 
 export type Timeframe = "second" | "minute" | "hour" | "day";
 export type Currency = "usd" | "token";
-
-// ---------- Trades and liquidity events ---------- |
 
 export interface Trade {
   id: string;
@@ -249,8 +242,6 @@ function cursorPage<T>(item: z.ZodType<T>): z.ZodType<Paged<T>> {
       pages: 1,
     }));
 }
-
-// ---------- Calls ---------- |
 
 const SOL = "/onchain/networks/solana";
 
@@ -457,8 +448,6 @@ export async function allLiquidityEvents(
   return { kind: "ok", data: { items: oldestFirst(items), nextCursor: cursor ?? null, exhausted: false, pages: args.maxPages } };
 }
 
-// ---------- Tokens and search ---------- |
-
 /** What the token endpoint says about one token. Supply is the API's normalized figure, in whole tokens. */
 export interface TokenDetail {
   token: TokenAddress;
@@ -469,7 +458,7 @@ export interface TokenDetail {
   priceUsd: number | null;
   marketCapUsd: number | null;
   totalSupply: number | null;
-  /** The token's pools, deepest first as the API ranks them. Ids are `solana_<address>`. */
+  /** The token's pools, deepest first as the API ranks them. */
   topPools: PoolAddress[];
   /** CoinGecko's own listing. A token with the same symbol and no listing is an imitation with a thin market. */
   coingeckoCoinId: string | null;

@@ -289,7 +289,7 @@ describe("timeline", () => {
     expect(r.intents[1]?.text).toBe(text);
   });
 
-  // ServerOwner2's repro: minutes 0 to 12 trade, ending at $1.40, then nothing for the rest of the hour or after it.
+  // Minutes 0 to 12 trade, ending at $1.40, then nothing for the rest of the hour or after it.
   // Whatever is due after minute 12 fires at its own time at $1.40, never at the open of minute 12.
   const stoppedMinutes = minutes(0, 1, [[0, 1, 1, 1, 1], [12, 1.3, 1.45, 1.3, 1.4]]).slice(0, 13);
   test.each<{ name: string; s: Strategy; intents: ReturnType<typeof brief>; texts: string[] }>([
@@ -566,9 +566,7 @@ describe("timeline", () => {
       hour0: candle(1, 1, 1, 1),
       ms: minutes(1, 0.5, [[40, 0.5, 0.85, 0.5, 0.85]]),
       intents: [
-        // The schedule's first buy fills at hour 0's open.
         ["buy", 0, 1, "schedule", false, false],
-        // Its next buy fills an hour later, at hour 1's open.
         ["buy", 1, 0.5, "schedule", false, false],
         // Equal spends at $1 and $0.50 average 2 / (1 + 2) = $0.6667, so 20% up is $0.80, first reached in minute 40.
         ["sell", atMinute(1, 40), 0.8, "take_profit", false, false],

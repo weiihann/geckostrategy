@@ -40,9 +40,7 @@ import { RunResultSchema } from "./schemas";
 const RUN_BUDGET = 1_000;
 /** CoinGecko's trades reach back to April 2025. Fills before it price impact on the pool's liquidity. */
 export const TRADES_FROM_MS = Date.UTC(2025, 3, 1);
-/** The fit reads the pool's trades in this window before a swap, as costs.ts expects. */
 const TRADES_WINDOW_MS = 15 * 60_000;
-/** When those cannot fit a depth, a quiet but deep pool gets this much either side of the swap. */
 const WIDE_WINDOW_MS = 60 * 60_000;
 /** Figures that move, such as a reserve or a price, are read again once older than this. */
 const LIVE_MS = 10 * 60_000;

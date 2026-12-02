@@ -13,7 +13,6 @@ export interface SavedStore {
   close(): void;
 }
 
-/** Rows of the `saved` table this server reads. Older servers also wrote posted scripts under the kind `script`. */
 const RUN = "run";
 
 export function openSavedStore(path: string): SavedStore {

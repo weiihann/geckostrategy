@@ -18,7 +18,7 @@ const DB_PATH = "data/coingecko.sqlite";
 const HOUR = 3_600;
 const DAY = 86_400;
 const HOUR_MS = HOUR * 1000;
-/** Hours of history per main token. Six pages of 1000 hourly candles reach 250 days. */
+/** Days of history per main token. HISTORY_PAGES pages of 1000 hourly candles reach 250 days. */
 const HISTORY_DAYS = 180;
 const HISTORY_PAGES = 6;
 const NOISE_PER_SYMBOL = 4;
@@ -52,8 +52,6 @@ const client = openClient({ dbPath: DB_PATH, apiKey: readApiKey(process.env), ma
 mkdirSync(OUT, { recursive: true });
 // A token that drops out of a later run must not leave its candles behind.
 for (const name of readdirSync(OUT)) if (name.endsWith(".json")) unlinkSync(`${OUT}/${name}`);
-
-// ---------- Shapes on disk ---------- |
 
 /** `[hours after t0, open, high, low, close, volume]`, prices divided by `scale`. */
 type PackedCandle = [number, number, number, number, number, number];
@@ -89,8 +87,6 @@ type DepthFile = {
   from: number;
   to: number;
 } & ({ depthUsd: number; refused: null } | { depthUsd: null; refused: string });
-
-// ---------- Small helpers ---------- |
 
 function parseArgs(argv: readonly string[]): { asOf: number | undefined; maxCredits: number } {
   let asOf: number | undefined;
@@ -137,8 +133,6 @@ async function writeJson(name: string, value: unknown): Promise<void> {
   const bytes = await Bun.write(`${OUT}/${name}.json`, JSON.stringify(value));
   written.push({ name, bytes });
 }
-
-// ---------- CoinGecko, one answer per mint ---------- |
 
 const details = new Map<TokenAddress, TokenDetail>();
 async function detailOf(token: TokenAddress): Promise<TokenDetail | null> {
@@ -249,8 +243,6 @@ async function poolInfoOf(pool: PoolAddress, searchName: string | null): Promise
   return r.data.info;
 }
 
-// ---------- Main tokens ---------- //
-
 const tokens: TokenFile[] = [];
 const ids = new Set<string>();
 
@@ -293,7 +285,6 @@ for (const { symbol, mint } of MAIN_TOKENS) {
   await addToken({ pool: row.pool, searchName: row.name, token, noiseRows: rows, from: historyFrom, maxPages: HISTORY_PAGES });
 }
 
-// ---------- SOL price, for sizes typed in SOL ---------- //
 {
   let solPool: SearchPool | undefined;
   for (const query of ["SOL", "wSOL"]) {
@@ -313,8 +304,6 @@ for (const { symbol, mint } of MAIN_TOKENS) {
   await writeJson(SOL_FILE, packCandles(candles));
   log("demo.sol", { pool: solPool.name, liquidityUsd: solPool.reserveUsd, candles: candles.length, last, spot: sol.priceUsd });
 }
-
-// ---------- One launch: XTEN's PumpSwap pool ---------- //
 
 // XTEN's PumpSwap pool backs "buy at launch, sell after N hours": a launch with at least 10 hourly candles and no
 // candle spanning more than 3x. Many PumpSwap pools open on a seed trade thousands of times off the price a minute
@@ -351,8 +340,6 @@ const LAUNCH_POOL = poolAddress.parse("5ZCfGjewRrmMQSgpSQz7vdL1ADnb9RMF1dow77TiX
   await writeJson(id, packCandles(candles));
   log("demo.launch", { symbol: bare(token.symbol), pool: pool.name, depth, candles: candles.length, credits: client.credits });
 }
-
-// ---------- Write and report ---------- //
 
 const candleIds = [SOL_FILE, ...tokens.map((t) => t.id)].sort();
 await Bun.write(

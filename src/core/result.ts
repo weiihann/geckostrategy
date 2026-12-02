@@ -21,7 +21,7 @@ export interface PoolInfo {
   readonly name: string;
   readonly dex: string;
   readonly liquidityUsd: number | null;
-  /** Null when the API has no fee for the pool. The engine then charges 25 bps and adds a note. */
+  /** Null when the API has no fee for the pool. The run then charges 25 bps and adds a note. */
   readonly feeBps: number | null;
   /** Unix milliseconds. */
   readonly createdAt: number | null;
@@ -71,7 +71,7 @@ export interface Fill {
   readonly timing: "hour" | "minute" | "second";
   /** The price opened beyond the level, so the fill took the open. */
   readonly gap: boolean;
-  /** A take profit and a stop both sat inside the finest candle, and the engine took the stop. */
+  /** Two exits sat inside the finest candle, and the engine took the stop, else the take profit. */
   readonly ambiguous: boolean;
 }
 
