@@ -2,7 +2,7 @@
 // Old: Δe on the mean of two consecutive flows. New: Δe on the later trade's flow, the one that moved the price.
 import { readFileSync } from "node:fs";
 import { allTrades, type Trade } from "../../src/ingest/coingecko";
-import { execPrice, fitDepth, side, signedFlow } from "../../src/engine/depth";
+import { execPrice, fitDepth, side, signedFlow } from "./depth";
 import { HOUR, openStudyClient, quantile, save } from "./lib";
 
 const saved = JSON.parse(readFileSync("research/day1/reserve-rebuild.json", "utf8")) as {

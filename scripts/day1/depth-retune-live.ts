@@ -1,6 +1,6 @@
 // Re-tunes the fill depth factor on 20 pools with dense trading. About 21 credits.
 import { allTrades, listPoolsByCreation, poolComposition } from "../../src/ingest/coingecko";
-import { fitDepth, pairDepth } from "../../src/engine/depth";
+import { fitDepth, pairDepth } from "./depth";
 import { HOUR, openStudyClient, quantile, save } from "./lib";
 
 const client = openStudyClient(30);
