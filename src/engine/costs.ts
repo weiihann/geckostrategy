@@ -43,11 +43,10 @@ export type QuoteInput = {
   /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
   readonly feeBps: number | null;
   /**
-   * The pool after trading stopped: its liquidity in USD, and the unix ms the last candle ended. Every intent after
-   * `fromMs` (a time exit or a scheduled buy on the clock) and the period-end mark at it prices on half that
-   * liquidity, and under $1 of depth it refuses. A buy at the last candle's close traded while the pool did and keeps
-   * the launch pricing. A rug pulls the liquidity but leaves the last close at the old price, so depth from launch
-   * trades would sell into a pool that is gone.
+   * The pool after trading stopped: its liquidity in USD, and the unix ms of that moment. Every intent at or after
+   * `fromMs` (a buy placed after the last trade, a time exit or scheduled buy on the clock, the period-end mark) prices
+   * on half that liquidity, and under $1 of depth it refuses as drained. Pools stop trading because they were drained,
+   * and a rug leaves the last close at the old price, so depth from launch trades would trade with a pool that is gone.
    */
   readonly end?: { readonly liquidityUsd: number; readonly fromMs: number };
 } & (
@@ -191,11 +190,11 @@ export function makeQuote(input: QuoteInput): QuoteFn {
   const end = input.end;
   if (end === undefined) return pool;
   const impact: ImpactMethod = { method: "liquidity", liquidityUsd: end.liquidityUsd };
-  // A fill at the last candle's close shares `fromMs` but traded while the pool still did; the period-end mark did not.
-  return (intent, amount) =>
-    intent.ts > end.fromMs || (intent.ts === end.fromMs && intent.reason === "period_end")
-      ? swap(intent, amount, feeRate, end.liquidityUsd / 2, impact)
-      : pool(intent, amount);
+  return (intent, amount) => {
+    if (intent.ts < end.fromMs) return pool(intent, amount);
+    if (end.liquidityUsd / 2 < 1) return { kind: "refused", text: "The pool had stopped trading and was drained before this order." };
+    return swap(intent, amount, feeRate, end.liquidityUsd / 2, impact);
+  };
 }
 
 function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {

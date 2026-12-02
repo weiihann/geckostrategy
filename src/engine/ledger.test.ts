@@ -120,7 +120,7 @@ describe("ledger", () => {
     {
       name: "drained: the 6-hour sell is refused, the tokens are stuck, and they value at $0",
       liquidityUsd: 0,
-      skips: ["The sell at Nov 15, 07:00 UTC could not fill, so the tokens are still held. The pool has less than $1 of depth, so no order can fill."],
+      skips: ["The sell at Nov 15, 07:00 UTC could not fill, so the tokens are still held. The pool had stopped trading and was drained before this order."],
       open: true,
       valueUsd: 0,
       impactUsd: 0,
@@ -146,11 +146,12 @@ describe("ledger", () => {
     expect(l.equity.at(-1)?.[1]).toBeCloseTo(valueUsd - 1000, 3);
   });
 
-  test("a pool that traded one hour: the start buy at its close keeps launch pricing, and the drained end values it at $0", () => {
+  test("a pool that traded one hour and was drained: the start buy at its close is a skip, not a loss", () => {
     const oneHour = { ...market(hours([candle(1, 1.1, 0.95, 1)])), to: T0 + 10 * HOUR };
     const l = books(strategy({ type: "at_start" }, []), oneHour, makeQuote({ ...launch, end: { liquidityUsd: 0, fromMs: (T0 + HOUR) * 1000 } }));
-    expect(l.skips).toEqual([]);
-    expect(l.trades.map((t) => [t.open, t.buys.length, t.valueUsd])).toEqual([[true, 1, 0]]);
+    expect(l.skips).toEqual([{ ts: (T0 + HOUR) * 1000, side: "buy", text: "The pool had stopped trading and was drained before this order." }]);
+    expect(l.trades).toEqual([]);
+    expect(l.metrics).toMatchObject({ pnlUsd: 0, trades: 0, maxInvestedUsd: 0 });
   });
 
   // A rugged pool: bought at $1 when hour 0 closes, then the price opens hour 1 at a tenth of a cent with $0.50 left in it.
