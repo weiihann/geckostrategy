@@ -65,7 +65,7 @@ export function PreviewStage({ symbol, periodLabel, candles, levels, undrawn, no
       <>
         <div className="stage-head">
           <span>{symbol}/USD · hourly · {periodLabel}</span>
-          <Credit className="on-dark" />
+          <Credit onDark />
         </div>
         <svg viewBox={`0 0 ${w} ${H}`} className="plot" role="img" aria-label={`${symbol} price, hourly, with your levels`}>
           {ticks(lo + pad, hi - pad, 3).map((v) => (

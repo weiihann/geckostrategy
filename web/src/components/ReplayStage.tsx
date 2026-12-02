@@ -276,7 +276,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
               </span>
             )}
           </span>
-          <Credit className="on-dark" />
+          <Credit onDark />
         </div>
       </div>
       <div className="scrub">

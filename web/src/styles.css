@@ -36,9 +36,11 @@ svg { display: block; }
 .mono { font-family: var(--mono); font-size: .92em; }
 .eyebrow { font-size: 12px; font-weight: 700; color: var(--ink-3); letter-spacing: .04em; text-transform: uppercase; }
 .fine { font-size: 12.5px; color: var(--ink-3); line-height: 1.45; margin: 0; }
-.credit { display: inline-block; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
-.credit:hover { text-decoration: underline; text-underline-offset: 2px; }
+.credit { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.credit img { display: block; height: 18px; width: auto; }
+.credit:hover { color: var(--ink-2); }
 .credit.on-dark { color: var(--stage-text-2); }
+.credit.on-dark:hover { color: var(--stage-text); }
 .warn { color: var(--cost-ink); }
 
 /* chrome */
