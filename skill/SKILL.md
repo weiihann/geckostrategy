@@ -43,7 +43,7 @@ Connect the MCP server at `https://<host>/mcp` (streamable HTTP, stateless). Mar
 - `skips` are orders the pool could not fill, such as an order over 5% of its depth.
 - `notes` explain what to discount, such as levels picked with the chart in view.
 
-Send the trader the `link`. The page shows the chart, every fill, and a stress test that reruns the rule on last week's PumpSwap launches.
+Send the trader the `link`. The page shows the chart, every fill, and a stress test that reruns the rule on recent PumpSwap launches, dead ones included.
 
 ## Refused on purpose
 
