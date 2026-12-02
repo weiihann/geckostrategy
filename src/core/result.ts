@@ -34,6 +34,8 @@ export interface TokenCandidate {
   readonly name: string;
   readonly image: string | null;
   readonly priceUsd: number | null;
+  /** Tokens, so a market cap level can be drawn as a price before a run. Absent when the source has no supply. */
+  readonly supply?: { readonly circulating: number | null; readonly total: number | null } | null;
   readonly pool: PoolInfo;
 }
 
@@ -155,7 +157,7 @@ export type StressRow = {
   readonly pool: string;
   readonly symbol: string;
   readonly launchedAt: number;
-  /** No trade in the last 24 hours of data. */
+  /** No trade in the final `universe.deadAfterHours` of data. */
   readonly dead: boolean;
 } & (
   | { readonly kind: "tested"; readonly pnlPct: number; readonly trades: number; readonly exit: FillReason | "open" }
@@ -175,6 +177,10 @@ export interface StressResult {
     readonly pools: number;
     readonly dead: number;
     readonly source: "recorder" | "megafilter";
+    /** A pool with no trade in its final this-many hours of data counts as dead. Young pools need a short window. */
+    readonly deadAfterHours: number;
+    /** How the pools were picked and from how many, when the universe is a sample of the window. Absent when it is every pool. */
+    readonly selection?: string;
   };
   readonly rows: readonly StressRow[];
   readonly summary: {

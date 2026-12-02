@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { engineHash } from "./scripts/engine-hash";
+import { engineHash } from "./scripts/engine-hash.ts";
 
 // The browser app lives in web/. It bundles the pure parser and engine from src/. Nothing that reads the API key is ever bundled.
 export default defineConfig({

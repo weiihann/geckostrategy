@@ -22,7 +22,10 @@ const belowHundred = z.number().positive().lt(100);
 export const PortionSchema = z.union([z.number().gt(0).lte(1), z.literal("rest")]);
 
 export const EntrySchema = z.discriminatedUnion("type", [
-  /** Buy at the first candle of the period. With a `since_launch` period that is the token's first trade. */
+  /**
+   * Buy when the first candle of the period closes, at its close. With a `since_launch` period that is the pool's
+   * first candle, whose open is often a seed trade no one could buy at.
+   */
   z.strictObject({ type: z.literal("at_start") }),
   z.strictObject({ type: z.literal("price"), op: LevelOpSchema, usd }),
   /** Converted to a price through the token's circulating supply, or total supply when circulating is unknown. */
