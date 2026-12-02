@@ -13,11 +13,6 @@ import type { ShownScript } from "../useLab";
 import { Tag } from "./StrategyCard";
 import { TokenBlock } from "./TokenBlock";
 
-/** A bundled example rather than one Claude wrote. The card and composer never call an example Claude's. */
-export function isExampleScript(script: Script): boolean {
-  return EXAMPLE_SCRIPTS.some((e) => e.script.source === script.source);
-}
-
 function SizeValue({ script, onChange }: { script: Script; onChange: (next: Script) => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -89,13 +84,14 @@ interface Props {
 
 export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onChange }: Props) {
   const { script, defaulted } = shown;
-  const example = isExampleScript(script);
+  // A bundled example rather than one Claude wrote. The card never calls an example Claude's.
+  const example = EXAMPLE_SCRIPTS.some((e) => e.script.source === script.source);
   return (
     <section className={compact ? "card script-card compact" : "card script-card"} aria-label="The script I'll test">
       <h2 className="eyebrow">{tested ? "What I tested" : "What I'll test"}</h2>
       <p className={example ? "origin example" : "origin"}>
         {example ? <FlaskConical size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-        {example ? "Example script, written by hand" : "Claude wrote this script"}
+        {example ? "Example script" : "Written by Claude"}
       </p>
       <TokenBlock
         token={script.token}
@@ -121,6 +117,7 @@ export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind
       <div className="card-meta">
         <span className="def">Spends <SizeValue script={script} onChange={(next) => onChange(next, "size")} /> on each buy{defaulted.includes("size") && <Tag />}</span>
         <span className="def">Over the <PeriodValue script={script} onChange={(next) => onChange(next, "period")} />{defaulted.includes("period") && <Tag />}</span>
+        <span className="def">{script.timeframe === "minute" ? "Minute" : "Hourly"}</span>
       </div>
       {script.assumptions.length > 0 && (
         <div className="assumed">
@@ -132,7 +129,6 @@ export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind
         <summary><Code2 size={14} aria-hidden="true" />View code</summary>
         <pre><code>{script.source}</code></pre>
       </details>
-      {!compact && <p className="card-foot">Change the size, period or pool and the same script runs again, with no new call to Claude.</p>}
     </section>
   );
 }

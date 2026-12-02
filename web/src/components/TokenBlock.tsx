@@ -6,7 +6,6 @@ import { compactUsd, shortId } from "../../../src/core/format";
 import { parseStrategy } from "../../../src/parse";
 import { dollars } from "../text";
 import type { Resource } from "../useResource";
-import { Credit } from "./Credit";
 
 function Disc({ image, symbol, size }: { image: string | null; symbol: string; size: "lg" | "sm" }) {
   const [failed, setFailed] = useState(false);
@@ -45,7 +44,7 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
         <span className="disc lg" aria-hidden="true">?</span>
         <div>
           <div className="tname">Which token?</div>
-          <div className="tmeta">Name a token, like WIF, POPCAT or JUP.</div>
+          <div className="tmeta">Like WIF, POPCAT or JUP.</div>
         </div>
       </div>
     );
@@ -54,7 +53,7 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
     return (
       <div className="tokrow">
         <span className="disc lg"><span className="spinner" /></span>
-        <div><div className="tname">{token}</div><div className="tmeta">Looking it up on CoinGecko</div></div>
+        <div><div className="tname">{token}</div><div className="tmeta">Looking it up</div></div>
       </div>
     );
   }
@@ -75,8 +74,8 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
         <div className="tokrow">
           <Disc image={null} symbol={token} size="lg" />
           <div>
-            <div className="tname">{kind === "demo" ? `${token} isn't in this demo.` : `No Solana pool for ${token}.`}</div>
-            <div className="tmeta">{kind === "demo" ? "The demo ships a fixed set of tokens. Keep your idea and swap in one of these:" : "CoinGecko found nothing under that name. Check it, paste the mint, or keep your idea and swap in one of these:"}</div>
+            <div className="tname">{kind === "demo" ? `${token} isn't in this demo` : `No Solana pool for ${token}`}</div>
+            <div className="tmeta">{kind === "demo" ? "Try one of these." : "Check the symbol or paste the mint. Or try one of these."}</div>
           </div>
         </div>
         <div className="chips small">
@@ -96,7 +95,6 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
           <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {feeText(p.feeBps)}</div>
           <div className="tprice">
             {selected.priceUsd !== null && <b>{dollars(selected.priceUsd)}</b>}
-            <Credit kind="data" />
             {shortId(selected.address) !== selected.address && <span className="tmint">{shortId(selected.address)}</span>}
           </div>
         </div>

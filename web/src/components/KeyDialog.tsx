@@ -47,10 +47,10 @@ export function KeyDialog({ open, reason, settings, onSave, onRemove, onClose }:
           <button type="button" className="kd-x" aria-label="Close" onClick={onClose}><X size={16} /></button>
         </div>
         {reason === "needed" && (
-          <p className="kd-lede">The parser can't read all of this idea. With your Anthropic key, Claude writes it as a small program, and the same engine tests it on the same prices.</p>
+          <p className="kd-lede">Claude writes this idea as a program. The same engine tests it.</p>
         )}
         <p className="kd-trust">
-          Your key stays in this browser. This page sends it only to api.anthropic.com, and only when Claude writes a strategy. GeckoStrategy's server never sees it. Anthropic bills your account for each strategy Claude writes.
+          Your key stays in this browser and goes only to api.anthropic.com. Anthropic bills you for each strategy Claude writes.
         </p>
         <label className="kd-field">
           <span>Anthropic API key</span>

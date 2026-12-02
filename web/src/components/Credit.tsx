@@ -1,4 +1,8 @@
-/** The two attributions, placed beside the group of numbers they cover. */
-export function Credit({ kind, className }: { kind: "data" | "computed"; className?: string }) {
-  return <span className={className ? `credit ${className}` : "credit"}>{kind === "data" ? "Data by CoinGecko API" : "GeckoStrategy computation"}</span>;
+/** CoinGecko's attribution. It sits once by the chart and once in the footer. */
+export function Credit({ className }: { className?: string }) {
+  return (
+    <a className={className ? `credit ${className}` : "credit"} href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
+      Data by CoinGecko API
+    </a>
+  );
 }

@@ -279,7 +279,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
               </span>
             )}
           </span>
-          <span className="cap-r"><Credit kind="data" className="on-dark" /><Credit kind="computed" className="on-dark" /></span>
+          <Credit className="on-dark" />
         </div>
       </div>
       <div className="scrub">
@@ -297,7 +297,6 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
           <span>{dollars(priceNow)} · {positionAt(result, showTs)}{started(result, showTs) && <span className={eqNow < 0 ? "loss" : "gain"}> {signedUsd(eqNow)}</span>}</span>
         </div>
       </div>
-      <p className="fine dim">Equity is profit and loss on {compactUsd(inv)} at most in the market at once. Holding shows the same money left in {result.token.symbol} for the whole period.</p>
     </section>
   );
 }

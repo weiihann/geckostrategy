@@ -54,7 +54,7 @@ function EditableValue({ part, tone, onCommit }: { part: ValuePart; tone: Tone; 
 }
 
 export function Tag() {
-  return <span className="tag">Default</span>;
+  return <span className="tag" title="You didn't say this. Click the value to change it.">Default</span>;
 }
 
 /**
@@ -141,7 +141,6 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
         </div>
       ))}
       {hint}
-      {!compact && <p className="card-foot">Values you didn't state carry a <Tag /> tag. Click any value to change it.</p>}
     </section>
   );
 }

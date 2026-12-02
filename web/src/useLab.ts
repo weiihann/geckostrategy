@@ -133,7 +133,7 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
       const candidates = await source.searchTokens(name);
       const chosen = candidates.find((k) => k.pool.address === preferred) ?? candidates[0];
       if (!chosen) {
-        const message = source.kind === "demo" ? `${name} isn't in this demo. The card lists the tokens it ships with.` : `CoinGecko has no Solana pool for ${name}.`;
+        const message = source.kind === "demo" ? `${name} isn't in this demo.` : `CoinGecko has no Solana pool for ${name}.`;
         return { ok: false, error: { code: "token_not_found", message } };
       }
       return source.run({ plan, defaulted, pool: chosen.pool.address }, onProgress);

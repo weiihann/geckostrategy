@@ -1,10 +1,10 @@
-/** The verdict, the replay, the timeline with its notes, and the risk strip for one finished run. */
+/** The verdict, the replay, the timeline, the risk strip and the run's notes for one finished run. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
+import { Notes } from "./Notes";
 import { ReplayStage } from "./ReplayStage";
-import { Credit } from "./Credit";
 import { int, usd } from "../text";
 
 const REDUCED = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -54,8 +54,6 @@ function Verdict({ r }: { r: RunResult }) {
       </div>
       <div className="vs">
         <span>Holding <b>{r.token.symbol}</b> over the same {int(days)} days <b className={m.holdPct < 0 ? "loss" : "gain"}>{pct(m.holdPct)}</b></span>
-        <small>Fees and impact {usd(m.feesUsd + m.impactUsd)}</small>
-        <Credit kind="computed" />
       </div>
     </div>
   );
@@ -70,7 +68,6 @@ function RiskStrip({ r }: { r: RunResult }) {
       <div className="stat"><div className="l">Time in the market</div><div className="v">{Math.round((days * m.timeInMarketPct) / 100)} of {int(days)} days</div></div>
       <div className="stat"><div className="l">Stops hit</div><div className="v">{int(m.stopsHit)} of {int(m.trades)} trade{m.trades === 1 ? "" : "s"}</div></div>
       <div className="stat"><div className="l">Fees and impact</div><div className="v">{usd(m.feesUsd + m.impactUsd)}</div></div>
-      <div className="provrow"><Credit kind="computed" /></div>
     </div>
   );
 }
@@ -92,7 +89,8 @@ export function ResultView({ result, playKey }: Props) {
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onPlay={play} />
       <EventTimeline result={result} t={t} />
       <RiskStrip r={result} />
-      <p className="fine dim">Run {result.id.slice(0, 8)} · engine {result.engine.slice(0, 8)} · prices: Data by CoinGecko API{credits}</p>
+      <Notes result={result} />
+      <p className="fine dim">Run {result.id.slice(0, 8)} · engine {result.engine.slice(0, 8)}{credits}</p>
     </div>
   );
 }
