@@ -57,6 +57,25 @@ export async function hourlyCandles(api: CoinGeckoGet, pool: PoolAddress, from: 
   return range.candles;
 }
 
+/** A window of the pool's trades that was loaded: its end and its newest trade, both unix ms. */
+export interface TradesWindow {
+  readonly to: number;
+  readonly lastTradeAt: number | null;
+}
+
+/**
+ * When the pool stopped trading, in unix ms: its last trade when a loaded window of trades reaches past the end of
+ * its last candle with volume, so no later trade can exist, and otherwise that candle's end. Null with no such candle.
+ * An order at or after this time meets the pool as it is left, not the depth it once had.
+ */
+export function tradingStopped(hourly: readonly Candle[], windows: readonly TradesWindow[]): number | null {
+  const last = hourly.findLast((c) => c[5] > 0);
+  if (last === undefined) return null;
+  const candleEnd = (last[0] + HOUR) * 1000;
+  const seen = windows.flatMap((w) => (w.to >= candleEnd && w.lastTradeAt !== null ? [w.lastTradeAt] : []));
+  return seen.length === 0 ? candleEnd : Math.max(...seen);
+}
+
 /**
  * One hour's finer candles: 60 minutes, or 240 candles of 15 seconds, ending with the hour. CoinGecko leaves out
  * intervals with no trade, so a page can reach into the hour before; the engine keeps only the hour's own.
@@ -77,9 +96,18 @@ export interface Simulated {
   readonly zoomed: { readonly minute: number; readonly second: number };
 }
 
-/** Calls `timeline` until it answers `done`, fetching every hour it asks for. Each round's hours load together. */
-export async function simulate(api: CoinGeckoGet, pool: PoolAddress, strategy: Strategy, base: Omit<Market, "zoom">): Promise<Simulated> {
-  const zoom = new Map<number, Zoom>();
+/**
+ * Calls `timeline` until it answers `done`, fetching every hour it asks for. Each round's hours load together. `known`
+ * answers hours up front, such as an empty zoom that makes the engine decide an hour on its hourly candle.
+ */
+export async function simulate(
+  api: CoinGeckoGet,
+  pool: PoolAddress,
+  strategy: Strategy,
+  base: Omit<Market, "zoom">,
+  known: ReadonlyMap<number, Zoom> = new Map(),
+): Promise<Simulated> {
+  const zoom = new Map<number, Zoom>(known);
   const market: Market = { ...base, zoom };
   let answer = timeline(strategy, market);
   while (answer.kind === "zoom") {
@@ -95,7 +123,8 @@ export async function simulate(api: CoinGeckoGet, pool: PoolAddress, strategy: S
   }
   let minute = 0;
   let second = 0;
-  for (const z of zoom.values()) {
+  for (const [hour, z] of zoom) {
+    if (known.has(hour)) continue;
     if (z.minute !== null) minute++;
     if (z.second !== null) second++;
   }

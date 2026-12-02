@@ -7,14 +7,14 @@ import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
 import type { Defaulted, Strategy } from "../core/strategy";
-import { ledger, makeQuote, type PoolTrade } from "../engine";
+import { fitPoolDepth, ledger, makeQuote, type PoolTrade } from "../engine";
 import type { Intent } from "../engine/api";
 import { BudgetError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
-import { HOUR, HOUR_MS, hourlyCandles, must, resolvePeriod, simulate, solPrices, UpstreamError } from "./market";
+import { HOUR, HOUR_MS, hourlyCandles, must, resolvePeriod, simulate, solPrices, tradingStopped, UpstreamError, type TradesWindow } from "./market";
 import { RunResultSchema } from "./schemas";
 
 /** A run spends at most this many credits; a rule that fires on every hour for two years stops here, not at the plan's cap. */
@@ -23,6 +23,8 @@ const RUN_BUDGET = 1_000;
 export const TRADES_FROM_MS = Date.UTC(2025, 3, 1);
 /** The fit reads the pool's trades in this window before a swap, as costs.ts expects. */
 const TRADES_WINDOW_MS = 15 * 60_000;
+/** When those cannot fit a depth, a quiet but deep pool gets this much either side of the swap. */
+const WIDE_WINDOW_MS = 60 * 60_000;
 /** Figures that move, such as a reserve or a price, are read again once older than this. */
 const LIVE_MS = 10 * 60_000;
 
@@ -53,12 +55,30 @@ function fail(code: RunErrorCode, message: string): RunOutcome {
   return { ok: false, error: { code, message } };
 }
 
-/** Trades a swap's impact is fitted from: the 15 minutes before it, newest 300, never past `nowMs`. */
-async function tradesBefore(api: CoinGeckoGet, pool: PoolAddress, ts: number, nowMs: number): Promise<PoolTrade[]> {
-  const from = ts - TRADES_WINDOW_MS;
-  // The endpoint takes whole minutes, so the window closes a minute late and the filter cuts it back to the swap.
-  const page = must(await tradesRange(api, { pool, from, to: Math.min(ts + 60_000, nowMs), cursor: undefined }), "pool trades");
-  return page.items.filter((t) => t.ts > from && t.ts <= ts);
+/** The pool's trades with `from < ts <= to`, newest 300, never asking past `nowMs`. */
+async function tradesBetween(api: CoinGeckoGet, pool: PoolAddress, from: number, to: number, nowMs: number): Promise<PoolTrade[]> {
+  // The endpoint takes whole minutes, so the window closes a minute late and the filter cuts it back.
+  const page = must(await tradesRange(api, { pool, from, to: Math.min(to + 60_000, nowMs), cursor: undefined }), "pool trades");
+  return page.items.filter((t) => t.ts > from && t.ts <= to);
+}
+
+/**
+ * Trades a swap's impact is fitted from: the 15 minutes before it, or an hour either side when those cannot fit a
+ * depth. A deep pool that trades a few times a quarter hour would otherwise refuse a small order. The wide window
+ * reads trades after the swap, which only sets how deep the pool was around it, never the fill's price.
+ */
+async function tradesNear(api: CoinGeckoGet, pool: PoolAddress, ts: number, nowMs: number): Promise<{ trades: PoolTrade[]; wide: boolean; window: TradesWindow }> {
+  const loaded = (trades: PoolTrade[], to: number, wide: boolean) => ({
+    trades,
+    wide,
+    window: { to, lastTradeAt: trades.length === 0 ? null : Math.max(...trades.map((t) => t.ts)) },
+  });
+  const before = await tradesBetween(api, pool, ts - TRADES_WINDOW_MS, ts, nowMs);
+  // The refusal depends on sellers and the fit, not on the SOL price, so any price answers whether the window fits.
+  if (before.length === 0 || fitPoolDepth(before, 1).ok) return loaded(before, ts, false);
+  const to = Math.min(ts + WIDE_WINDOW_MS, nowMs);
+  const around = await tradesBetween(api, pool, ts - WIDE_WINDOW_MS, to, nowMs);
+  return fitPoolDepth(around, 1).ok ? loaded(around, to, true) : loaded(before, ts, false);
 }
 
 export async function runStrategy(deps: ServerDeps, request: RunRequest, onProgress: (progress: Progress) => void): Promise<RunOutcome> {
@@ -144,21 +164,25 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   // A period that reaches now, or a pool that stopped trading inside it, ends on the reserve CoinGecko reports now.
   // A past period of a pool still trading ends on its trades then, which today's reserve says nothing about.
   const reachesNow = span.to * 1000 >= Math.floor(nowMs / HOUR_MS) * HOUR_MS;
-  const end = liquidity !== null && (reachesNow || lastEndMs < span.to * 1000) ? { end: { liquidityUsd: liquidity, fromMs: lastEndMs } } : {};
-  // The ledger also prices buy-and-hold at the first candle's close, and the period-end mark unless `end` prices it.
+  const endsOnReserve = liquidity !== null && (reachesNow || lastEndMs < span.to * 1000);
+  // The ledger also prices buy-and-hold at the first candle's close, and the period-end mark unless the reserve prices it.
   const holdBuyMs = ((candles[0]?.[0] ?? span.from) + HOUR) * 1000;
-  const stamps = new Set<number>([...intents.map((i: Intent) => i.ts), holdBuyMs, ...("end" in end ? [] : [lastEndMs])]);
+  const stamps = new Set<number>([...intents.map((i: Intent) => i.ts), holdBuyMs, ...(endsOnReserve ? [] : [lastEndMs])]);
   const priced = [...stamps].filter((ts) => ts >= TRADES_FROM_MS && ts <= nowMs);
-  const fetched = await Promise.all(priced.map(async (ts) => [ts, await tradesBefore(api, pool, ts, nowMs)] as const));
-  const trades = new Map<number, readonly PoolTrade[]>(fetched);
-  const nearTrades = fetched.reduce((n, [, t]) => n + (t.length > 0 ? 1 : 0), 0);
+  const fetched = await Promise.all(priced.map(async (ts) => ({ ts, ...(await tradesNear(api, pool, ts, nowMs)) })));
+  const trades = new Map<number, readonly PoolTrade[]>(fetched.map((f) => [f.ts, f.trades]));
+  const widened = new Set(fetched.filter((f) => f.wide).map((f) => f.ts));
+  const nearTrades = fetched.filter((f) => f.trades.length > 0).length;
   emit({
     step: "costs",
-    text: `Read the pool's trades before ${plural(priced.length, "swap")}; ${count(nearTrades)} had trades to fit the price impact`,
+    text: `Read the pool's trades around ${plural(priced.length, "swap")}; ${count(nearTrades)} had trades to fit the price impact${widened.size === 0 ? "" : `, ${count(widened.size)} of them from an hour either side`}`,
     done: priced.length,
     total: stamps.size,
   });
 
+  // Orders from the moment trading stopped meet the reserve left; the trades just loaded can date that moment.
+  const stoppedMs = tradingStopped(candles, fetched.map((f) => f.window)) ?? lastEndMs;
+  const end = endsOnReserve && liquidity !== null ? { end: { liquidityUsd: liquidity, fromMs: stoppedMs } } : {};
   const quote = makeQuote({ feeBps: poolInfo.feeBps, trades, liquidityUsd: liquidity, ...end });
   const solUsd = strategy.size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
   const books = ledger(strategy, intents, sim.market, quote, solUsd);
@@ -166,6 +190,9 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
 
   const fills = books.trades.flatMap((t) => [...t.buys, ...t.sells]);
   const early = fills.filter((f) => f.ts < TRADES_FROM_MS).length;
+  const endFrom = "end" in end ? end.end.fromMs : Number.POSITIVE_INFINITY;
+  const fallback = fills.filter((f) => f.ts >= TRADES_FROM_MS && f.ts < endFrom && f.impact.method === "liquidity").length;
+  const wide = fills.filter((f) => widened.has(f.ts) && f.impact.method === "pool_trades").length;
   const notes: Note[] = [
     ...sim.answer.notes,
     ...(poolInfo.feeBps === null ? [{ level: "info" as const, code: "default_fee", text: "CoinGecko lists no fee for this pool, so each swap pays 25 bps." }] : []),
@@ -178,6 +205,24 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
             level: "info" as const,
             code: "impact_liquidity",
             text: `CoinGecko's pool trades reach back to April 2025, so ${plural(early, "fill")} before then priced impact on the pool's liquidity today${liquidity === null ? "" : `, ${compactUsd(liquidity)}`}.`,
+          },
+        ]
+      : []),
+    ...(wide > 0
+      ? [
+          {
+            level: "info" as const,
+            code: "impact_wide_window",
+            text: `The pool traded too little in the 15 minutes before ${plural(wide, "fill")} to fit its depth, so their impact is fitted from its trades an hour either side.`,
+          },
+        ]
+      : []),
+    ...(fallback > 0
+      ? [
+          {
+            level: "info" as const,
+            code: "impact_fallback",
+            text: `The pool's trades near ${plural(fallback, "fill")} could not fit a depth even an hour either side, so their impact is priced on the pool's liquidity today${liquidity === null ? "" : `, ${compactUsd(liquidity)}`}.`,
           },
         ]
       : []),

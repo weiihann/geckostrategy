@@ -187,8 +187,10 @@ export interface StressResult {
   /**
    * For a rule that buys at launch: the same sample with the buy at the close of the pool's first hour instead of the
    * first finest candle. Launch results swing on entry speed, so the panel shows both. Absent for other rules.
+   * `entryText` labels the tested entry ("Bought within a minute of launch"), `text` the late one ("Bought at the close
+   * of the first hour"). Both are short labels the panel follows with the counts.
    */
-  readonly lateEntry?: { readonly summary: StressSummary; readonly text: string };
+  readonly lateEntry?: { readonly entryText: string; readonly text: string; readonly summary: StressSummary };
   readonly credits: number;
   /** How the numbers were made where that changes how to read them, such as when a held position was valued. */
   readonly notes?: readonly Note[];

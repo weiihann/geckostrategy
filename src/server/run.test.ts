@@ -3,7 +3,7 @@ import type { Progress } from "../core/api";
 import type { Candle } from "../core/result";
 import type { Strategy } from "../core/strategy";
 import { poolAddress } from "../ingest/coingecko";
-import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, tokenData, tradesFrom } from "./fixture";
 import { runStrategy } from "./run";
 
 const POOL = "P".repeat(43);
@@ -24,36 +24,6 @@ const MINUTES: Candle[] = Array.from({ length: 60 }, (_, m): Candle => {
   if (m === 20) return [t, 1, 1.2, 1, 1.15, 1];
   return m < 20 ? [t, 1, 1, 1, 1, 1] : [t, 1.15, 1.15, 1.15, 1.15, 1];
 });
-
-/** 24 trades from five wallets on a pool 1,000 SOL deep, each moving the log price by its SOL flow over the depth. */
-function tradesFrom(fromMs: number) {
-  let mid = 0.01;
-  return Array.from({ length: 24 }, (_, i) => {
-    const side = [1, 1, -1, 1, -1, -1][i % 6] ?? 1;
-    const sol = 2 + (i % 5);
-    mid *= Math.exp((side * sol) / 1_000);
-    const exec = mid * (1 + 0.0025 * side);
-    const tokens = sol / exec;
-    const buy = side === 1;
-    return {
-      id: `t${fromMs}-${i}`,
-      attributes: {
-        block_timestamp: new Date(fromMs + 60_000 + i * 30_000).toISOString(),
-        kind: buy ? "buy" : "sell",
-        from_token_address: buy ? QUOTE : TOKEN,
-        to_token_address: buy ? TOKEN : QUOTE,
-        from_token_amount: String(buy ? sol : tokens),
-        to_token_amount: String(buy ? tokens : sol),
-        price_from_in_currency_token: "1",
-        price_to_in_currency_token: "1",
-        volume_in_usd: String(sol * 100),
-        tx_hash: `h${i}`,
-        tx_from_address: `W${"w".repeat(40)}${(i % 5) + 1}`,
-        is_anomalous: false,
-      },
-    };
-  });
-}
 
 const strategy: Strategy = {
   token: "TEST",
@@ -77,7 +47,7 @@ function fixture() {
       return ohlcvBody(MINUTES.filter((c) => c[0] <= before));
     }
     if (path === `/pools/${POOL}/trades/range`) {
-      return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`)), meta: { next_cursor: null } };
+      return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), TOKEN, QUOTE), meta: { next_cursor: null } };
     }
     return null;
   }, NOW);

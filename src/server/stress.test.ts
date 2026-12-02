@@ -1,0 +1,123 @@
+import { Database } from "bun:sqlite";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Candle, RunResult } from "../core/result";
+import type { Strategy } from "../core/strategy";
+import { fixtureDeps, ohlcvBody, tokenData, tradesFrom } from "./fixture";
+import { stressTest } from "./stress";
+
+const POOL = "P".repeat(43);
+const TOKEN = "T".repeat(43);
+const QUOTE = "S".repeat(43);
+const DAY0 = Date.UTC(2026, 10, 1);
+const HOUR_S = 3_600;
+const LAUNCH_HOUR = DAY0 / 1000 + 10 * HOUR_S;
+/** Created 30 seconds into the hour; its trades run from minute 1 to 12:30, then it is drained. */
+const CREATED = LAUNCH_HOUR * 1000 + 30_000;
+const NOW = DAY0 + 25 * 3_600_000;
+
+/** One hour of trading: $1 at the first minute's close, up to $1.50 in minute 3, then quiet at $1.40. */
+const HOURLY: Candle[] = [[LAUNCH_HOUR, 1, 1.5, 0.9, 1.4, 50]];
+const MINUTES: Candle[] = Array.from({ length: 13 }, (_, m): Candle => {
+  const t = LAUNCH_HOUR + m * 60;
+  if (m === 0) return [t, 1, 1, 0.9, 1, 5];
+  if (m === 3) return [t, 1, 1.5, 1, 1.4, 5];
+  return m < 3 ? [t, 1, 1, 1, 1, 5] : [t, 1.4, 1.4, 1.4, 1.4, 5];
+});
+
+const dir = mkdtempSync(join(tmpdir(), "gs-stress-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function recorder(): string {
+  const path = join(dir, `recorder-${Math.random().toString(36).slice(2)}.sqlite`);
+  const db = new Database(path, { create: true });
+  db.exec(
+    "CREATE TABLE recorded_pools (pool TEXT PRIMARY KEY, base_token TEXT NOT NULL, dex TEXT NOT NULL, created_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, reserve_usd_at_seen REAL)",
+  );
+  db.prepare("INSERT INTO recorded_pools VALUES (?, ?, ?, ?, ?, ?)").run(POOL, TOKEN, "pumpswap", CREATED, CREATED, 0.5);
+  db.close();
+  return path;
+}
+
+function sourceRun(id: string, strategy: Strategy): RunResult {
+  const zero = { pnlUsd: 0, pnlPct: 0, realizedUsd: 0, unrealizedUsd: 0, maxInvestedUsd: 0, holdPct: 0, feesUsd: 0, impactUsd: 0 };
+  return {
+    id,
+    engine: "test",
+    createdAt: 0,
+    strategy,
+    defaulted: [],
+    token: {
+      address: "Q".repeat(43),
+      symbol: "SRC",
+      name: "Source",
+      image: null,
+      priceUsd: null,
+      marketCapUsd: null,
+      supply: { circulating: null, total: null },
+      pool: { address: "R".repeat(43), name: "SRC / SOL", dex: "raydium", liquidityUsd: null, feeBps: null, createdAt: null },
+    },
+    period: { from: 0, to: 1 },
+    candles: [],
+    equity: [],
+    trades: [],
+    skips: [],
+    metrics: { ...zero, maxDrawdownPct: 0, trades: 0, wins: 0, losses: 0, stopsHit: 0, timeInMarketPct: 0 },
+    notes: [],
+    credits: 0,
+  };
+}
+
+async function stress(strategy: Strategy) {
+  const deps = fixtureDeps((url) => {
+    const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
+    const before = Number(url.searchParams.get("before_timestamp"));
+    if (path.startsWith("/tokens/multi/")) return { data: [tokenData({ token: TOKEN, symbol: "LAUNCH", name: "Launch", supply: "1000000000" })] };
+    if (path.startsWith("/pools/multi/")) return { data: [{ attributes: { address: POOL, reserve_in_usd: "0.5" } }] };
+    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/minute`) return ohlcvBody(MINUTES.filter((c) => c[0] <= before));
+    if (path === `/pools/${POOL}/ohlcv/second`) return ohlcvBody([]);
+    if (path === `/pools/${POOL}/trades/range`) {
+      return { data: tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), TOKEN, QUOTE), meta: { next_cursor: null } };
+    }
+    return null;
+  }, NOW, recorder());
+  deps.store.put("run", "source", sourceRun("source", strategy));
+  const outcome = await stressTest(deps, { runId: "source", size: { amount: 100, currency: "USD" } }, () => {});
+  if (!outcome.ok) throw new Error(outcome.error.message);
+  return outcome.result;
+}
+
+const exits: Strategy["exits"] = [{ type: "gain_pct", pct: 30, portion: "rest" }, { type: "loss_pct", pct: 15 }];
+const base = { token: "SRC", exits, size: { amount: 1000, currency: "USD" as const }, repeat: "once" as const };
+
+describe("the stress test", () => {
+  test("a launch buy is retested at the first hour's close, which a pool drained within that hour cannot fill", async () => {
+    const result = await stress({ ...base, entry: { type: "at_start" }, period: { type: "since_launch" } });
+    expect(result.summary).toMatchObject({ tested: 1, profitable: 1 });
+    expect(result.rows[0]).toMatchObject({ kind: "tested", exit: "take_profit" });
+    expect(result.lateEntry?.entryText).toBe("Bought within a minute of launch");
+    expect(result.lateEntry?.text).toBe("Bought at the close of the first hour");
+    expect(result.lateEntry?.summary).toMatchObject({ tested: 0, skipped: 1 });
+  });
+
+  test("the entry speed note counts how long after launch the buy came and how fast take profits fired", async () => {
+    const result = await stress({ ...base, entry: { type: "at_start" }, period: { type: "since_launch" } });
+    expect(result.notes?.find((n) => n.code === "entry_speed")?.text).toBe(
+      "At launch buys at the close of the pool's first minute, a median 30 seconds after creation. 1 of 1 take profits fired within 5 minutes of the buy.",
+    );
+  });
+
+  test("a rule that does not buy at launch has no first-hour comparison", async () => {
+    const result = await stress({ ...base, entry: { type: "drop_from_high", pct: 20, lookback_hours: 24 }, period: { type: "last_days", days: 7 } });
+    expect(result.lateEntry).toBeUndefined();
+  });
+
+  test("a sale after the pool's last trade meets the drained reserve, even inside the last hour that traded", async () => {
+    // The time exit lands at minute 31, after the last trade at 12:30 and before the hour's candle ends.
+    const result = await stress({ ...base, entry: { type: "at_start" }, exits: [{ type: "after_hours", hours: 0.5 }], period: { type: "since_launch" } });
+    expect(result.rows[0]).toMatchObject({ kind: "tested", exit: "open", pnlPct: -100 });
+  });
+});

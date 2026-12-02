@@ -6,15 +6,16 @@
 import { z } from "zod";
 import type { Progress } from "../core/api";
 import { utc } from "../core/format";
-import type { Candle, StressErrorCode, StressOutcome, StressRow } from "../core/result";
+import type { Candle, Fill, StressErrorCode, StressOutcome, StressRow, StressSummary } from "../core/result";
 import type { Size, Strategy } from "../core/strategy";
 import { ledger, makeQuote, transfer } from "../engine";
+import type { Zoom } from "../engine/api";
 import { BudgetError, meter, type Meter } from "../ingest/client";
 import { allPoolReserves, allTokenDetails, type TokenDetail } from "../ingest/coingecko";
 import { DEAD_HOURS, isDead, launchCandles, launchDepth, recordedPools, sampleLaunches, STRESS_DAYS, STRESS_POOLS, type LaunchDepth, type RecordedPool } from "../ingest/launches";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
-import { DAY_MS, HOUR, must, resolvePeriod, simulate, solPrices, UpstreamError } from "./market";
+import { DAY_MS, HOUR, HOUR_MS, must, resolvePeriod, simulate, solPrices, tradingStopped, UpstreamError } from "./market";
 import { storedRun } from "./run";
 import { CandleSchema } from "./schemas";
 
@@ -27,8 +28,8 @@ const ENGINE = engineHash();
 const num = z.number();
 
 const LaunchDepthSchema: z.ZodType<LaunchDepth> = z.union([
-  z.object({ trades: num, from: num, to: num, depthUsd: num, refused: z.null() }),
-  z.object({ trades: num, from: num, to: num, depthUsd: z.null(), refused: z.string() }),
+  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), depthUsd: num, refused: z.null() }),
+  z.object({ trades: num, from: num, to: num, lastTradeAt: num.nullable(), depthUsd: z.null(), refused: z.string() }),
 ]);
 
 /** What one launch needs, fetched once its window closed. */
@@ -64,7 +65,13 @@ const fetching = new Map<string, Promise<Launch>>();
 /** Reads every launch the store lacks: token names and reserves in batches of 30, then each pool's candles and trades. */
 function launchLoader(deps: ServerDeps, api: Meter, pools: readonly RecordedPool[], toMs: number): (p: RecordedPool) => Promise<Launch> {
   const key = (pool: string) => `${pool}:${toMs}`;
-  const missing = pools.filter((p) => deps.store.get("launch", key(p.pool)) === null);
+  // A launch kept by an older build lacks fields this one reads, so it loads again; its pages are still cached.
+  const stored = (pool: string): Launch | null => {
+    const text = deps.store.get("launch", key(pool));
+    const parsed = text === null ? null : LaunchSchema.safeParse(JSON.parse(text));
+    return parsed?.success ? parsed.data : null;
+  };
+  const missing = pools.filter((p) => stored(p.pool) === null);
   let batch: Promise<{ tokens: Map<string, TokenDetail>; reserves: Map<string, number | null>; at: number }> | null = null;
   const batches = async () => {
     const tokens = must(await allTokenDetails(api, { tokens: missing.map((p) => p.token) }), "the launches' tokens");
@@ -90,8 +97,8 @@ function launchLoader(deps: ServerDeps, api: Meter, pools: readonly RecordedPool
   };
   return async (p) => {
     const k = key(p.pool);
-    const text = deps.store.get("launch", k);
-    if (text !== null) return LaunchSchema.parse(JSON.parse(text));
+    const kept = stored(p.pool);
+    if (kept !== null) return kept;
     const pending = fetching.get(k);
     if (pending !== undefined) {
       // Another test's failure, such as reaching its own credit cap, is not this one's: fetch for ourselves then.
@@ -109,6 +116,15 @@ type Verdict =
   | Omit<Extract<StressRow, { kind: "tested" }>, "pool" | "symbol" | "launchedAt" | "dead">
   | Omit<Extract<StressRow, { kind: "skipped" }>, "pool" | "symbol" | "launchedAt" | "dead">;
 
+/** What one launch's test found, with the timings the entry-speed note reads. */
+interface LaunchTest {
+  readonly verdict: Verdict;
+  /** The first buy, or null when nothing was bought. */
+  readonly firstBuy: { readonly ts: number; readonly timing: Fill["timing"] } | null;
+  /** Unix ms from each position's first buy to each of its take profits. */
+  readonly takeProfitsAfterMs: readonly number[];
+}
+
 async function testLaunch(
   api: Meter,
   p: RecordedPool,
@@ -116,25 +132,75 @@ async function testLaunch(
   strategy: Strategy,
   toMs: number,
   solUsd: (ts: number) => number,
-): Promise<Verdict> {
+  known: ReadonlyMap<number, Zoom>,
+): Promise<LaunchTest> {
+  const skipped = (text: string): LaunchTest => ({ verdict: { kind: "skipped", text }, firstBuy: null, takeProfitsAfterMs: [] });
   const hourly: Candle[] = launch.candles;
   const span = resolvePeriod(strategy.period, p.createdAt, toMs);
-  if (span === null || !hourly.some((c) => c[0] >= span.from && c[0] < span.to)) return { kind: "skipped", text: "No candles in the period." };
-  if (launch.depth.depthUsd === null) return { kind: "skipped", text: launch.depth.refused };
-  // A rug that pulls liquidity leaves the last close at the old price. From the end of the pool's last candle, when
-  // trading stopped, a sale prices against the reserve left.
-  const lastHour = hourly.at(-1)?.[0];
-  const end = launch.endLiquidityUsd === null || lastHour === undefined ? {} : { end: { liquidityUsd: launch.endLiquidityUsd, fromMs: (lastHour + HOUR) * 1000 } };
+  if (span === null || !hourly.some((c) => c[0] >= span.from && c[0] < span.to)) return skipped("No candles in the period.");
+  if (launch.depth.depthUsd === null) return skipped(launch.depth.refused);
+  // A rug that pulls liquidity leaves the last close at the old price. From the moment trading stopped, an order meets
+  // the reserve left: the last launch trade when those trades reach the end of trading, else the last traded candle's end.
+  const stopped = tradingStopped(hourly, [{ to: launch.depth.to, lastTradeAt: launch.depth.lastTradeAt }]);
+  const end = launch.endLiquidityUsd === null || stopped === null ? {} : { end: { liquidityUsd: launch.endLiquidityUsd, fromMs: stopped } };
   const supply = launch.totalSupply === null ? null : { tokens: launch.totalSupply, kind: "total" as const };
-  const sim = await simulate(api, p.pool, strategy, { from: span.from, to: span.to, hourly, supply });
+  const sim = await simulate(api, p.pool, strategy, { from: span.from, to: span.to, hourly, supply }, known);
   const quote = makeQuote({ feeBps: null, fitted: { depthUsd: launch.depth.depthUsd, trades: launch.depth.trades }, ...end });
   const books = ledger(strategy, sim.answer.intents, sim.market, quote, solUsd);
   const last = books.trades.at(-1);
-  if (last !== undefined) {
-    return { kind: "tested", pnlPct: books.metrics.pnlPct, trades: books.metrics.trades, exit: last.open ? "open" : (last.sells.at(-1)?.reason ?? "open") };
+  if (last === undefined) {
+    const why = books.skips[0]?.text ?? sim.answer.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
+    return skipped(why ?? "The entry never fired.");
   }
-  const why = books.skips[0]?.text ?? sim.answer.notes.find((n) => n.level === "warn" && n.code !== "chart_levels")?.text;
-  return { kind: "skipped", text: why ?? "The entry never fired." };
+  const buy = books.trades[0]?.buys[0];
+  return {
+    verdict: { kind: "tested", pnlPct: books.metrics.pnlPct, trades: books.metrics.trades, exit: last.open ? "open" : (last.sells.at(-1)?.reason ?? "open") },
+    firstBuy: buy === undefined ? null : { ts: buy.ts, timing: buy.timing },
+    takeProfitsAfterMs: books.trades.flatMap((t) => {
+      const opened = t.buys[0]?.ts;
+      return opened === undefined ? [] : t.sells.filter((s) => s.reason === "take_profit").map((s) => s.ts - opened);
+    }),
+  };
+}
+
+function summaryOf(rows: readonly StressRow[]): StressSummary {
+  const pnl = rows.flatMap((r) => (r.kind === "tested" ? [r.pnlPct] : [])).sort((a, b) => a - b);
+  return {
+    tested: pnl.length,
+    skipped: rows.length - pnl.length,
+    profitable: pnl.filter((x) => x > 0).length,
+    medianPct: quantile(pnl, 0.5),
+    p10Pct: quantile(pnl, 0.1),
+    p90Pct: quantile(pnl, 0.9),
+  };
+}
+
+function duration(seconds: number): string {
+  if (seconds < 120) return `${Math.round(seconds)} seconds`;
+  if (seconds < 7_200) return `${Math.round(seconds / 60)} minutes`;
+  return `${Math.round(seconds / 3_600)} hours`;
+}
+
+/** How fast the tested entry was: the label beside its counts, and a note on how much the result leans on that speed. */
+function entrySpeed(tests: readonly { readonly launchedAt: number; readonly test: LaunchTest }[], atLaunch: boolean) {
+  const delays = tests.flatMap(({ launchedAt, test }) => (test.firstBuy === null ? [] : [(test.firstBuy.ts - launchedAt) / 1000]));
+  const median = quantile([...delays].sort((a, b) => a - b), 0.5);
+  const timings = new Map<string, number>();
+  for (const { test } of tests) if (test.firstBuy !== null) timings.set(test.firstBuy.timing, (timings.get(test.firstBuy.timing) ?? 0) + 1);
+  const timing = [...timings].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "hour";
+  const tps = tests.flatMap(({ test }) => test.takeProfitsAfterMs);
+  const fast = tps.filter((ms) => ms <= 5 * 60_000).length;
+  const first =
+    median === null
+      ? null
+      : atLaunch
+        ? `At launch buys at the close of the pool's first ${timing}, a median ${duration(median)} after creation.`
+        : `The rule's first buy came a median ${duration(median)} after launch.`;
+  const sentences = [first, tps.length === 0 ? null : `${fast} of ${tps.length} take profits fired within 5 minutes of the buy.`].filter((s) => s !== null);
+  return {
+    label: median === null ? "Bought at launch" : median < 60 ? "Bought within a minute of launch" : `Bought ${Math.round(median / 60)} minutes after launch`,
+    note: sentences.length === 0 ? null : { level: "info" as const, code: "entry_speed", text: sentences.join(" ") },
+  };
 }
 
 export async function stressTest(
@@ -148,6 +214,7 @@ export async function stressTest(
   const moved = transfer(source.strategy, source.trades[0]?.buys[0]?.marketPrice ?? null);
   if (!moved.ok) return fail("not_transferable", moved.reason);
   const strategy: Strategy = { ...moved.strategy, size: request.size };
+  const atLaunch = strategy.entry.type === "at_start" && strategy.period.type === "since_launch";
 
   const toMs = Math.floor(deps.now() / DAY_MS) * DAY_MS;
   const recorded = recordedPools(deps.dbPath, toMs - STRESS_DAYS * DAY_MS, toMs);
@@ -165,27 +232,55 @@ export async function stressTest(
   });
 
   const api = meter(deps.api, STRESS_BUDGET);
+  const budgetText = `Not tested: the stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.`;
   try {
     const load = launchLoader(deps, api, chosen, toMs);
     const solUsd = strategy.size.currency === "SOL" ? await solPrices(api, fromMs / 1000, toMs / 1000) : () => Number.NaN;
-    const rows: StressRow[] = [];
+    /** Each pool's launch and row, or the row that says why it could not be loaded. */
+    const pools: { p: RecordedPool; launch: Launch | null; row: StressRow; test: LaunchTest | null }[] = [];
     let readAt: number | null = null;
     for (const [i, p] of chosen.entries()) {
       const base = { pool: p.pool, launchedAt: p.createdAt };
       try {
         const launch = await load(p);
         readAt = Math.max(readAt ?? 0, launch.endLiquidityAt);
-        const row = { ...base, symbol: launch.symbol, dead: isDead(launch.candles, toMs / 1000) };
-        rows.push({ ...row, ...(await testLaunch(api, p, launch, strategy, toMs, solUsd)) });
+        const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, new Map());
+        pools.push({ p, launch, test, row: { ...base, symbol: launch.symbol, dead: isDead(launch.candles, toMs / 1000), ...test.verdict } });
       } catch (error) {
         if (!(error instanceof BudgetError || error instanceof UpstreamError)) throw error;
-        const text = error instanceof BudgetError ? `Not tested: the stress test reached its cap of ${STRESS_BUDGET.toLocaleString("en-US")} CoinGecko credits.` : error.message;
-        rows.push({ ...base, symbol: p.token.slice(0, 4).toUpperCase(), dead: false, kind: "skipped", text });
+        const text = error instanceof BudgetError ? budgetText : error.message;
+        pools.push({ p, launch: null, test: null, row: { ...base, symbol: p.token.slice(0, 4).toUpperCase(), dead: false, kind: "skipped", text } });
       }
       emit({ step: "pools", text: `Tested ${i + 1} of ${total}`, done: i + 1, total });
     }
+    const rows = pools.map((x) => x.row);
+    const speed = entrySpeed(
+      pools.flatMap(({ p, test }) => (test === null ? [] : [{ launchedAt: p.createdAt, test }])),
+      atLaunch,
+    );
 
-    const pnl = rows.flatMap((r) => (r.kind === "tested" ? [r.pnlPct] : [])).sort((a, b) => a - b);
+    // A launch buy at the first finest candle needs a bot's speed. The same sample bought at the close of the first
+    // hour shows how much of the result that speed carries. The empty zoom makes the engine decide that hour hourly.
+    let late: StressRow[] | null = null;
+    if (atLaunch) {
+      late = [];
+      for (const [i, { p, launch, row }] of pools.entries()) {
+        if (launch === null) {
+          late.push(row);
+        } else {
+          const launchHour = Math.floor(p.createdAt / HOUR_MS) * HOUR;
+          try {
+            const test = await testLaunch(api, p, launch, strategy, toMs, solUsd, new Map([[launchHour, { minute: [], second: [] }]]));
+            late.push({ ...row, ...test.verdict });
+          } catch (error) {
+            if (!(error instanceof BudgetError || error instanceof UpstreamError)) throw error;
+            late.push({ ...row, kind: "skipped", text: error instanceof BudgetError ? budgetText : error.message });
+          }
+        }
+        emit({ step: "pools", text: `Bought at the close of the first hour: tested ${i + 1} of ${total}`, done: i + 1, total });
+      }
+    }
+
     const id = new Bun.CryptoHasher("sha256").update(JSON.stringify({ strategy, toMs, engine: ENGINE })).digest("hex").slice(0, 20);
     return {
       ok: true,
@@ -204,16 +299,11 @@ export async function stressTest(
           selection: `${total} pools picked at random of ${recorded.length.toLocaleString("en-US")} recorded, seeded by pool address.`,
         },
         rows,
-        summary: {
-          tested: pnl.length,
-          skipped: rows.length - pnl.length,
-          profitable: pnl.filter((x) => x > 0).length,
-          medianPct: quantile(pnl, 0.5),
-          p10Pct: quantile(pnl, 0.1),
-          p90Pct: quantile(pnl, 0.9),
-        },
+        summary: summaryOf(rows),
+        ...(late === null ? {} : { lateEntry: { entryText: speed.label, text: "Bought at the close of the first hour", summary: summaryOf(late) } }),
         credits: api.spent,
         notes: [
+          ...(speed.note === null ? [] : [speed.note]),
           {
             level: "info",
             code: "window_end",

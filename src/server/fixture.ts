@@ -23,8 +23,41 @@ export function fixtureClient(answer: Answer): CoinGeckoClient {
   });
 }
 
-export function fixtureDeps(answer: Answer, nowMs: number): ServerDeps & { api: CoinGeckoClient } {
-  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), dbPath: ":memory:", now: () => nowMs, publicUrl: "https://test.invalid" };
+export function fixtureDeps(answer: Answer, nowMs: number, dbPath = ":memory:"): ServerDeps & { api: CoinGeckoClient } {
+  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), dbPath, now: () => nowMs, publicUrl: "https://test.invalid" };
+}
+
+/**
+ * 24 trades from five wallets on a pool 1,000 SOL deep at $100 a SOL, the first a minute after `fromMs` and then
+ * every 30 seconds. Each moves the log price by its SOL flow over the depth, so the engine's fit finds that depth.
+ */
+export function tradesFrom(fromMs: number, token: string, quote: string) {
+  let mid = 0.01;
+  return Array.from({ length: 24 }, (_, i) => {
+    const side = [1, 1, -1, 1, -1, -1][i % 6] ?? 1;
+    const sol = 2 + (i % 5);
+    mid *= Math.exp((side * sol) / 1_000);
+    const exec = mid * (1 + 0.0025 * side);
+    const tokens = sol / exec;
+    const buy = side === 1;
+    return {
+      id: `t${fromMs}-${i}`,
+      attributes: {
+        block_timestamp: new Date(fromMs + 60_000 + i * 30_000).toISOString(),
+        kind: buy ? "buy" : "sell",
+        from_token_address: buy ? quote : token,
+        to_token_address: buy ? token : quote,
+        from_token_amount: String(buy ? sol : tokens),
+        to_token_amount: String(buy ? tokens : sol),
+        price_from_in_currency_token: "1",
+        price_to_in_currency_token: "1",
+        volume_in_usd: String(sol * 100),
+        tx_hash: `h${i}`,
+        tx_from_address: `W${"w".repeat(40)}${(i % 5) + 1}`,
+        is_anomalous: false,
+      },
+    };
+  });
 }
 
 export const ohlcvBody = (candles: readonly Candle[]) => ({ data: { attributes: { ohlcv_list: [...candles].reverse() } } });
