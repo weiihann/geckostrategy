@@ -1,11 +1,11 @@
 /** The app: the home prompt, then the composer on top, the strategy card on the left, the stage on the right. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FlaskConical, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import type { RunError, TokenCandidate } from "../../src/core/result";
 import { DEFAULT_PERIOD } from "../../src/core/strategy";
 import type { Defaulted, Period, Script } from "../../src/core/strategy";
 import { setValue } from "../../src/parse";
-import { EXAMPLE_SCRIPTS, type ExampleScript } from "../../src/script/examples";
+import { EXAMPLE_SCRIPTS } from "../../src/script/examples";
 import type { DataSource } from "./data/source";
 import { routeOf, useLab, type Problem, type Tested } from "./useLab";
 import { useAgentSettings, type ModelId } from "./agent/key";
@@ -132,8 +132,8 @@ export function App({ source, restored }: Props) {
   const notDrawn = useMemo(() => undrawn(draft, { entryPrice, supply }), [draft, entryPrice, supply]);
   const unknown = token !== null && candidates.status === "ready" && candidates.data.length === 0;
 
-  const canRule = route.kind === "rule" && pool !== null;
-  const canRun = shown !== null || canRule || route.kind === "write" || route.kind === "key";
+  const canPlan = route.kind === "plan" && pool !== null;
+  const canRun = shown !== null || canPlan || route.kind === "write" || route.kind === "key";
   const status =
     route.kind === "write" ? { text: "Claude writes this as a script", bad: false }
     : route.kind === "key" ? { text: "Add a Claude key to run this", bad: false }
@@ -149,10 +149,10 @@ export function App({ source, restored }: Props) {
   const runNow = useCallback(() => {
     if (shown) { void lab.runScript(shown, pool); return; }
     if (route.kind === "write" || route.kind === "key") { write(); return; }
-    if (route.kind === "rule" && pool) void lab.runRule(lab.text, pool);
+    if (route.kind === "plan" && pool) void lab.runSentence(lab.text, pool);
   }, [shown, route, write, lab, pool]);
 
-  const skipped = !shown && route.kind === "rule" ? route.unread : [];
+  const skipped = !shown && route.kind === "plan" ? route.unread : [];
   const cardHint: ReactNode = skipped.length > 0 ? (
     <p className="skipped">
       Skipped {skipped.map((w) => `"${w}"`).join(", ")}.
@@ -162,7 +162,7 @@ export function App({ source, restored }: Props) {
 
   const onEditValue = useCallback((path: string, value: string) => {
     const next = setValue(lab.text, parsed, path, value);
-    if (phase === "result" && lab.current !== null && lab.text === lab.current.text && pool) void lab.runRule(next, pool);
+    if (phase === "result" && lab.current !== null && lab.text === lab.current.text && pool) void lab.runSentence(next, pool);
     else lab.setText(next);
   }, [lab, parsed, phase, pool]);
 
@@ -179,10 +179,6 @@ export function App({ source, restored }: Props) {
   const onExample = useCallback((text: string) => {
     lab.setText(text);
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea.input")?.focus());
-  }, [lab]);
-
-  const onScriptExample = useCallback((example: ExampleScript) => {
-    void lab.runScript({ text: example.prompt, script: example.script, defaulted: [] }, null);
   }, [lab]);
 
   const onSaveKey = useCallback((nextKey: string, model: ModelId) => {
@@ -240,13 +236,8 @@ export function App({ source, restored }: Props) {
           {empty && (
             <>
               <div className="chips">
-                {source.examples.slice(1, 3).map((ex) => (
+                {[...source.examples.slice(1, 3), ...EXAMPLE_SCRIPTS.filter((ex) => ex.script.template !== undefined).map((ex) => ex.prompt)].map((ex) => (
                   <button key={ex} type="button" className="chip-ex" onClick={() => onExample(ex)}>{ex}</button>
-                ))}
-                {EXAMPLE_SCRIPTS.slice(0, 2).map((ex) => (
-                  <button key={ex.prompt} type="button" className="chip-ex script" title="Example script. Runs with no key." onClick={() => onScriptExample(ex)}>
-                    <FlaskConical size={14} aria-hidden="true" />{ex.prompt}
-                  </button>
                 ))}
               </div>
               <ConnectAgent />
@@ -286,6 +277,7 @@ export function App({ source, restored }: Props) {
                   onPicker={lab.setPickerOpen}
                   onEditValue={onEditValue}
                   hint={cardHint}
+                  program={completion.ok && completion.plan.kind === "script" ? completion.plan.script : null}
                 />
               )}
             </div>

@@ -1,11 +1,14 @@
-/** What the engine will run: the token and its pool, one sentence per rule with editable values, defaults, refusals and questions. */
+/**
+ * What the engine will run: the token and its pool, one sentence per rule with editable values, defaults, refusals and
+ * questions. An indicator idea is built into a program from the sentence, so the card also shows its choices and code.
+ */
 import { useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRight, Clock, HelpCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Blocks, Clock, Code2, HelpCircle } from "lucide-react";
 import type { CardLine, CardPart, ParseResult } from "../../../src/core/parse";
-import { complete } from "../../../src/core/strategy";
-import type { Exit } from "../../../src/core/strategy";
+import type { Exit, Script } from "../../../src/core/strategy";
 import type { TokenCandidate } from "../../../src/core/result";
 import { cardLines } from "../../../src/parse";
+import { completePlan } from "../../../src/script/templates";
 import type { Resource } from "../useResource";
 import { TokenBlock } from "./TokenBlock";
 
@@ -100,23 +103,29 @@ interface Props {
   readonly onEditValue: (path: string, value: string) => void;
   /** A note under the card: how Run treats parts the parser can't run, or the words it skipped. */
   readonly hint: ReactNode;
+  /** The program built from an indicator sentence, or null for a rule. */
+  readonly program: Script | null;
 }
 
-export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue, hint }: Props) {
-  const token = parsed.draft.token;
-  const provisional = { ...parsed.draft, token: token ?? "?", entry: parsed.draft.entry ?? { type: "at_start" as const } };
-  const c = complete(provisional);
-  const lines = cardLines(parsed.draft, c.ok ? c.defaulted : [], parsed.assumed ?? []).filter((l) => l.role !== "token");
+export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue, hint, program }: Props) {
+  const draft = parsed.draft;
+  const token = draft.token;
+  // Defaults show before the sentence is finished, so a missing token or buy is filled for the count.
+  const provisional = { ...draft, token: token ?? "?", entry: draft.entry ?? (draft.signal === null ? { type: "at_start" as const } : null) };
+  const c = completePlan(provisional, parsed.assumed ?? []);
+  const lines = cardLines(draft, c.ok ? c.defaulted : [], parsed.assumed ?? []).filter((l) => l.role !== "token");
+  // Exit lines list the indicator sells first, then the others.
   let exitIndex = -1;
 
   return (
     <section className={compact ? "card compact" : "card"} aria-label="What I'll test">
       <h2 className="eyebrow">{tested ? "What I tested" : compact ? "What I'll test next" : "What I'll test"}</h2>
+      {program && <p className="origin example"><Blocks size={14} aria-hidden="true" />Built from your sentence</p>}
       <TokenBlock token={token} candidates={candidates} pool={pool} pickerOpen={pickerOpen} locked={compact} examples={examples} kind={kind} now={now} onPool={onPool} onPicker={onPicker} onSwap={(sym) => onEditValue("/token", sym)} />
       <ol className="rules">
         {lines.map((line, i) => {
           if (line.role === "repeat" || line.role === "period") return null;
-          const exit = line.role === "exit" ? parsed.draft.exits[++exitIndex] : undefined;
+          const exit = line.role === "exit" ? draft.exits[++exitIndex - draft.signal_exits.length] : undefined;
           const tone: Tone = line.role === "exit" ? exitTone(exit) : line.role === "token" || line.role === "size" ? "tok" : line.role;
           return (
             <li key={i} className={`rule ${tone}`}>
@@ -130,7 +139,20 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
         {lines.filter((l) => l.role === "repeat" || l.role === "period").map((line, i) => (
           <span key={i} className="def">{parts(line, "meta", onEditValue, "end")}</span>
         ))}
+        {program && <span className="def">Hourly</span>}
       </div>
+      {program && program.assumptions.length > 0 && (
+        <div className="assumed">
+          <div className="assumed-h">Choices made for you</div>
+          <ul>{program.assumptions.map((a, i) => (<li key={i}>{a}</li>))}</ul>
+        </div>
+      )}
+      {program && (
+        <details className="code">
+          <summary><Code2 size={14} aria-hidden="true" />View code</summary>
+          <pre><code>{program.source}</code></pre>
+        </details>
+      )}
       {parsed.questions.map((q) => (
         <div key={q} className="question" role="status"><HelpCircle size={15} aria-hidden="true" /><span>{q}</span></div>
       ))}

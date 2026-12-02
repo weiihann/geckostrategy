@@ -1,8 +1,11 @@
 import type { Period, Script, Size } from "../core/strategy";
+import { parseStrategy } from "../parse/parse";
+import { completePlan } from "./templates";
 
 /**
- * Hand-written scripts for prompts the parser cannot read, on tokens in the demo bundle, so the app shows a script
- * run with no model key. They are examples a person wrote against the toolkit, not a model's output.
+ * Scripts on tokens in the demo bundle, so the app shows a script run with no model key. The RSI and the average
+ * cross are what the parser builds from their prompts, with no model. The others are hand-written for prompts the
+ * parser cannot read, examples a person wrote against the toolkit, not a model's output.
  */
 export interface ExampleScript {
   /** What a trader would type for it. */
@@ -13,50 +16,17 @@ export interface ExampleScript {
 const SIZE: Size = { amount: 1000, currency: "USD" };
 const PERIOD: Period = { type: "last_days", days: 90 };
 
+/** The script the parser builds from `prompt`. An example that stops being a template is a bug, so it throws. */
+function fromPrompt(prompt: string): ExampleScript {
+  const parsed = parseStrategy(prompt, { now: new Date("2026-12-02T00:00:00Z") });
+  const done = completePlan(parsed.draft, parsed.assumed);
+  if (!done.ok || done.plan.kind !== "script" || parsed.refusals.length > 0) throw new Error(`The example "${prompt}" no longer reads as a template.`);
+  return { prompt, script: done.plan.script };
+}
+
 export const EXAMPLE_SCRIPTS: readonly ExampleScript[] = [
-  {
-    prompt: "Buy WIF when the hourly RSI drops under 30, sell when it gets back above 50.",
-    script: {
-      token: "WIF",
-      source: `export default function onBar(t) {
-  const rsi = t.ta.rsi(14).value;
-  if (t.position === null && rsi < 30) t.buy({ tag: "rsi under 30" });
-  if (t.position !== null && rsi > 50) t.sell({ tag: "rsi over 50" });
-}
-`,
-      summary: [
-        "At each hour's open, reads the 14-hour RSI of the hours that have closed.",
-        "Buys at the open when nothing is held and the RSI is under 30.",
-        "Sells everything at the open once the RSI is above 50.",
-        "Buys again the next time the RSI falls under 30.",
-      ],
-      assumptions: ["The RSI is Wilder's, over 14 hourly closes.", "A buy waits until nothing is held, so positions never stack."],
-      size: SIZE,
-      period: PERIOD,
-    },
-  },
-  {
-    prompt: "Buy JUP when the 20-hour average crosses above the 50-hour average, sell when it crosses back below.",
-    script: {
-      token: "JUP",
-      source: `export default function onBar(t) {
-  const fast = t.ta.sma(20);
-  const slow = t.ta.sma(50);
-  if (t.position === null && t.ta.crossover(fast, slow)) t.buy({ tag: "golden cross" });
-  if (t.position !== null && t.ta.crossunder(fast, slow)) t.sell({ tag: "death cross" });
-}
-`,
-      summary: [
-        "Tracks the simple averages of the last 20 and the last 50 hourly closes.",
-        "Buys at the next open when the 20-hour average closes above the 50-hour one, after being at or below it.",
-        "Sells everything at the next open when it closes back below.",
-        "Trades every cross, so it can buy and sell many times.",
-      ],
-      assumptions: ["The averages use closes of hourly bars.", "A cross counts on the bar it happens, judged at that bar's close."],
-      size: SIZE,
-      period: PERIOD,
-    },
-  },
+  fromPrompt("Buy WIF when the hourly RSI drops under 30, sell when it gets back above 50."),
+  fromPrompt("Buy JUP when the 20-hour average crosses above the 50-hour average, sell when it crosses back below."),
   {
     prompt: "Buy POPCAT when it breaks its 7-day high, with a 15% trailing stop, every time.",
     script: {

@@ -75,6 +75,52 @@ export const MAX_SCHEDULED_BUYS = 1_000;
 export const MAX_INTENTS = 2_000;
 
 /**
+ * The most hourly bars a template's indicator spans: 30 days, the hourly history a program sees before its period, so
+ * every indicator is warm at the first bar.
+ */
+export const MAX_SIGNAL_BARS = 720;
+const barCount = z.number().int().min(1).max(MAX_SIGNAL_BARS);
+
+/** A moving average of hourly closes. */
+export const AverageSchema = z.strictObject({ kind: z.enum(["sma", "ema"]), length: barCount });
+/** Which side of its threshold a signal fires on. */
+export const SideSchema = z.enum(["above", "below"]);
+/** `cross` fires on the bar that crosses to `side`. `state` fires on every bar that is on `side`. */
+export const TriggerSchema = z.enum(["cross", "state"]);
+
+/**
+ * An indicator idea a template turns into a program. Each reads closed hourly bars. A signal that buys fires a buy at
+ * the next open, or rests a buy at its band. The same signals can sell.
+ */
+export const SignalSchema = z.discriminatedUnion("type", [
+  /** Wilder's RSI of `length` closes against `level`. */
+  z.strictObject({ type: z.literal("rsi"), length: barCount, level: z.number().gt(0).lt(100), side: SideSchema, trigger: TriggerSchema }),
+  /** The `fast` average against the `slow` one. A golden cross is the 50 SMA crossing above the 200 SMA. */
+  z.strictObject({ type: z.literal("ma_cross"), fast: AverageSchema, slow: AverageSchema, side: SideSchema, trigger: TriggerSchema }),
+  /** The close against an average. */
+  z.strictObject({ type: z.literal("price_ma"), average: AverageSchema, side: SideSchema, trigger: TriggerSchema }),
+  /** The price touching a Bollinger band: the `length` SMA, `mult` standard deviations of the closes away. */
+  z.strictObject({ type: z.literal("bollinger"), length: barCount.min(2), mult: z.number().positive().max(10), band: z.enum(["lower", "middle", "upper"]) }),
+  /** The MACD line, the `fast` EMA less the `slow` one, crossing its `signal_length` EMA. */
+  z.strictObject({ type: z.literal("macd"), fast: barCount, slow: barCount, signal_length: barCount, side: SideSchema }),
+  /** A bar's volume over `mult` times the average of the `length` bars before it. */
+  z.strictObject({ type: z.literal("volume"), mult: z.number().gt(1).max(1000), length: barCount }),
+  /** `count` green or red bars in a row. A green bar closed above its open. */
+  z.strictObject({ type: z.literal("streak"), color: z.enum(["green", "red"]), count: z.number().int().min(1).max(48) }),
+]);
+
+/**
+ * The parameters of a program built from the sentence with no model. `signal` buys, `signal_exits` and `exits` sell,
+ * and `repeat` says whether it buys again after a full exit. The card edits these and the source follows.
+ */
+export const TemplateSchema = z.strictObject({
+  signal: SignalSchema,
+  signal_exits: z.array(SignalSchema).max(4),
+  exits: z.array(ExitSchema).max(8),
+  repeat: RepeatSchema,
+});
+
+/**
  * A complete strategy. Exits fire at most once per position, the first to trigger wins, and when several land in
  * the same finest candle the engine takes the stop. A position still held at the period end is valued at what selling
  * it at the last close would return, after fee and impact.
@@ -97,6 +143,28 @@ export type Period = z.infer<typeof PeriodSchema>;
 export type Size = z.infer<typeof SizeSchema>;
 export type Repeat = z.infer<typeof RepeatSchema>;
 export type Strategy = z.infer<typeof StrategySchema>;
+export type Average = z.infer<typeof AverageSchema>;
+export type Side = z.infer<typeof SideSchema>;
+export type Signal = z.infer<typeof SignalSchema>;
+export type Template = z.infer<typeof TemplateSchema>;
+
+/** A template buys again after each full exit unless the sentence says once. */
+export const TEMPLATE_REPEAT: Repeat = "every_time";
+
+/** The other side: a sell on the cross back is the buy's side flipped. */
+export const oppositeSide = (side: Side): Side => (side === "above" ? "below" : "above");
+
+/** The sell a signal implies when the sentence gives none: the RSI's other extreme, the cross back, the middle band. */
+export function defaultExit(signal: Signal): Signal | null {
+  switch (signal.type) {
+    case "rsi": return { ...signal, level: 100 - signal.level, side: signal.level < 50 ? "above" : "below", trigger: "state" };
+    case "ma_cross": return { ...signal, side: oppositeSide(signal.side), trigger: "cross" };
+    case "price_ma": return { ...signal, side: oppositeSide(signal.side) };
+    case "macd": return { ...signal, side: oppositeSide(signal.side) };
+    case "bollinger": return { ...signal, band: signal.band === "middle" ? "upper" : "middle" };
+    case "volume": case "streak": return null;
+  }
+}
 
 /**
  * A strategy as a program: JavaScript a model wrote against the toolkit in src/script/toolkit.ts, for the prompts the
@@ -114,6 +182,8 @@ export const ScriptSchema = z.strictObject({
   period: PeriodSchema,
   /** The bars `onBar` runs on. Hourly by default. Minute bars cost a call per 1,000 minutes, so see MINUTE_MAX_DAYS. */
   timeframe: z.enum(["hour", "minute"]).optional(),
+  /** The parameters a program built from the sentence came from. A model's program has none. */
+  template: TemplateSchema.optional(),
 });
 export type Script = z.infer<typeof ScriptSchema>;
 
@@ -127,11 +197,16 @@ export const PlanSchema = z.discriminatedUnion("kind", [
 ]);
 export type Plan = z.infer<typeof PlanSchema>;
 
-/** What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. */
+/**
+ * What the trader actually said. Null where they said nothing. An empty `exits` means no sell rule was given. An
+ * indicator idea sets `signal` instead of `entry`, and its indicator sells go in `signal_exits`.
+ */
 export const DraftSchema = z.strictObject({
   token: z.string().trim().min(1).max(64).nullable(),
   entry: EntrySchema.nullable(),
+  signal: SignalSchema.nullable(),
   exits: z.array(ExitSchema).max(8),
+  signal_exits: z.array(SignalSchema).max(4),
   size: SizeSchema.nullable(),
   repeat: RepeatSchema.nullable(),
   period: PeriodSchema.nullable(),

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { complete, StrategySchema, type Draft, type Entry, type Exit, type LevelOp, type Period, type Portion, type Size } from "../core/strategy";
+import { complete, StrategySchema, type Draft, type Entry, type Exit, type LevelOp, type Period, type Portion, type Signal, type Size } from "../core/strategy";
 import {
   cardLines, EXAMPLES, parseStrategy, setValue, suggest,
   type CardLine, type ParseResult,
@@ -31,6 +31,7 @@ const range = (from: string, to: string): Period => ({ type: "range", from, to }
 const launch: Period = { type: "since_launch" };
 const usd = (amount: number): Size => ({ amount, currency: "USD" });
 const sol = (amount: number): Size => ({ amount, currency: "SOL" });
+const rsi = (level: number, side: "above" | "below", trigger: "cross" | "state" = "state", length = 14): Signal => ({ type: "rsi", length, level, side, trigger });
 
 interface Row {
   readonly text: string;
@@ -51,7 +52,7 @@ const TABLE: readonly Row[] = [
   { text: "DCA $50 into JUP every day for the last 3 months.", draft: { token: "JUP", entry: schedule(24), exits: [], repeat: null, period: days(90), size: usd(50) } },
   { text: "Ape 2 SOL into POPCAT when mcap hits 100M, sell half at 2x and the rest at 5x, stop at -50%.", draft: { token: "POPCAT", entry: cap(1e8), exits: [gain(100, 0.5), gain(400, "rest"), loss(50)], size: sol(2) } },
   { text: "buy sol at 120 sell at 150 stop 110 last 6 months", draft: { token: "sol", entry: price(120), exits: [sell(150), sell(110, "<=")], period: days(180) } },
-  { text: "Buy TRUMP when RSI is below 30 and sell when it's above 70.", draft: { token: "TRUMP", entry: null, exits: [] }, refusals: ["when RSI is below 30", "sell when it's above 70"], questions: 2 },
+  { text: "Buy TRUMP when RSI is below 30 and sell when it's above 70.", draft: { token: "TRUMP", entry: null, signal: rsi(30, "below"), signal_exits: [rsi(70, "above")], exits: [] }, assumed: ["/signal/length"] },
   { text: "Buy at 0.002 and sell at 0.004", draft: { token: null, entry: price(0.002), exits: [sell(0.004)] }, questions: 1 },
   { text: "Buy FARTCOIN when it breaks above $1.20, trailing stop 15%.", draft: { token: "FARTCOIN", entry: price(1.2, ">="), exits: [trail(15)] } },
   { text: "Hold WIF for 48 hours after it pumps 10% in an hour, then sell.", draft: { token: "WIF", entry: rise(10, 1), exits: [after(48)] } },
@@ -167,7 +168,7 @@ const TABLE: readonly Row[] = [
   { text: "I'd buy FARTCOIN when market cap drops to 500M and sell at 1B", draft: { token: "FARTCOIN", entry: cap(5e8, "<="), exits: [sellCap(1e9)] } },
   { text: "Buy SOL when it's up 5% in 4 hours, take profit 10%, stop loss 5%", draft: { token: "SOL", entry: rise(5, 4), exits: [gain(10), loss(5)] } },
   { text: "buy WIF when it hits $0.12 sell at $0.18 stop at $0.10 using 2 sol over the last 60 days", draft: { token: "WIF", entry: price(0.12), exits: [sell(0.18), sell(0.1, "<=")], size: sol(2), period: days(60) } },
-  { text: "Buy GOAT when RSI < 30", draft: { token: "GOAT", entry: null }, refusals: ["when RSI < 30"], questions: 1 },
+  { text: "Buy GOAT when RSI < 30", draft: { token: "GOAT", entry: null, signal: rsi(30, "below") }, assumed: ["/signal/length"] },
   { text: "buy at launch, sell at 5x or after 12 hours", draft: { token: null, entry: start, exits: [gain(400), after(12)], period: launch }, questions: 1 },
   { text: "Buy WIF with 10x leverage", draft: { token: "WIF", entry: null }, refusals: ["Buy WIF with 10x leverage"], questions: 1 },
   // A percent after "take profit" is the gain, not a portion.
@@ -193,17 +194,18 @@ const TABLE: readonly Row[] = [
   // A rule that a later rule replaces goes back to unread, so the input shows which one won.
   { text: "Buy WIF at $0.12, buy at $0.20", draft: { entry: price(0.2) }, unread: ["at $0.12"] },
   { text: "Buy WIF at $0.12 with $500 and $600", draft: { entry: price(0.12), size: usd(600) }, unread: ["$500"] },
-  // Refusals.
-  { text: "Buy WIF when RSI is below 30", draft: { token: "WIF", entry: null }, refusals: ["when RSI is below 30"], questions: 1 },
-  // A refused condition ends at its clause. A percent or a multiple after it is about the price, a bare number about the indicator.
-  { text: "Buy TRUMP when RSI is below 30 and sell at 2x", draft: { token: "TRUMP", entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
-  { text: "Buy TRUMP when RSI is below 30 then sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
-  { text: "Buy TRUMP when RSI is below 30, sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
-  { text: "Buy TRUMP when RSI is below 30 or sell at 2x", draft: { entry: null, exits: [gain(100)] }, refusals: ["when RSI is below 30"], questions: 1 },
-  { text: "Buy TRUMP when RSI is below 30, stop loss 10%", draft: { entry: null, exits: [loss(10)] }, refusals: ["when RSI is below 30"], questions: 1 },
+  // Indicators a template reads, and refusals.
+  { text: "Buy WIF when RSI is below 30", draft: { token: "WIF", entry: null, signal: rsi(30, "below") }, assumed: ["/signal/length"] },
+  // A percent or a multiple after an indicator clause is about the price, a bare number about the indicator.
+  { text: "Buy TRUMP when RSI is below 30 and sell at 2x", draft: { token: "TRUMP", signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
+  { text: "Buy TRUMP when RSI is below 30 then sell at 2x", draft: { signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
+  { text: "Buy TRUMP when RSI is below 30, sell at 2x", draft: { signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
+  { text: "Buy TRUMP when RSI is below 30 or sell at 2x", draft: { signal: rsi(30, "below"), exits: [gain(100)] }, assumed: ["/signal/length"] },
+  { text: "Buy TRUMP when RSI is below 30, stop loss 10%", draft: { signal: rsi(30, "below"), exits: [loss(10)] }, assumed: ["/signal/length"] },
+  { text: "Buy TRUMP when VWAP is below 30 and sell at 2x", draft: { entry: null, signal: null, exits: [gain(100)] }, refusals: ["when VWAP is below 30"], questions: 1 },
   { text: "Buy TRUMP when volume is above 1M and sell when it's up 50%", draft: { entry: null, exits: [gain(50)] }, refusals: ["when volume is above 1M"], questions: 1 },
-  { text: "Buy WIF when the MACD crosses", draft: { entry: null }, refusals: ["when the MACD crosses"], questions: 1 },
-  { text: "Buy WIF when the 20 EMA is above the 50 SMA", draft: { entry: null }, refusals: ["when the 20 EMA is above the 50 SMA"], questions: 1 },
+  { text: "Buy WIF when the MACD crosses", draft: { signal: { type: "macd", fast: 12, slow: 26, signal_length: 9, side: "above" } }, assumed: ["/signal/fast", "/signal/slow", "/signal/signal_length", "/signal/side"] },
+  { text: "Buy WIF when the 20 EMA is above the 50 SMA", draft: { signal: { type: "ma_cross", fast: { kind: "ema", length: 20 }, slow: { kind: "sma", length: 50 }, side: "above", trigger: "state" } } },
   { text: "Buy WIF when the moving average turns up", draft: { entry: null }, refusals: ["when the moving average turns up"], questions: 1 },
   { text: "Buy WIF when Bollinger bands squeeze", draft: { entry: null }, refusals: ["when Bollinger bands squeeze"], questions: 1 },
   { text: "Buy WIF when volume is above 1M", draft: { entry: null }, refusals: ["when volume is above 1M"], questions: 1 },
@@ -215,9 +217,10 @@ const TABLE: readonly Row[] = [
   { text: "Buy WIF when the news is good", draft: { entry: null }, refusals: ["when the news is good"], questions: 1 },
   { text: "Buy WIF when sentiment turns positive", draft: { entry: null }, refusals: ["when sentiment turns positive"], questions: 1 },
   { text: "Buy WIF if it drops 20% from its all-time high", draft: { entry: null }, refusals: ["if it drops 20% from its all-time high"], questions: 1 },
-  // A number that counts hours or bars is never a price, and an average or a candle pattern is refused for what it is.
-  { text: "Buy WIF when the 20 hour average crosses the 50 hour average", draft: { token: "WIF", entry: null }, refusals: ["when the 20 hour average crosses the 50 hour average"], questions: 1 },
-  { text: "Buy JUP when it closes green two hours in a row", draft: { token: "JUP", entry: null }, refusals: ["when it closes green two hours in a row"], questions: 1 },
+  // A number that counts hours or bars is never a price, and an average or a candle streak is a signal.
+  { text: "Buy WIF when the 20 hour average crosses the 50 hour average", draft: { token: "WIF", signal: { type: "ma_cross", fast: { kind: "sma", length: 20 }, slow: { kind: "sma", length: 50 }, side: "above", trigger: "cross" } }, assumed: ["/signal/side"] },
+  { text: "Buy JUP when it closes green two hours in a row", draft: { token: "JUP", signal: { type: "streak", color: "green", count: 2 } } },
+  { text: "Buy JUP when the Ichimoku cloud turns green", draft: { token: "JUP", signal: null }, refusals: ["when the Ichimoku cloud turns green"], questions: 1 },
   { text: "Buy WIF when it hits 20 hours", draft: { entry: null }, unread: ["hits 20 hours"], questions: 1 },
   { text: `${WIF}, stop after 3 days`, draft: { entry: price(0.12), exits: [] }, unread: ["3 days"] },
   { text: "Buy WIF for 2 days", draft: { entry: null, size: null }, unread: ["2 days"], questions: 1 },
@@ -293,7 +296,7 @@ const SWEEP: readonly string[] = [
   "Ape 2 SOL into POPCAT when it hits 0.5 SOL",
 ];
 
-const DRAFT_KEYS = ["token", "entry", "exits", "size", "repeat", "period"] as const;
+const DRAFT_KEYS = ["token", "entry", "signal", "exits", "signal_exits", "size", "repeat", "period"] as const;
 
 const sliceWords = (text: string, ranges: readonly { readonly start: number; readonly end: number }[]): string[] =>
   ranges.map((r) => text.slice(r.start, r.end));
@@ -335,8 +338,10 @@ describe("indicator, volume and candle phrasings never become a price", () => {
         const level = r.spans.find((sp) => sp.path === `${path}/usd`);
         expect(level ? text.slice(level.start, level.end) : `${path} has no typed level`).toMatch(WRITTEN_PRICE);
       }
+      // Each is read as an indicator signal, refused, or left unfinished with its words unread.
       const unfinished = !complete(r.draft).ok && r.unread.length > 0;
-      expect(r.refusals.length > 0 || unfinished).toBe(true);
+      const signal = r.draft.signal !== null || r.draft.signal_exits.length > 0;
+      expect(r.refusals.length > 0 || unfinished || signal).toBe(true);
     });
   }
 });
@@ -491,12 +496,12 @@ describe("suggestions and examples", () => {
   });
 
   test("a finished sentence gets no suggestion, and a bare condition only follows when or if", () => {
-    for (const done of ["Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.", "Buy WIF when RSI is below 30, sell at $0.18.", "Buy WIF at $0.12!"]) {
+    for (const done of ["Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10.", "Buy WIF when VWAP is below 30, sell at $0.18.", "Buy WIF at $0.12!"]) {
       expect(suggest(done)).toEqual([]);
     }
     expect(suggest("Buy WIF")[0]).toBe(" when it hits $");
     expect(suggest("Buy WIF when")[0]).toBe(" it hits $");
-    expect(suggest("Buy WIF when RSI is below 30, sell at $0.18")[0]).toBe(", buy when it hits $");
+    expect(suggest("Buy WIF when VWAP is below 30, sell at $0.18")[0]).toBe(", buy when it hits $");
   });
 
   test("every example parses with no refusal, no unread word and no question", () => {
@@ -565,8 +570,8 @@ describe("questions", () => {
   });
 
   test("an indicator, a candle pattern and a price in SOL are refused for what they are, and each says a script can do it", () => {
-    const [indicator] = parse("Buy WIF when the 20 hour average crosses the 50 hour average").refusals;
-    const [candle] = parse("Buy JUP when it closes green two hours in a row").refusals;
+    const [indicator] = parse("Buy WIF when it touches VWAP").refusals;
+    const [candle] = parse("Buy JUP on a bullish engulfing").refusals;
     const [inSol] = parse("Buy WIF at 1 sol").refusals;
     expect(indicator?.reason).toContain("uses an indicator");
     expect(candle?.reason).toContain("depends on a candle pattern");

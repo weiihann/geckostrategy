@@ -2,9 +2,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { Progress, ProgressStep } from "../../src/core/api";
 import type { ParseResult } from "../../src/core/parse";
-import { complete } from "../../src/core/strategy";
 import { parseStrategy } from "../../src/parse";
-import type { Completion, Defaulted, Plan, Script, Strategy } from "../../src/core/strategy";
+import { completePlan, type PlanCompletion } from "../../src/script/templates";
+import type { Defaulted, Plan, Script } from "../../src/core/strategy";
 import type { RunError, RunOutcome, RunResult } from "../../src/core/result";
 import type { DataSource } from "./data/source";
 import type { AgentSettings } from "./agent/key";
@@ -36,21 +36,21 @@ export type RunState =
   | { readonly status: "problem"; readonly problem: Problem; readonly script: ShownScript | null };
 
 /**
- * What Run does with the sentence. A rule the parser can run, runs, even with words it skipped, which `unread` names
- * for the card's hint. A refused part, or a rule it can't finish, goes to Claude as a script, or asks for a key first.
- * A finished rule with an open question waits for the answer.
+ * What Run does with the sentence. A rule or an indicator template the parser can run, runs with no key, even with
+ * words it skipped, which `unread` names for the card's hint. A refused part, or a sentence it can't finish, goes to
+ * Claude as a script, or asks for a key first. A finished sentence with an open question waits for the answer.
  */
 export type Route =
-  | { readonly kind: "rule"; readonly strategy: Strategy; readonly defaulted: readonly Defaulted[]; readonly unread: readonly string[] }
+  | { readonly kind: "plan"; readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly unread: readonly string[] }
   | { readonly kind: "write" }
   | { readonly kind: "key" }
   | { readonly kind: "wait" };
 
-export function routeOf(text: string, parsed: ParseResult, completion: Completion, hasKey: boolean): Route {
+export function routeOf(text: string, parsed: ParseResult, completion: PlanCompletion, hasKey: boolean): Route {
   if (text.trim() === "") return { kind: "wait" };
   if (parsed.refusals.length > 0 || !completion.ok) return { kind: hasKey ? "write" : "key" };
   if (parsed.questions.length > 0) return { kind: "wait" };
-  return { kind: "rule", strategy: completion.strategy, defaulted: completion.defaulted, unread: parsed.unread.map((u) => text.slice(u.start, u.end)) };
+  return { kind: "plan", plan: completion.plan, defaulted: completion.defaulted, unread: parsed.unread.map((u) => text.slice(u.start, u.end)) };
 }
 
 const STEP_ORDER: readonly ProgressStep[] = ["write", "fix", "token", "candles", "zoom", "costs", "simulate"];
@@ -67,11 +67,11 @@ function upsert(steps: readonly Progress[], p: Progress): Progress[] {
 export interface Lab {
   readonly text: string;
   readonly parsed: ParseResult;
-  readonly completion: Completion;
+  readonly completion: PlanCompletion;
   /** The last run that finished. A new run replaces it once it finishes; a failed one leaves it. */
   readonly current: Tested | null;
   readonly run: RunState;
-  /** The script the card shows, from the run in flight or the current run, while the sentence is unchanged. */
+  /** A script the card shows while the sentence is unchanged. A template belongs to its sentence, so the sentence's card shows it. */
   readonly script: ShownScript | null;
   readonly pickerOpen: boolean;
   readonly pool: string | null;
@@ -79,8 +79,8 @@ export interface Lab {
   setText(text: string): void;
   setPool(pool: string | null): void;
   setPickerOpen(open: boolean): void;
-  /** Runs a sentence the parser reads whole on the pool, and makes it the current run once it finishes. */
-  runRule(text: string, pool: string): Promise<void>;
+  /** Runs a sentence the parser reads whole, a rule or a template, and makes it the current run once it finishes. */
+  runSentence(text: string, pool: string | null): Promise<void>;
   /** Runs a script as it is, with no model call: an example, or the shown script with a new size, period or pool. */
   runScript(shown: ShownScript, pool: string | null): Promise<void>;
   /** Has Claude write a script for the sentence, then runs it, repairing it up to twice. */
@@ -93,7 +93,7 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
   const now = useMemo(() => new Date(), []);
   const [text, setTextState] = useState(restored?.text ?? "");
   const parsed = useMemo(() => parseStrategy(text, { now }), [text, now]);
-  const completion = useMemo(() => complete(parsed.draft), [parsed]);
+  const completion = useMemo(() => completePlan(parsed.draft, parsed.assumed), [parsed]);
 
   const [current, setCurrent] = useState<Tested | null>(restored);
   const [run, setRun] = useState<RunState>({ status: "idle" });
@@ -105,7 +105,7 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
   const script = useMemo((): ShownScript | null => {
     const shown = run.status !== "idle" && run.script !== null
       ? run.script
-      : current?.result.plan.kind === "script"
+      : current?.result.plan.kind === "script" && current.result.plan.script.template === undefined
         ? { text: current.text, script: current.result.plan.script, defaulted: current.result.defaulted }
         : null;
     return shown !== null && shown.text === text ? shown : null;
@@ -151,14 +151,14 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     }
   }, []);
 
-  const runRule = useCallback(
-    async (nextText: string, chosenPool: string) => {
+  const runSentence = useCallback(
+    async (nextText: string, chosenPool: string | null) => {
       const p = parseStrategy(nextText, { now });
-      const r = routeOf(nextText, p, complete(p.draft), false);
-      if (r.kind !== "rule") return;
+      const r = routeOf(nextText, p, completePlan(p.draft, p.assumed), false);
+      if (r.kind !== "plan") return;
       // The sentence is the source of truth: whatever runs is what the composer and card show.
       const token = begin(nextText, "Testing the rule", null);
-      const outcome = await runPlan({ kind: "rule", strategy: r.strategy }, r.defaulted, chosenPool, progressFor(token));
+      const outcome = await runPlan(r.plan, r.defaulted, chosenPool, progressFor(token));
       settle(token, nextText, outcome, null);
     },
     [now, begin, runPlan, progressFor, settle],
@@ -214,7 +214,7 @@ export function useLab(source: DataSource, restored: Tested | null): Lab {
     setText: setTextState,
     setPool,
     setPickerOpen,
-    runRule,
+    runSentence,
     runScript,
     write,
     dismiss,

@@ -270,7 +270,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
         </svg>
         <div className="cap">
           <span>
-            {dateLong(from)} to {dateLong(to)} · {result.plan.kind === "script" ? "script" : result.plan.strategy.repeat === "every_time" ? "every time" : "once"}
+            {dateLong(from)} to {dateLong(to)} · {(result.plan.kind === "script" ? result.plan.script.template?.repeat ?? "script" : result.plan.strategy.repeat).replace("every_time", "every time")}
             {outOfRange.length > 0 && <span className="dim"> · Off the chart: {outOfRange.map((l) => l.label).join(", ")}</span>}
             {narrow && (inRange.length > 0 || moving.length > 0) && (
               <span className="lvkeys">

@@ -6,8 +6,9 @@
  * A word that is filler ("I want to", "and", "into") is read and sets nothing. A word that looks meaningful and
  * sets nothing is unread. A clause the language cannot express is a refusal that names the clause and the reason.
  */
-import type { Entry, Exit, LevelOp, Period, Portion, Repeat, Size } from "../core/strategy";
+import type { Entry, Exit, LevelOp, Period, Portion, Repeat, Signal, Size } from "../core/strategy";
 import type { ParseResult, Refusal, Span, SpanRole } from "../core/parse";
+import { opensSignal, readSignal, UNSUPPORTED, type SignalPiece } from "./signals";
 import {
   hoursPer, isPunct, isoDate, monthIndex, multiplier, readFraction, readIsoDate, readValue, stem, tokenize, unitOf,
   type Tok, type ValueRead, type Ymd,
@@ -25,7 +26,9 @@ type Role = "entry" | "exit";
 /** How a plain percent reads: a gain in "sell at 30%", a loss in "stop loss 10%", nothing in a buy. */
 type Bias = "up" | "down" | null;
 type Group = "touch" | "below" | "above" | "down" | "up";
-type RefusalKind = "indicator" | "candle" | "volume" | "holders" | "news" | "short" | "leverage" | "other" | "multi" | "ath" | "interval" | "sol";
+type RefusalKind =
+  | "indicator" | "phrasing" | "timeframe" | "length" | "mixed" | "candle" | "volume" | "holders" | "news" | "short" | "leverage"
+  | "other" | "multi" | "ath" | "interval" | "sol";
 type PieceKey = "op" | "level" | "pct" | "lookback" | "within" | "hours" | "portion" | "days" | "from" | "to";
 
 /** A token range that set one value of the draft. An empty range is a value the parser assumed at that spot. */
@@ -47,6 +50,8 @@ type Cond = { readonly pieces: readonly Piece[] } & (
   | { readonly kind: "rise"; readonly pct: number; readonly within: number }
   | { readonly kind: "gain" | "loss" | "trailing"; readonly pct: number }
   | { readonly kind: "after"; readonly hours: number }
+  /** An indicator idea. Its parameters carry their own token ranges, as paths inside the signal. */
+  | { readonly kind: "signal"; readonly signal: Signal; readonly parts: readonly SignalPiece[]; readonly assumedParts: readonly string[] }
 );
 
 type Subject =
@@ -75,7 +80,10 @@ interface State {
   readonly now: Date;
   token: string | null;
   entry: Entry | null;
+  /** An indicator entry. At most one of `entry` and `signal` is set. */
+  signal: Signal | null;
   readonly exits: Exit[];
+  readonly signalExits: Signal[];
   size: Size | null;
   repeat: Repeat | null;
   period: Period | null;
@@ -85,8 +93,10 @@ interface State {
   assumed: string[];
   readonly tokenMentions: Mention[];
   readonly subjectMentions: Mention[];
-  /** The last explicit subject of a condition. A pronoun after a refused one is refused too. */
-  lastSubject: "none" | "price" | "market_cap" | "refused";
+  /** The last explicit subject of a condition. A pronoun after a refused one is refused too, after a signal it is the signal. */
+  lastSubject: "none" | "price" | "market_cap" | "refused" | "signal";
+  /** The last indicator the sentence read, so "sell when it hits 70" after an RSI clause is about the RSI. */
+  lastSignal: Signal | null;
   inherited: RefusalKind | null;
   entryRefused: boolean;
   exitRefused: boolean;
@@ -142,11 +152,12 @@ const RESERVED = new Set<string>([
   ...FILLER, ...SUBORDINATORS, ...CONNECTORS, ...COPULAS, ...BUY_VERBS, ...SELL_VERBS, ...STOP_VERBS, ...TRAIL_VERBS,
   ...SHORT_VERBS, ...LEVERAGE_WORDS, ...INDICATORS, ...VOLUME_WORDS, ...HOLDER_WORDS, ...NEWS_WORDS, ...PORTION_WORDS,
   ...PRICE_SUBJECTS, ...CAP_SUBJECTS, ...PRONOUNS, ...REPEAT_EVERY, ...REPEAT_ONCE, ...WINDOW_PREFIXES,
-  ...PREPOSITION_COMPARATORS, ...HIGHS, ...CANDLE_WORDS, ...CANDLE_MOODS,
+  ...PREPOSITION_COMPARATORS, ...HIGHS, ...CANDLE_WORDS, ...CANDLE_MOODS, ...UNSUPPORTED,
   "every", "last", "past", "since", "from", "between", "in", "hold", "entry", "exit", "period", "repeat", "launch",
   "launched", "low", "lows", "ath", "all-time", "time", "tomorrow", "today", "next", "daily", "weekly", "hourly",
   "monthly", "get", "go", "cash", "profit", "profits", "loss", "losses", "order", "level", "investment", "average",
-  "averages", "avg", "ytd", "double", "doubles", "triple", "triples",
+  "averages", "avg", "ytd", "double", "doubles", "triple", "triples", "band", "bands", "signal", "oversold", "overbought",
+  "cross", "crossover", "lower", "upper", "middle", "sigma", "std", "consecutive", "vwap",
 ]);
 for (const table of [ABOVE_PHRASES, BELOW_PHRASES, TOUCH_PHRASES]) {
   for (const phrase of table) for (const w of phrase) if (w.length > 3) RESERVED.add(w);
@@ -157,9 +168,13 @@ const lw = (s: State, i: number): string => s.toks[i]?.lower ?? "";
 function reasonFor(kind: RefusalKind, text: string, name = "", token: string | null = null): string {
   const spot = `"${text}"`;
   switch (kind) {
-    case "indicator": return `${spot} uses an indicator. The engine reads only price, market cap and time. A script can compute the indicator, or name a price or a percent instead.`;
-    case "candle": return `${spot} depends on a candle pattern. The engine reads only price, market cap and time. A script can read the candles instead.`;
-    case "volume": return `${spot} depends on volume. The engine reads only price, market cap and time.`;
+    case "indicator": return `${spot} uses an indicator no template computes. A script can compute it, or name a price or a percent instead.`;
+    case "phrasing": return `${spot} names an indicator in a way the parser can't pin down. Try "buy when RSI hits 30" or "buy when the 20 EMA crosses above the 50". A script can do it too.`;
+    case "timeframe": return `${spot} reads bars that aren't hours. Templates read hourly bars. A script can read daily or minute bars.`;
+    case "length": return `${spot} has a length a template can't use. Templates span 1 to 720 hourly bars, 30 days at most. A script can use daily bars.`;
+    case "mixed": return `${spot} sells on an indicator after a buy on price or time. A template buys on the indicator too. A script can mix them.`;
+    case "candle": return `${spot} depends on a candle pattern. Templates read runs of green or red candles. A script can read any pattern.`;
+    case "volume": return `${spot} depends on a volume level. Templates read volume as a multiple of its average, as in "volume 3x its average". A script can read any volume rule.`;
     case "holders": return `${spot} depends on holders or whales. The engine reads only price, market cap and time.`;
     case "news": return `${spot} depends on news or sentiment. The engine reads only price, market cap and time.`;
     case "short": return `${spot}: shorting is not supported. The engine only buys and then sells.`;
@@ -209,9 +224,11 @@ function pushPiece(s: State, p: Piece, role: SpanRole, prefix: string): void {
   if (p.from === p.to && (p.key === "lookback" || p.key === "within")) s.assumed.push(path);
 }
 
+/** Drops the spans and assumptions at `prefix` and below it, so "/signal" never takes "/signal_exits" with it. */
 function dropSpans(s: State, prefix: string): void {
-  s.spans = s.spans.filter((sp) => !(sp.path ?? "").startsWith(prefix));
-  s.assumed = s.assumed.filter((p) => !p.startsWith(prefix));
+  const under = (p: string) => p === prefix || p.startsWith(`${prefix}/`);
+  s.spans = s.spans.filter((sp) => !under(sp.path ?? ""));
+  s.assumed = s.assumed.filter((p) => !under(p));
 }
 
 /** The words of a rule that a later rule replaces go back to unread, so the input shows which one won. */
@@ -309,7 +326,7 @@ function tokenName(t: Tok | undefined): string | null {
   if (!t) return null;
   const w = t.lower;
   if (MINT_RE.test(w)) return t.text;
-  if (!WORD_RE.test(w) || RESERVED.has(w) || RESERVED.has(stem(w)) || TIME_WORDS.has(w) || monthIndex(w) !== null) return null;
+  if (!WORD_RE.test(w) || RESERVED.has(w) || RESERVED.has(stem(w)) || TIME_WORDS.has(w) || monthIndex(w) !== null || INDICATOR_TOKEN_RE.test(w)) return null;
   return w.startsWith("$") ? t.text.slice(1) : t.text;
 }
 
@@ -386,19 +403,49 @@ function exitOf(cond: Cond, portion: Portion): Exit | null {
   }
 }
 
+/** Retires the entry, a rule or a signal, so the one that follows replaces it. */
+function clearEntry(s: State): void {
+  if (s.entry !== null) retire(s, "/entry");
+  if (s.signal !== null) retire(s, "/signal");
+  s.entry = null;
+  s.signal = null;
+}
+
+/** A signal's parameters, as spans under `prefix`. An empty range is where the card inserts a value never typed. */
+function pushSignal(s: State, cond: Cond & { kind: "signal" }, role: SpanRole, prefix: string): void {
+  for (const p of cond.parts) pushSpan(s, p.from, p.to, role, `${prefix}/${p.path}`);
+  for (const p of cond.assumedParts) s.assumed.push(`${prefix}/${p}`);
+  s.lastSignal = cond.signal;
+  s.lastSubject = "signal";
+}
+
 function setEntry(s: State, cond: Cond, clauseFrom: number, clauseTo: number, refFrom: number, refTo: number, subject: Subject): void {
   const entry = entryOf(cond);
-  if (!entry) return;
-  if (s.entry !== null) retire(s, "/entry");
-  s.entry = entry;
-  for (const p of cond.pieces) pushPiece(s, p, "entry", "/entry");
-  pushSpan(s, clauseFrom, clauseTo, "entry", "/entry");
+  if (!entry && cond.kind !== "signal") return;
+  clearEntry(s);
+  if (cond.kind === "signal") {
+    s.signal = cond.signal;
+    pushSignal(s, cond, "entry", "/signal");
+    pushSpan(s, clauseFrom, clauseTo, "entry", "/signal");
+  } else {
+    s.entry = entry;
+    for (const p of cond.pieces) pushPiece(s, p, "entry", "/entry");
+    pushSpan(s, clauseFrom, clauseTo, "entry", "/entry");
+  }
   if (subject.kind === "token") {
     s.subjectMentions.push({ name: subject.name, lower: s.toks[subject.from]?.lower.replace(/^\$/, "") ?? subject.name.toLowerCase(), from: subject.from, to: subject.to, clauseFrom, refFrom, refTo, target: "entry", index: -1 });
   }
 }
 
 function pushExit(s: State, cond: Cond, portion: Portion, portionPiece: Piece | null, clauseFrom: number, clauseTo: number, refFrom: number, refTo: number, subject: Subject): void {
+  if (cond.kind === "signal") {
+    if (s.signalExits.length >= 4) return;
+    const prefix = `/signal_exits/${s.signalExits.length}`;
+    s.signalExits.push(cond.signal);
+    pushSignal(s, cond, "exit", prefix);
+    pushSpan(s, clauseFrom, clauseTo, "exit", prefix);
+    return;
+  }
   if (s.exits.length >= 8) return;
   const exit = exitOf(cond, portion);
   if (!exit) return;
@@ -442,7 +489,7 @@ function setPeriod(s: State, period: Period, from: number, to: number, pieces: r
 
 /** Buying at the first candle. With `launch`, the same words also make the period run since launch. */
 function setStart(s: State, clauseFrom: number, phraseFrom: number, to: number, launch: boolean): void {
-  if (s.entry !== null) retire(s, "/entry");
+  clearEntry(s);
   s.entry = { type: "at_start" };
   pushSpan(s, clauseFrom, to, "entry", "/entry");
   if (launch) setPeriod(s, { type: "since_launch" }, phraseFrom, to);
@@ -455,7 +502,7 @@ function setSchedule(s: State, clauseFrom: number, every: number, d: Duration): 
     s.entryRefused = true;
     return;
   }
-  if (s.entry !== null) retire(s, "/entry");
+  clearEntry(s);
   // A whole number of minutes stays exact, so 60 seconds meets the one-minute floor instead of missing it by a rounding.
   const whole = Math.round(minutes);
   s.entry = { type: "schedule", every_hours: Math.abs(minutes - whole) < 1e-9 ? whole / 60 : d.hours };
@@ -553,16 +600,12 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
     subject = { kind: "market_cap" };
     mark(s, i, j + n);
     i = j + n;
-  } else {
-    const kind = outsideAt(s, j);
-    if (kind) return refused(skipToBoundary(s, i), kind);
-    if (lead === 0) {
-      const name = tokenName(s.toks[j]);
-      if (name !== null && matchGroup(s, j) === null && (matchGroup(s, j + 1) !== null || (COPULAS.has(lw(s, j + 1)) && matchGroup(s, j + 2) !== null))) {
-        subject = { kind: "token", name, from: j, to: j + 1 };
-        mark(s, j, j + 1);
-        i = j + 1;
-      }
+  } else if (lead === 0) {
+    const name = tokenName(s.toks[j]);
+    if (name !== null && matchGroup(s, j) === null && (matchGroup(s, j + 1) !== null || (COPULAS.has(lw(s, j + 1)) && matchGroup(s, j + 2) !== null))) {
+      subject = { kind: "token", name, from: j, to: j + 1 };
+      mark(s, j, j + 1);
+      i = j + 1;
     }
   }
   if (COPULAS.has(lw(s, i))) {
@@ -571,12 +614,21 @@ function readCondition(s: State, i0: number, role: Role, defaultOp: LevelOp, ref
   }
   if (subject.kind === "price" || subject.kind === "market_cap") s.lastSubject = subject.kind;
 
-  // A condition about an indicator, a candle, volume, holders or news is refused wherever the word sits: "the 20 EMA is
-  // above", "WIF closes green". A token subject is a name, so the search starts after it.
+  // An indicator idea becomes a signal wherever its words sit: "the 20 EMA crosses above the 50", "WIF closes green
+  // 3 hours in a row". A bare level after one is about it: "sell when it hits 70". A token subject is a name, so the
+  // search starts after it.
   const end = skipToBoundary(s, i0);
+  const inherit = (subject.kind === "none" || subject.kind === "pronoun") && (s.lastSubject === "signal" || s.lastSubject === "none") ? s.lastSignal : null;
+  const sig = readSignal(s, subject.kind === "token" ? subject.to : i0, end, role, inherit);
+  if (sig !== null) {
+    if (!sig.ok) return refused(end, sig.kind);
+    mark(s, i, sig.to);
+    return { i: sig.to, end: sig.to, cond: { kind: "signal", signal: sig.signal, parts: sig.pieces, assumedParts: sig.assumed, pieces: [] }, subject };
+  }
+  // Holders and news are refused wherever the word sits. An indicator word no reader took is a phrasing it can't pin down.
   for (let k = subject.kind === "token" ? subject.to : i0; k < end; k++) {
     const kind = outsideAt(s, k);
-    if (kind) return refused(end, kind);
+    if (kind) return refused(end, kind === "indicator" ? "phrasing" : kind);
   }
   if (role === "exit" && ["double", "doubles", "triple", "triples"].includes(lw(s, i))) {
     mark(s, i, i + 1);
@@ -1131,20 +1183,20 @@ function atClause(s: State, i: number): number {
   const launch = matchSet(s, i, LAUNCH_PHRASES);
   if (launch) {
     mark(s, i, i + launch);
-    if (s.entry === null) setStart(s, i, i, i + launch, true);
+    if (!hasEntry(s)) setStart(s, i, i, i + launch, true);
     else setPeriod(s, { type: "since_launch" }, i, i + launch);
     return i + launch;
   }
   const start = matchSet(s, i, AT_START_PHRASES);
   if (start) {
-    if (s.entry === null) {
+    if (!hasEntry(s)) {
       mark(s, i, i + start);
       setStart(s, i, i, i + start, false);
     }
     return i + start;
   }
   const v = readValue(s.toks, i + 1);
-  const role: Role = v !== null && !isPctValue(v) && v.value.num.suffix !== "x" && s.entry === null ? "entry" : "exit";
+  const role: Role = v !== null && !isPctValue(v) && v.value.num.suffix !== "x" && !hasEntry(s) ? "entry" : "exit";
   const r = readCondition(s, i, role, "touch", i, role === "exit" ? "up" : null);
   if (r.cond) {
     if (role === "entry") setEntry(s, r.cond, i, r.end, i, r.end, r.subject);
@@ -1203,10 +1255,8 @@ function portionClause(s: State, i: number): number {
   return r.i;
 }
 
-/** The whole clause is outside the language: an indicator, volume, shorting, leverage. A token it names still counts. */
-function refuseClause(s: State, i: number): number {
-  const w = lw(s, i);
-  const kind: RefusalKind = SHORT_VERBS.has(w) ? "short" : LEVERAGE_WORDS.has(w) ? "leverage" : outsideAt(s, i) ?? "news";
+/** The whole clause is outside the language: shorting, leverage, holders, news. A token it names still counts. */
+function refuseClause(s: State, i: number, kind: RefusalKind): number {
   const end = skipToBoundary(s, i);
   for (let k = i + 1; k < end; k++) {
     const name = tokenName(s.toks[k]);
@@ -1218,6 +1268,35 @@ function refuseClause(s: State, i: number): number {
   s.entryRefusal = kind === "short" || kind === "leverage" ? kind : null;
   s.entryRefused = true;
   return end;
+}
+
+const hasEntry = (s: State): boolean => s.entry !== null || s.signal !== null;
+
+/** A verb after its condition, as in "RSI below 25 buy, above 60 sell". It belongs to the clause when the clause ends there. */
+function postfixVerb(s: State, at: number): "entry" | "exit" | null {
+  if (!atBoundary(s, at + 1)) return null;
+  const sw = s.stems[at] ?? "";
+  return BUY_VERBS.has(sw) ? "entry" : SELL_VERBS.has(sw) ? "exit" : null;
+}
+
+/** A clause that opens on an indicator: "golden cross on JUP", "RSI below 25 buy", "volume 3x average". */
+function signalClause(s: State, i: number): number {
+  const end = skipToBoundary(s, i);
+  let role: Role = hasEntry(s) ? "exit" : "entry";
+  const inherit = s.lastSubject === "refused" ? null : s.lastSignal;
+  let sig = readSignal(s, i, end, role, inherit);
+  const verb = sig?.ok ? postfixVerb(s, sig.to) : null;
+  if (verb !== null && verb !== role) {
+    role = verb;
+    sig = readSignal(s, i, end, role, inherit);
+  }
+  if (sig === null || !sig.ok) return refuseClause(s, i, sig === null ? "phrasing" : sig.kind);
+  const to = postfixVerb(s, sig.to) === role ? sig.to + 1 : sig.to;
+  mark(s, i, to);
+  const cond: Cond = { kind: "signal", signal: sig.signal, parts: sig.pieces, assumedParts: sig.assumed, pieces: [] };
+  if (role === "entry") setEntry(s, cond, i, to, i, to, { kind: "none" });
+  else pushExit(s, cond, 1, null, i, to, i, to, { kind: "none" });
+  return to;
 }
 
 function tokenClause(s: State, i: number): number {
@@ -1234,11 +1313,14 @@ function bareCondition(s: State, i: number): number {
     mark(s, j, j + 1);
     j++;
   }
-  const role: Role = s.entry === null ? "entry" : "exit";
+  const role: Role = hasEntry(s) ? "exit" : "entry";
   const r = readCondition(s, j, role, "touch", i, role === "exit" ? "up" : null);
   if (r.cond) {
-    if (role === "entry") setEntry(s, r.cond, i, r.end, i, r.end, r.subject);
-    else pushExit(s, r.cond, 1, { key: "portion", from: i, to: i }, i, r.end, i, r.end, r.subject);
+    const to = r.cond.kind === "signal" && postfixVerb(s, r.end) === role ? r.end + 1 : r.end;
+    mark(s, r.end, to);
+    if (role === "entry") setEntry(s, r.cond, i, to, i, to, r.subject);
+    else pushExit(s, r.cond, 1, { key: "portion", from: i, to: i }, i, to, i, to, r.subject);
+    return to;
   }
   return r.i;
 }
@@ -1276,7 +1358,7 @@ const RISE_NOUNS = new Set(["rise", "pump", "jump", "gain", "rally", "spike", "s
 /** "25% drop in 24 hours": the percent leads, the noun says which way, and the window after it bounds it. */
 function percentClause(s: State, i: number): number {
   const v = readValue(s.toks, i);
-  if (!v || !isPctValue(v) || v.value.num.sign === 1 || s.entry !== null) return i;
+  if (!v || !isPctValue(v) || v.value.num.sign === 1 || hasEntry(s)) return i;
   const noun = s.stems[v.end] ?? "";
   const down = DROP_NOUNS.has(noun);
   const up = RISE_NOUNS.has(noun);
@@ -1304,7 +1386,7 @@ function clause(s: State, i: number): number {
     mark(s, i, i + 2);
     return i + 2;
   }
-  if (["daily", "weekly", "hourly", "monthly"].includes(w)) {
+  if (["daily", "weekly", "hourly", "monthly"].includes(w) && !opensSignal(s.toks, i + 1)) {
     const d = readDuration(s, i, false);
     if (d) {
       setSchedule(s, i, i, d);
@@ -1322,7 +1404,11 @@ function clause(s: State, i: number): number {
   if (STOP_VERBS.has(sw)) return stopClause(s, i);
   if (TRAIL_VERBS.has(sw)) return trailClause(s, i);
   if (w === "hold") return holdClause(s, i);
-  if (SHORT_VERBS.has(sw) || LEVERAGE_WORDS.has(sw) || indicatorAt(s, i) || candleWordAt(s, i) || VOLUME_WORDS.has(sw) || HOLDER_WORDS.has(sw) || NEWS_WORDS.has(w)) return refuseClause(s, i);
+  if (SHORT_VERBS.has(sw)) return refuseClause(s, i, "short");
+  if (LEVERAGE_WORDS.has(sw)) return refuseClause(s, i, "leverage");
+  if (HOLDER_WORDS.has(sw)) return refuseClause(s, i, "holders");
+  if (NEWS_WORDS.has(w)) return refuseClause(s, i, "news");
+  if (opensSignal(s.toks, i) || indicatorAt(s, i) || candleWordAt(s, i) || VOLUME_WORDS.has(sw)) return signalClause(s, i);
   if (PORTION_WORDS.has(sw)) return portionClause(s, i);
   if (REPEAT_EVERY.has(w) || w === "whenever" || (REPEAT_ONCE.has(sw) && !looksLikeCondition(s, i + 1))) return repeatClause(s, i);
   if (SIZE_LEADS.has(w) || isSizeStart(s, i)) return sizeClause(s, i, false);
@@ -1399,9 +1485,22 @@ function finish(s: State): ParseResult {
   }
   if (unsetEntry) {
     s.entry = null;
+    s.signal = null;
     dropSpans(s, "/entry");
+    dropSpans(s, "/signal");
   }
   removals.sort((a, b) => b - a).forEach((n) => removeExit(s, n));
+  // A template buys on its signal, so a sell on an indicator needs one. After a price or time entry it is refused.
+  if (s.entry !== null && s.signalExits.length > 0) {
+    for (let n = 0; n < s.signalExits.length; n++) {
+      const sp = s.spans.find((x) => x.path === `/signal_exits/${n}`);
+      if (!sp) continue;
+      const text = s.text.slice(sp.start, sp.end);
+      s.refusals.push({ start: sp.start, end: sp.end, text, reason: reasonFor("mixed", text) });
+    }
+    s.signalExits.length = 0;
+    dropSpans(s, "/signal_exits");
+  }
 
   const questions: string[] = [];
   if (s.text.trim() !== "") {
@@ -1409,7 +1508,7 @@ function finish(s: State): ParseResult {
     if (token === null) {
       questions.push(several ? `Which single token: ${several.map((m) => m.name).join(" or ")}?` : "Which token? Give its symbol, name or mint address.");
     }
-    if (s.entry === null) {
+    if (!hasEntry(s)) {
       questions.push(s.entryRefusal !== null && token !== null
         ? s.entryRefusal === "short"
           ? `Shorting is not supported. Test buying ${token} instead? If so, say when it should buy and sell.`
@@ -1420,7 +1519,7 @@ function finish(s: State): ParseResult {
     if (plan !== null && plan.buys > MAX_SCHEDULED_BUYS) {
       questions.push(`That makes ${buysText(plan)}. A run makes at most ${MAX_SCHEDULED_BUYS.toLocaleString("en-US")}. Make the interval longer or the period shorter.`);
     }
-    if (s.exits.length === 0 && s.exitRefused) {
+    if (s.exits.length === 0 && s.signalExits.length === 0 && s.exitRefused) {
       questions.push(`How should it sell instead? For example "sell at 2x", "sell at $0.18" or "trailing stop 15%".`);
     }
   }
@@ -1439,7 +1538,7 @@ function finish(s: State): ParseResult {
     }
   }
   return {
-    draft: { token, entry: s.entry, exits: s.exits, size: s.size, repeat: s.repeat, period: s.period },
+    draft: { token, entry: s.entry, signal: s.signal, exits: s.exits, signal_exits: s.signalExits, size: s.size, repeat: s.repeat, period: s.period },
     spans: s.spans.filter((sp) => sp.start < sp.end).sort((a, b) => a.start - b.start),
     refusals: s.refusals,
     unread,
@@ -1453,9 +1552,9 @@ export function parseStrategy(text: string, options: { now: Date }): ParseResult
   const toks = tokenize(text);
   const s: State = {
     text, toks, stems: toks.map((t) => stem(t.lower)), now: options.now,
-    token: null, entry: null, exits: [], size: null, repeat: null, period: null,
+    token: null, entry: null, signal: null, exits: [], signalExits: [], size: null, repeat: null, period: null,
     spans: [], refusals: [], read: toks.map(() => false), assumed: [], tokenMentions: [], subjectMentions: [],
-    lastSubject: "none", inherited: null, entryRefused: false, exitRefused: false, entryRefusal: null,
+    lastSubject: "none", lastSignal: null, inherited: null, entryRefused: false, exitRefused: false, entryRefusal: null,
   };
   let i = 0;
   while (i < toks.length) {

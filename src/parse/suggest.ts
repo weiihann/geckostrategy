@@ -57,12 +57,12 @@ export function suggest(text: string): string[] {
   const sep = /[,;:]$/.test(trimmed) || word === "and" || word === "then" || word === "or" ? space : ", ";
   const out: string[] = [];
   // An open buy clause only needs its condition, "Buy WIF when it hits $"; anywhere else the condition needs its buy.
-  if (d.entry === null) {
+  if (d.entry === null && d.signal === null) {
     const open = sep === ", " && /\bbuy\b/i.test(lastClause(trimmed));
     out.push(...ENTRY_CONDITIONS.map((c) => (open ? ` when ${c}` : `${sep}buy when ${c}`)));
   }
   const add = (...clauses: string[]) => out.push(...clauses.map((c) => sep + c));
-  if (d.exits.length === 0) add("sell at 2x", "sell at $", "trailing stop 15%", "stop at -10%");
+  if (d.exits.length === 0 && d.signal_exits.length === 0) add("sell at 2x", "sell at $", "trailing stop 15%", "stop at -10%");
   else if (!d.exits.some(isStop)) add("stop at -10%", "trailing stop 15%");
   if (d.size === null) add("$500 per buy");
   if (d.repeat === null && d.entry?.type !== "schedule") add("every time");

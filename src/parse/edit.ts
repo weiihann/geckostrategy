@@ -2,7 +2,7 @@
  * Editing the sentence instead of the draft. `setValue` rewrites the span that produced one value, or appends a
  * clause the parser reads back when the trader never typed it.
  */
-import type { LevelOp } from "../core/strategy";
+import type { LevelOp, Signal } from "../core/strategy";
 import type { ParseResult } from "../core/parse";
 import { PREPOSITION_COMPARATORS, SUBORDINATORS } from "./lexicon";
 import { durationText, scheduleText } from "./render";
@@ -126,6 +126,69 @@ function replacement(text: string, sp: { readonly start: number; readonly end: n
   }
 }
 
+/** The signal a path points into: "/signal/length" or "/signal_exits/0/side". */
+function signalAt(draft: ParseResult["draft"], path: string): Signal | undefined {
+  const m = /^\/signal_exits\/(\d+)\//.exec(path);
+  return m ? draft.signal_exits[Number(m[1])] : (draft.signal ?? undefined);
+}
+
+/** Words that say which way a signal fires, and the word that says the other way in their place. */
+const SIDE_SWAP: Record<string, { readonly above: string; readonly below: string }> = {
+  bullish: { above: "bullish", below: "bearish" }, bearish: { above: "bullish", below: "bearish" },
+  golden: { above: "golden", below: "death" }, death: { above: "golden", below: "death" },
+  crossover: { above: "crossover", below: "crossunder" }, crossunder: { above: "crossover", below: "crossunder" },
+  oversold: { above: "overbought", below: "oversold" }, overbought: { above: "overbought", below: "oversold" },
+};
+
+/** The new words for one signal parameter in the span that set it, or at the spot where the parser assumed it. */
+function signalReplacement(text: string, sp: { readonly start: number; readonly end: number }, path: string, v: string, draft: ParseResult["draft"]): string {
+  const key = path.slice(path.lastIndexOf("/") + 1);
+  const span = text.slice(sp.start, sp.end);
+  const empty = sp.start === sp.end;
+  const signal = signalAt(draft, path);
+  const n = numberOf(v);
+  const num = n === null ? v : String(n);
+  switch (key) {
+    case "side": {
+      const side = /\b(below|under|down|bearish|death)\b|</i.test(v) ? "below" : "above";
+      const swap = SIDE_SWAP[span.toLowerCase()];
+      if (swap) return swap[side];
+      // A verb such as "reclaims" or "loses" says the side itself, so it becomes a cross that says it plainly.
+      return empty || /^(above|over|below|under|beneath|up|down|<=?|>=?)$/i.test(span) ? side : `crosses ${side}`;
+    }
+    case "color": return /red/i.test(v) ? "red" : "green";
+    case "band": return /low|bottom/i.test(v) ? "lower" : /up|top/i.test(v) ? "upper" : "middle";
+    case "level":
+      // "oversold" names a level, so a number in its place needs the side too.
+      return /^\d/.test(span) || empty ? num : `${signal?.type === "rsi" && signal.side === "above" ? "above" : "below"} ${num}`;
+    case "mult":
+      if (empty) return signal?.type === "bollinger" ? `${num}-sigma` : `${num}x`;
+      return /\d/.test(span) ? span.replace(/\d+(?:\.\d+)?/, num) : `${num}x`;
+    case "count": return /\d/.test(span) ? span.replace(/\d+/, num) : num;
+    case "fast": case "slow": case "signal_length": {
+      if (!empty || signal?.type !== "macd") return num;
+      // A MACD with no settings typed takes all three, in order.
+      const next = { fast: signal.fast, slow: signal.slow, signal_length: signal.signal_length, [key]: num };
+      return `${next.fast} ${next.slow} ${next.signal_length}`;
+    }
+    case "length": {
+      const which = path.split("/").at(-2);
+      if (/golden|death/i.test(span) && signal?.type === "ma_cross") {
+        const fast = which === "fast" ? num : String(signal.fast.length);
+        const slow = which === "slow" ? num : String(signal.slow.length);
+        return `${fast}/${slow} ${span}`;
+      }
+      const slash = /^(\d+)\/(\d+)$/.exec(span);
+      if (slash) return which === "fast" ? `${num}/${slash[2]}` : `${slash[1]}/${num}`;
+      if (empty) return signal?.type === "bollinger" ? `${num}-period` : signal?.type === "volume" ? `${num}-hour` : num;
+      // Days and weeks read as hours, so the new length says hours.
+      if (/\d\s*-?\s*(d|days?|w|weeks?)\b/i.test(span)) return `${num}-hour`;
+      return span.replace(/\d+/, num);
+    }
+    default: throw new Error(`No card value sits at ${path}`);
+  }
+}
+
 /** The clause to append for a value the trader never typed. */
 function appended(text: string, path: string, v: string, draft: ParseResult["draft"]): string {
   const key = path.slice(path.lastIndexOf("/") + 1);
@@ -139,7 +202,8 @@ function appended(text: string, path: string, v: string, draft: ParseResult["dra
     case "hours": clause = `sell after ${durationOr(v)}`; break;
     case "lookback_hours": clause = `over the last ${durationOr(v)}`; break;
     case "entry": clause = v.trim().toLowerCase().startsWith("buy") ? v.trim() : `buy ${v.trim()}`; break;
-    case "exits": case "period": clause = v.trim(); break;
+    case "exits": clause = /^(when|if|on|after|once)\b/i.test(v.trim()) ? `sell ${v.trim()}` : v.trim(); break;
+    case "period": clause = v.trim(); break;
     default: throw new Error(`No card value sits at ${path}`);
   }
   const body = text.replace(/[\s.,;:]+$/, "");
@@ -165,7 +229,12 @@ export function setValue(text: string, parsed: ParseResult, path: string, value:
   if (spans.length === 0) return appended(text, path, v, parsed.draft);
   let out = text;
   for (const sp of spans) {
-    const put = replacement(text, sp, path, v, parsed.draft);
+    const signal = path.startsWith("/signal");
+    const raw = signal ? signalReplacement(text, sp, path, v, parsed.draft) : replacement(text, sp, path, v, parsed.draft);
+    // A signal value going in where nothing was typed gets a space on each side it lacks.
+    const put = signal && sp.start === sp.end
+      ? `${/\S/.test(text.charAt(sp.start - 1)) ? " " : ""}${raw}${/[^\s,.;:!?]/.test(text.charAt(sp.start)) ? " " : ""}`
+      : raw;
     out = out.slice(0, sp.start) + (put.endsWith(" ") && text.charAt(sp.end) === " " ? put.trimEnd() : put) + out.slice(sp.end);
   }
   return out;

@@ -2,7 +2,7 @@
  * The strategy card: one plain sentence per rule, with every value editable. A value part carries the JSON pointer
  * it sets, so the card edits it through `setValue` and the sentence stays the single source of truth.
  */
-import { DEFAULT_PERIOD, type Defaulted, type Draft, type Exit, type LevelOp, type Portion } from "../core/strategy";
+import { DEFAULT_PERIOD, defaultExit, type Defaulted, type Draft, type Exit, type LevelOp, type Portion, type Side, type Signal } from "../core/strategy";
 import type { CardLine, CardPart } from "../core/parse";
 import { compactUsd, priceText, usdAmount, usdWholeAmount } from "../core/format";
 
@@ -96,6 +96,72 @@ function exitParts(e: Exit, n: number): CardPart[] {
   }
 }
 
+const sideText = (side: Side, trigger: "cross" | "state"): string => `${trigger === "cross" ? "crosses" : "is"} ${side}`;
+
+/**
+ * The words of a signal as the parser reads them back, for a sell the card fills in: "RSI 14 is above 70". Each is
+ * one clause, so it can follow "sell when".
+ */
+export function signalPhrase(signal: Signal): string {
+  switch (signal.type) {
+    case "rsi": return `RSI ${signal.length} ${sideText(signal.side, signal.trigger)} ${signal.level}`;
+    case "ma_cross": return `the ${signal.fast.length} ${signal.fast.kind.toUpperCase()} ${sideText(signal.side, signal.trigger)} the ${signal.slow.length} ${signal.slow.kind.toUpperCase()}`;
+    case "price_ma": return `the price ${sideText(signal.side, signal.trigger)} the ${signal.average.length} ${signal.average.kind.toUpperCase()}`;
+    case "bollinger": return `it touches the ${signal.band} ${signal.length}-period ${signal.mult}-sigma Bollinger band`;
+    case "macd": return `MACD ${signal.fast} ${signal.slow} ${signal.signal_length} crosses ${signal.side} its signal line`;
+    case "volume": return `volume is ${signal.mult}x its ${signal.length}-hour average`;
+    case "streak": return `${signal.count} ${signal.color} candles in a row`;
+  }
+}
+
+/**
+ * A signal as card parts under `p`. A sell shows the parameters it shares with the buy as plain text, since the
+ * sentence says them once, on the buy.
+ */
+function signalParts(signal: Signal, p: string, isAssumed: (path: string) => boolean, buy: Signal | null): CardPart[] {
+  const v = (t: string, key: string, shared = false): CardPart => (shared ? text(t) : value(t, `${p}/${key}`, isAssumed(`${p}/${key}`)));
+  const side = (t: string) => v(t, "side");
+  switch (signal.type) {
+    case "rsi": {
+      const same = buy?.type === "rsi" && buy.length === signal.length;
+      return [text(" when the RSI over "), v(String(signal.length), "length", same), text(" hours "), side(sideText(signal.side, signal.trigger)), text(" "), v(String(signal.level), "level")];
+    }
+    case "ma_cross": {
+      const same = buy?.type === "ma_cross" && buy.fast.length === signal.fast.length && buy.slow.length === signal.slow.length;
+      return [
+        text(` when the ${signal.fast.kind.toUpperCase()} over `), v(String(signal.fast.length), "fast/length", same), text(" hours "),
+        side(sideText(signal.side, signal.trigger)), text(` the ${signal.slow.kind.toUpperCase()} over `),
+        v(String(signal.slow.length), "slow/length", same), text(" hours"),
+      ];
+    }
+    case "price_ma": {
+      const same = buy?.type === "price_ma" && buy.average.length === signal.average.length;
+      return [
+        text(" when an hourly close "), side(sideText(signal.side, signal.trigger)), text(` the ${signal.average.kind.toUpperCase()} over `),
+        v(String(signal.average.length), "average/length", same), text(" hours"),
+      ];
+    }
+    case "bollinger": {
+      const same = buy?.type === "bollinger" && buy.length === signal.length && buy.mult === signal.mult;
+      return [
+        text(" when the price touches the "), v(signal.band, "band"), text(" Bollinger band of "),
+        v(String(signal.length), "length", same), text(" hours and "), v(String(signal.mult), "mult", same), text(" deviations"),
+      ];
+    }
+    case "macd": {
+      const same = buy?.type === "macd" && buy.fast === signal.fast && buy.slow === signal.slow && buy.signal_length === signal.signal_length;
+      return [
+        text(" when the MACD ("), v(String(signal.fast), "fast", same), text(", "), v(String(signal.slow), "slow", same), text(", "),
+        v(String(signal.signal_length), "signal_length", same), text(") "), side(`crosses ${signal.side}`), text(" its signal line"),
+      ];
+    }
+    case "volume":
+      return [text(" when an hour's volume passes "), v(`${signal.mult}x`, "mult"), text(" the average of the last "), v(String(signal.length), "length"), text(" hours")];
+    case "streak":
+      return [text(" after "), v(String(signal.count), "count"), text(" "), v(signal.color, "color"), text(signal.count === 1 ? " hour" : " hours in a row")];
+  }
+}
+
 /**
  * The card for a draft. `defaulted` is what `complete` fills, and `assumed` the pointers the parser filled on its
  * own, such as the 24-hour window behind "drops 20% from its high". Both show as defaults.
@@ -107,7 +173,9 @@ export function cardLines(draft: Draft, defaulted: readonly Defaulted[] = [], as
   const entry = draft.entry;
   const lines: CardLine[] = [{ role: "token", parts: [text("Trade "), value(draft.token ?? "which token?", "/token", false)] }];
   let entryParts: CardPart[];
-  if (entry === null) {
+  if (draft.signal !== null) {
+    entryParts = [text("Buy "), size, ...signalParts(draft.signal, "/signal", isAssumed, null)];
+  } else if (entry === null) {
     entryParts = [text("Buy "), size, text(" "), value("when?", "/entry", false)];
   } else {
     const start = [text("Buy "), size];
@@ -144,13 +212,18 @@ export function cardLines(draft: Draft, defaulted: readonly Defaulted[] = [], as
     }
   }
   lines.push({ role: "entry", parts: entryParts });
-  if (draft.exits.length === 0) {
-    lines.push({ role: "exit", parts: [text("Sell "), value("nothing yet", "/exits", isDefault("exits"))] });
+  const signal = draft.signal;
+  draft.signal_exits.forEach((x, n) => lines.push({ role: "exit", parts: [text("Sell everything"), ...signalParts(x, `/signal_exits/${n}`, isAssumed, signal)] }));
+  if (draft.exits.length === 0 && draft.signal_exits.length === 0) {
+    // A signal implies its own sell, such as the cross back. The card shows it as a default the trader can retype.
+    const implied = signal === null ? null : defaultExit(signal);
+    lines.push({ role: "exit", parts: implied === null ? [text("Sell "), value("nothing yet", "/exits", isDefault("exits"))] : [text("Sell everything "), value(`when ${signalPhrase(implied)}`, "/exits", isDefault("exits"))] });
   } else {
     draft.exits.forEach((e, n) => lines.push({ role: "exit", parts: exitParts(e, n) }));
   }
   if (entry?.type !== "schedule") {
-    lines.push({ role: "repeat", parts: [text("Repeat "), value(draft.repeat === null ? "once" : draft.repeat === "once" ? "once" : "every time", "/repeat", isDefault("repeat"))] });
+    const repeat = draft.repeat ?? (signal === null ? "once" : "every_time");
+    lines.push({ role: "repeat", parts: [text("Repeat "), value(repeat === "once" ? "once" : "every time", "/repeat", isDefault("repeat"))] });
   }
   const period = draft.period;
   const periodParts: CardPart[] = period === null

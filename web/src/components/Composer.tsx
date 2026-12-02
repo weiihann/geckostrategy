@@ -14,7 +14,7 @@ interface Segment {
 
 /** Which rule an exit span belongs to, so a take profit and a stop get their own tints. */
 function exitTone(draft: Draft, span: Span): "tp" | "stop" | "time" {
-  const m = /\/exits\/(\d+)/.exec(span.path ?? "");
+  const m = /^\/exits\/(\d+)/.exec(span.path ?? "");
   const x = m ? draft.exits[Number(m[1])] : undefined;
   if (!x) return "tp";
   if (x.type === "loss_pct" || x.type === "trailing_pct" || x.type === "after_hours") return x.type === "after_hours" ? "time" : "stop";
@@ -42,11 +42,11 @@ export function segments(text: string, parsed: ParseResult): Segment[] {
 }
 
 export function statusText(parsed: ParseResult, canRun: boolean): string {
-  if (!parsed.draft.token && parsed.draft.entry === null) return "";
+  if (!parsed.draft.token && parsed.draft.entry === null && parsed.draft.signal === null) return "";
   if (parsed.refusals.length > 0) return "Can't read part of this";
   for (const q of parsed.questions) return q;
   if (!canRun) return "Needs a token and a trigger";
-  const rules = 1 + parsed.draft.exits.length + (parsed.draft.repeat !== null ? 1 : 0) + (parsed.draft.period !== null ? 1 : 0);
+  const rules = 1 + parsed.draft.exits.length + parsed.draft.signal_exits.length + (parsed.draft.repeat !== null ? 1 : 0) + (parsed.draft.period !== null ? 1 : 0);
   return `Read ${int(rules)} rule${rules === 1 ? "" : "s"}`;
 }
 
