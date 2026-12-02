@@ -69,6 +69,8 @@ export interface PoolComposition {
   baseToken: TokenAddress;
   dex: string;
   createdAt: number;
+  /** As CoinGecko names the pool, for example "$WIF / SOL". Null when the API has no name. */
+  name: string | null;
   feePercent: number | null;
   /** Base and quote token balances in the pool, in token units. Quote is SOL on PumpSwap. */
   baseBalance: number;
@@ -86,7 +88,7 @@ const poolCompositionSchema: z.ZodType<PoolComposition> = z
       attributes: z.looseObject({
         address: poolId,
         pool_created_at: isoMs,
-        pool_fee_percentage: z.string().nullable(),
+        name: z.string().nullish(),
         base_token_balance: z.string(),
         quote_token_balance: z.string(),
         base_token_price_usd: z.string().nullable(),
@@ -102,6 +104,7 @@ const poolCompositionSchema: z.ZodType<PoolComposition> = z
     pool: r.attributes.address,
     baseToken: tokenRelation.parse(r.relationships.base_token.data.id),
     dex: r.relationships.dex.data.id,
+    name: r.attributes.name ?? null,
     createdAt: r.attributes.pool_created_at,
     feePercent:
       r.attributes.pool_fee_percentage === null ? null : Number(r.attributes.pool_fee_percentage),
@@ -561,4 +564,180 @@ export function walletPnl(client: CoinGeckoClient, args: { wallet: WalletAddress
 /** Parses a base58 string into a wallet address, for CLI and request boundaries. */
 export function parseWallet(input: string): WalletAddress {
   return walletId.parse(input.trim());
+}
+
+// ---------- Tokens and search ---------- |
+
+/** A number the API writes as a string, or null when it has no figure or omits the field. */
+const optNum = z
+  .string()
+  .nullish()
+  .transform((s): number | null => (s === null || s === undefined ? null : Number(s)))
+  .pipe(z.number().nullable());
+
+/** What the token endpoint says about one token. Supply is the API's normalized figure, in whole tokens. */
+export interface TokenDetail {
+  token: TokenAddress;
+  name: string;
+  /** As the API writes it, with a leading `$` on most memecoins. */
+  symbol: string;
+  image: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  totalSupply: number | null;
+  /** The token's pools, deepest first as the API ranks them. Ids are `solana_<address>`. */
+  topPools: PoolAddress[];
+  /** CoinGecko's own listing. A token with the same symbol and no listing is an imitation with a thin market. */
+  coingeckoCoinId: string | null;
+}
+
+const poolRelation = z
+  .string()
+  .regex(new RegExp(`^solana_${BASE58}$`))
+  .transform((id) => poolId.parse(id.slice(7)));
+
+const tokenData: z.ZodType<TokenDetail> = z
+  .looseObject({
+    attributes: z.looseObject({
+      address: tokenId,
+      name: z.string().min(1),
+      symbol: z.string().min(1),
+      image_url: z.string().nullish(),
+      coingecko_coin_id: z.string().nullish(),
+      price_usd: optNum,
+      market_cap_usd: optNum,
+      normalized_total_supply: optNum,
+    }),
+    relationships: z.looseObject({ top_pools: z.looseObject({ data: z.array(z.looseObject({ id: z.string() })) }).optional() }).optional(),
+  })
+  .transform((r) => ({
+    token: r.attributes.address,
+    name: r.attributes.name,
+    symbol: r.attributes.symbol,
+    image: r.attributes.image_url ?? null,
+    coingeckoCoinId: r.attributes.coingecko_coin_id ?? null,
+    priceUsd: r.attributes.price_usd,
+    marketCapUsd: r.attributes.market_cap_usd,
+    totalSupply: r.attributes.normalized_total_supply,
+    topPools: (r.relationships?.top_pools?.data ?? []).flatMap((p) => {
+      const pool = poolRelation.safeParse(p.id);
+      return pool.success ? [pool.data] : [];
+    }),
+  }));
+
+/** `/onchain/networks/solana/tokens/{address}`: name, symbol, image, price, market cap and supply. */
+export function tokenDetail(client: CoinGeckoClient, args: { token: TokenAddress }): Promise<ApiResult<TokenDetail>> {
+  return call(client, `${SOL}/tokens/${args.token}`, {}, z.looseObject({ data: tokenData }).transform((r) => r.data));
+}
+
+/** Most tokens one multi request may name. */
+export const TOKENS_PER_MULTI = 30;
+
+/**
+ * `/onchain/networks/solana/tokens/multi/{addresses}`: up to 30 tokens for one credit. A token the API does not know,
+ * or answers with a row that does not parse, is left out rather than failing the others.
+ */
+export function tokenDetails(client: CoinGeckoClient, args: { tokens: readonly TokenAddress[] }): Promise<ApiResult<TokenDetail[]>> {
+  if (args.tokens.length > TOKENS_PER_MULTI) throw new Error(`At most ${TOKENS_PER_MULTI} tokens per request, got ${args.tokens.length}`);
+  const page = z.looseObject({ data: z.array(z.unknown()) }).transform((r) =>
+    r.data.flatMap((row) => {
+      const token = tokenData.safeParse(row);
+      return token.success ? [token.data] : [];
+    }),
+  );
+  return call(client, `${SOL}/tokens/multi/${args.tokens.join(",")}`, {}, page);
+}
+
+/** One pool from the pool search. The base token's symbol and name are not in the answer; `tokenDetail` has them. */
+export interface SearchPool {
+  pool: PoolAddress;
+  baseToken: TokenAddress;
+  dex: string;
+  /** As CoinGecko names it, for example "$WIF / SOL" next to "WIFE / SOL" for the query WIF. */
+  name: string;
+  createdAt: number;
+  reserveUsd: number | null;
+  /** 24-hour volume in USD. A pool with a large reserve and no volume is not a market. */
+  volumeUsd24h: number | null;
+}
+
+const searchPoolSchema: z.ZodType<SearchPool> = z
+  .looseObject({
+    attributes: z.looseObject({
+      address: poolId,
+      name: z.string().min(1),
+      pool_created_at: isoMs,
+      reserve_in_usd: optNum,
+      volume_usd: z.looseObject({ h24: optNum }).nullish(),
+      base_token_price_usd: optNum,
+    }),
+    relationships: z.looseObject({ base_token: relation, dex: relation }),
+  })
+  .transform((r) => ({
+    pool: r.attributes.address,
+    baseToken: tokenRelation.parse(r.relationships.base_token.data.id),
+    dex: r.relationships.dex.data.id,
+    name: r.attributes.name,
+    createdAt: r.attributes.pool_created_at,
+    reserveUsd: r.attributes.reserve_in_usd,
+    volumeUsd24h: r.attributes.volume_usd?.h24 ?? null,
+    priceUsd: r.attributes.base_token_price_usd,
+  }));
+
+const searchPage = z.looseObject({ data: z.array(searchPoolSchema) }).transform((p) => p.data);
+
+/** `/onchain/search/pools` on Solana: up to 20 pools, with the near-miss symbols a trader has to tell apart. */
+export function searchPools(client: CoinGeckoClient, args: { query: string }): Promise<ApiResult<SearchPool[]>> {
+  return call(client, "/onchain/search/pools", { network: "solana", query: args.query }, searchPage);
+}
+
+/** A range of candles and whether the walk back reached its start. `complete` is false when `maxPages` cut it short or a page failed. */
+export interface CandleRange {
+  candles: Candle[];
+  complete: boolean;
+}
+
+/**
+ * Every candle of one pool with `from <= ts < to`, oldest first, walking `before_timestamp` back a page at a time.
+ * The candle holding `to` is left out, so a range that ends inside an hour never carries a half-finished candle.
+ */
+export async function poolOhlcvBetween(
+  client: CoinGeckoClient,
+  args: {
+    pool: PoolAddress;
+    timeframe: Timeframe;
+    currency: Currency;
+    /** Unix seconds, inclusive. */
+    from: number;
+    /** Unix seconds, exclusive. */
+    to: number;
+    maxPages: number;
+  },
+): Promise<ApiResult<CandleRange>> {
+  const byTs = new Map<number, Candle>();
+  let before = Math.floor(args.to) - 1;
+  let complete = false;
+  let failed = false;
+  for (let page = 0; page < args.maxPages && !complete; page++) {
+    const r = await poolOhlcv(client, {
+      pool: args.pool,
+      timeframe: args.timeframe,
+      currency: args.currency,
+      beforeTimestamp: before,
+      limit: 1000,
+    });
+    if (r.kind === "error") {
+      if (page === 0) return r;
+      failed = true;
+      break;
+    }
+    for (const c of r.data) if (c[0] >= args.from && c[0] < args.to) byTs.set(c[0], c);
+    // A short page reaches back to the pool's first candle, so there is nothing older to ask for.
+    if (r.data.length < 1000) complete = true;
+    const oldest = Math.min(...r.data.map((c) => c[0]));
+    if (oldest <= args.from) complete = true;
+    before = oldest - 1;
+  }
+  const candles = [...byTs.values()].sort((a, b) => a[0] - b[0]);
+  return { kind: "ok", data: { candles, complete: complete && !failed } };
 }

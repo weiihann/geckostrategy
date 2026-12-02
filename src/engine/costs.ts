@@ -4,8 +4,9 @@
  * Two methods, chosen per intent by what the caller has:
  * - `pool_trades`: the pool's own trades in the 15 minutes before the intent. Day-1 model, ported: a least-squares
  *   fit of depth and fee from consecutive trades, fills against 0.85 of the fitted depth, and refusals when the fit is
- *   unusable, when fewer than 3 sellers traded, or when the order is over 5% of the depth.
+ *   unusable or when fewer than 3 sellers traded.
  * - `liquidity`: constant-product impact on half the pool's liquidity per side.
+ * Both refuse an order over 5% of the depth they price against.
  *
  * Both share the swap arithmetic, in USD per token:
  * - A buy of N USD pays feeUsd and swaps the rest at avgPrice, so tokens = (N - feeUsd) / avgPrice and
@@ -103,6 +104,10 @@ function swap(
   impact: ImpactMethod,
 ): Quote {
   const market = intent.marketPrice;
+  const sizeUsd = "usd" in amount ? amount.usd : amount.tokens * market;
+  if (sizeUsd > MAX_ORDER_SHARE * depthUsd) {
+    return { kind: "refused", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
+  }
   if ("usd" in amount) {
     const feeUsd = amount.usd * feeRate;
     const net = amount.usd - feeUsd;
@@ -118,7 +123,6 @@ function swap(
 function fromTrades(
   intent: Intent,
   amount: { readonly usd: number } | { readonly tokens: number },
-  sizeUsd: number,
   feeRate: number,
   trades: readonly PoolTrade[],
 ): Quote {
@@ -144,9 +148,6 @@ function fromTrades(
   // The last trade's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
   const midSol = execPrice(last) / (1 + feeRate * side(last));
   const depthUsd = ((fit.depth * DEPTH_FACTOR) * intent.marketPrice) / midSol;
-  if (sizeUsd > MAX_ORDER_SHARE * depthUsd) {
-    return { kind: "refused", text: `The order is over 5% of the pool's depth (${compactUsd(depthUsd)}).` };
-  }
   return swap(intent, amount, feeRate, depthUsd, { method: "pool_trades", trades: sorted.length });
 }
 
@@ -155,9 +156,8 @@ export function makeQuote(input: QuoteInput): QuoteFn {
   const feeRate = (input.feeBps ?? DEFAULT_FEE_BPS) / 10_000;
   const { liquidityUsd, trades } = input;
   return (intent, amount) => {
-    const sizeUsd = "usd" in amount ? amount.usd : amount.tokens * intent.marketPrice;
     const near = trades?.get(intent.ts);
-    if (near !== undefined && near.length > 0) return fromTrades(intent, amount, sizeUsd, feeRate, near);
+    if (near !== undefined && near.length > 0) return fromTrades(intent, amount, feeRate, near);
     if (liquidityUsd === null || liquidityUsd <= 0) {
       return { kind: "refused", text: "The pool has no liquidity to price this order against." };
     }

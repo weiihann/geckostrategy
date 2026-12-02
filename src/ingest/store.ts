@@ -231,3 +231,44 @@ export function openStore(path: string): Store {
     close: () => db.close(),
   };
 }
+
+/** A pool the hourly recorder wrote down, with the reserve in USD it saw when it first listed the pool. */
+export interface RecordedPool extends Pool {
+  reserveUsdAtSeen: number | null;
+}
+
+const recordedWithReserve = z
+  .object({
+    pool: poolAddress,
+    base_token: tokenAddress,
+    dex: z.string().min(1),
+    created_at: z.number(),
+    reserve_usd_at_seen: z.number().nullable(),
+  })
+  .transform((r) => ({
+    pool: r.pool,
+    token: r.base_token,
+    dex: r.dex,
+    createdAt: r.created_at,
+    source: "recorded" as const,
+    reserveUsdAtSeen: r.reserve_usd_at_seen,
+  }));
+
+/**
+ * Every pool the hourly recorder wrote down with `created_at` in [from, to), oldest first, read without writing to
+ * the cache file. Empty when the recorder never ran. The reserve is the one seen minutes after creation, so it is
+ * the liquidity a launch fill met, not the pool's liquidity today.
+ */
+export function recordedPools(path: string, from: number, to: number): RecordedPool[] {
+  const db = new Database(path, { readonly: true });
+  try {
+    const tables = db.prepare<{ n: number }, []>("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'recorded_pools'");
+    if ((tables.get()?.n ?? 0) === 0) return [];
+    const rows = db
+      .prepare("SELECT pool, base_token, dex, created_at, reserve_usd_at_seen FROM recorded_pools WHERE created_at >= ? AND created_at < ? ORDER BY created_at, pool")
+      .all(from, to);
+    return z.array(recordedWithReserve).parse(rows);
+  } finally {
+    db.close();
+  }
+}

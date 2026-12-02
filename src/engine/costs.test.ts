@@ -38,25 +38,37 @@ function trades(depthSol: number, count: number, sellers: number): { readonly ro
 }
 
 describe("makeQuote on liquidity", () => {
-  // $19,800 of liquidity is $9,900 a side. At 100 bps, $1,000 pays $10 and swaps $990, which moves the price 10%.
-  const quote = makeQuote({ feeBps: 100, liquidityUsd: 19_800 });
-
-  test("a buy pays the fee, then swaps the rest at the constant-product price", () => {
-    expect(quote(intent("buy", 1), { usd: 1000 })).toEqual({
+  // $52,000 of liquidity is $26,000 a side, so swapping $1,040 moves the price 4%.
+  test("a buy swaps at the constant-product price: $1,040 buys 1,000 tokens at $1.04", () => {
+    expect(makeQuote({ feeBps: 0, liquidityUsd: 52_000 })(intent("buy", 1), { usd: 1040 })).toEqual({
       kind: "filled",
-      avgPrice: 1.1,
-      feeUsd: 10,
-      impactUsd: expect.closeTo(90, 9),
-      impact: { method: "liquidity", liquidityUsd: 19_800 },
+      avgPrice: 1.04,
+      feeUsd: 0,
+      impactUsd: expect.closeTo(40, 9),
+      impact: { method: "liquidity", liquidityUsd: 52_000 },
     });
   });
 
-  test("a sell returns tokens times the average price, less the fee", () => {
-    const q = quote(intent("sell", 1.1), { tokens: 900 });
+  test("a buy pays the fee first and swaps the rest", () => {
+    const q = makeQuote({ feeBps: 100, liquidityUsd: 52_000 })(intent("buy", 1), { usd: 1000 });
+    if (q.kind !== "filled") throw new Error("expected a fill");
+    expect(q.feeUsd).toBe(10);
+    expect(q.avgPrice).toBeCloseTo(1 + 990 / 26_000, 12);
+  });
+
+  test("a sell returns tokens times the average price, less the fee: 1,000 tokens at $1.04 get $1 each, $990 after 1%", () => {
+    const q = makeQuote({ feeBps: 100, liquidityUsd: 52_000 })(intent("sell", 1.04), { tokens: 1000 });
     if (q.kind !== "filled") throw new Error("expected a fill");
     expect(q.avgPrice).toBeCloseTo(1, 12);
-    expect(900 * q.avgPrice - q.feeUsd).toBeCloseTo(891, 9);
-    expect(q.impactUsd).toBeCloseTo(90, 9);
+    expect(1000 * q.avgPrice - q.feeUsd).toBeCloseTo(990, 9);
+    expect(q.impactUsd).toBeCloseTo(40, 9);
+  });
+
+  test("refuses an order over 5% of the depth on one side", () => {
+    const quote = makeQuote({ feeBps: 0, liquidityUsd: 52_000 });
+    expect(quote(intent("buy", 1), { usd: 1300 }).kind).toBe("filled");
+    expect(quote(intent("buy", 1), { usd: 1301 })).toEqual({ kind: "refused", text: "The order is over 5% of the pool's depth ($26k)." });
+    expect(quote(intent("sell", 1.3), { tokens: 1001 }).kind).toBe("refused");
   });
 
   test("no fee for the pool charges 25 bps", () => {

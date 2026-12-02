@@ -1,6 +1,6 @@
 import type { Progress } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, StressOutcome, TokenCandidate } from "../../../src/core/result";
-import type { Defaulted, Period, Strategy } from "../../../src/core/strategy";
+import type { Defaulted, Period, Size, Strategy } from "../../../src/core/strategy";
 
 /**
  * Where the web app gets tokens, prices and runs. The demo source runs the engine in the browser on CoinGecko candles
@@ -20,5 +20,12 @@ export interface DataSource {
   ): Promise<RunOutcome>;
   /** A run made earlier, for share links. Null when unknown. */
   getRun(id: string): Promise<RunResult | null>;
-  stress(runId: string, onProgress: (progress: Progress) => void): Promise<StressOutcome>;
+  /**
+   * Reruns the stored run's rule on the stress universe at `size`. Most fresh launches are too thin for a large order,
+   * so the panel offers smaller sizes and the result says how many pools each size could fill.
+   */
+  stress(
+    request: { readonly runId: string; readonly size: Size },
+    onProgress: (progress: Progress) => void,
+  ): Promise<StressOutcome>;
 }

@@ -127,13 +127,13 @@ describe("ledger", () => {
   });
 
   test("hold buys at the first close and sells at the last close through the same pool", () => {
-    // $1,000 at 100 bps into $19,800 of liquidity: $10 fee, $990 swapped against $9,900 a side, 900 tokens at $1.10.
-    // Selling 900 tokens at $1.10 gets $1 each against the same side: $900, less $9, is $891 back on $1,000.
-    const s = strategy({ type: "at_start" }, []);
-    const l = books(s, market(hours([candle(1, 1.1, 1, 1), candle(1, 1.1, 1, 1.1)])), makeQuote({ feeBps: 100, liquidityUsd: 19_800 }));
-    expect(l.metrics.holdPct).toBeCloseTo(-10.9, 9);
-    expect(l.metrics.impactUsd).toBeCloseTo(90, 9);
-    // The strategy holds the same 900 tokens and marks them at $1.10 without selling.
-    expect(l.trades[0]?.valueUsd).toBeCloseTo(990, 9);
+    // $1,040 into $52,000 of liquidity, $26,000 a side, buys 1,000 tokens at $1.04 when the first candle closes at $1.
+    // Selling 1,000 tokens at the last close of $1.04 gets $1 each against the same side: $1,000 back on $1,040.
+    const s = strategy({ type: "at_start" }, [], { size: { amount: 1040, currency: "USD" } });
+    const l = books(s, market(hours([candle(1, 1.1, 1, 1), candle(1, 1.1, 1, 1.04)])), makeQuote({ feeBps: 0, liquidityUsd: 52_000 }));
+    expect(l.metrics.holdPct).toBeCloseTo((-40 / 1040) * 100, 9);
+    expect(l.metrics.impactUsd).toBeCloseTo(40, 9);
+    // The strategy holds the same 1,000 tokens and marks them at $1.04 without selling.
+    expect(l.trades[0]?.valueUsd).toBeCloseTo(1040, 9);
   });
 });
