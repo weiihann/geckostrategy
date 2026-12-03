@@ -69,16 +69,3 @@ export function levelsOf(strategy: Drawable, ctx: LevelContext): Level[] {
   }
   return out.sort((a, b) => a.usd - b.usd);
 }
-
-export function undrawn(strategy: Drawable, ctx: LevelContext): string[] {
-  const out: string[] = [];
-  const e = strategy.entry;
-  if (e?.type === "market_cap" && ctx.supply === null) out.push(`a ${compactUsd(e.usd)} market cap entry`);
-  for (const x of strategy.exits) {
-    if (x.type === "market_cap" && ctx.supply === null) out.push(`a ${compactUsd(x.usd)} market cap exit`);
-    else if ((x.type === "gain_pct" || x.type === "loss_pct") && ctx.entryPrice === null) out.push(`a ${x.type === "gain_pct" ? "gain" : "loss"} of ${x.pct}%`);
-    else if (x.type === "trailing_pct") out.push(`the ${x.pct}% trailing stop`);
-    else if (x.type === "after_hours") out.push(`the sale after ${x.hours} hours`);
-  }
-  return out;
-}

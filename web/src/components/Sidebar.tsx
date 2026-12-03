@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { PanelLeftClose, Plus, Trash2 } from "lucide-react";
 import { pct } from "../../../src/core/format";
 import type { HistoryEntry } from "../history";
 import { Logo } from "../Logo";
@@ -19,7 +19,7 @@ export function Sidebar({ entries, activeId, openingId, open, onClose, onNew, on
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && window.matchMedia("(max-width: 900px)").matches) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -28,7 +28,8 @@ export function Sidebar({ entries, activeId, openingId, open, onClose, onNew, on
   return (
     <>
       {open && <div className="sb-scrim" aria-hidden="true" onClick={onClose} />}
-      <aside className={open ? "sidebar open" : "sidebar"} aria-label="Past runs">
+      <aside className={open ? "sidebar open" : "sidebar"} aria-label="Past runs" aria-hidden={!open}>
+        <div className="sb-inner">
         <div className="sb-head">
           <a
             className="brand"
@@ -41,8 +42,8 @@ export function Sidebar({ entries, activeId, openingId, open, onClose, onNew, on
             <Logo size={20} />
             <span className="wordmark"><b>Gecko</b>Strategy</span>
           </a>
-          <button type="button" className="sb-close" aria-label="Close sidebar" onClick={onClose}>
-            <X size={16} aria-hidden="true" />
+          <button type="button" className="sb-close" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={onClose}>
+            <PanelLeftClose size={16} aria-hidden="true" />
           </button>
         </div>
         <div className="sb-act">
@@ -96,6 +97,7 @@ export function Sidebar({ entries, activeId, openingId, open, onClose, onNew, on
               </ul>
             </>
           )}
+        </div>
         </div>
       </aside>
     </>

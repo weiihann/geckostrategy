@@ -26,6 +26,24 @@ const PLACEHOLDER = "What trading idea should we test?";
 const MISSING_NOTICE = "That run is no longer available and was removed from history.";
 const DEMO_NOTE = "The demo runs the real engine in this browser on CoinGecko candles bundled at build time, for a fixed set of tokens.";
 const SEARCH_DEBOUNCE_MS = 400;
+const SIDEBAR_KEY = "gs.sidebar";
+
+function readSidebarPref(): boolean {
+  if (typeof window === "undefined") return true;
+  if (window.matchMedia("(max-width: 900px)").matches) return false;
+  try {
+    const saved = window.localStorage.getItem(SIDEBAR_KEY);
+    if (saved === "closed") return false;
+    if (saved === "open") return true;
+  } catch {}
+  return true;
+}
+
+function writeSidebarPref(open: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_KEY, open ? "open" : "closed");
+  } catch {}
+}
 
 const ERROR_COPY: Record<RunError["code"], (e: RunError) => string> = {
   token_not_found: (e) => e.message,
@@ -55,7 +73,7 @@ function Header({
       <button
         type="button"
         className="sb-toggle"
-        aria-label="Open past runs"
+        aria-label={sidebarOpen ? "Collapse sidebar" : "Open past runs"}
         aria-expanded={sidebarOpen}
         onClick={onToggleSidebar}
       >
@@ -114,7 +132,7 @@ interface Props {
 export function App({ source, restored, missingRunId = null }: Props) {
   const [entries, setEntries] = useState<readonly HistoryEntry[]>(() => readHistory(source.kind));
   const [notice, setNotice] = useState<string | null>(missingRunId ? MISSING_NOTICE : null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarPref);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
   const openToken = useRef(0);
@@ -231,7 +249,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
 
   useEffect(() => {
     const onPopState = () => {
-      setSidebarOpen(false);
+      if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
       void reopenFromSearch(location.search, "pop");
     };
     window.addEventListener("popstate", onPopState);
@@ -241,7 +259,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const onNewStrategy = useCallback(() => {
     openToken.current += 1;
     setOpeningId(null);
-    setSidebarOpen(false);
+    if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
     setDrawer(false);
     setNotice(null);
     lab.reset();
@@ -251,7 +269,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
 
   const onSelectEntry = useCallback(
     (entry: HistoryEntry) => {
-      setSidebarOpen(false);
+      if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
       const url = labUrl(entry.runId, entry.say);
       if (lab.current?.result.id === entry.runId && lab.run.status === "idle") {
         if (`${location.pathname}${location.search}` !== url) history.pushState(null, "", url);
@@ -315,13 +333,23 @@ export function App({ source, restored, missingRunId = null }: Props) {
 
   const jupiter = useMemo(() => (lab.current ? planJupiter(lab.current.result.plan, planContextOf(lab.current.result)) : null), [lab.current]);
   const closeDrawer = useCallback(() => setDrawer(false), []);
-  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+  const setSidebar = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    setSidebarOpen((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (typeof window !== "undefined" && !window.matchMedia("(max-width: 900px)").matches) {
+        writeSidebarPref(resolved);
+      }
+      return resolved;
+    });
+  }, []);
+  const closeSidebar = useCallback(() => setSidebar(false), [setSidebar]);
+  const toggleSidebar = useCallback(() => setSidebar((v) => !v), [setSidebar]);
 
   const tested = lab.current !== null && lab.current.text === lab.text;
   const activeId = lab.current?.result.id ?? null;
 
   return (
-    <div className="shell" data-phase={phase}>
+    <div className="shell" data-phase={phase} data-sidebar={sidebarOpen ? "open" : "closed"}>
       <Sidebar
         entries={entries}
         activeId={activeId}
@@ -337,7 +365,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
           kind={source.kind}
           home={home}
           sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          onToggleSidebar={toggleSidebar}
           onNew={onNewStrategy}
         />
         <main className="page">
