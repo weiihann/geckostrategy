@@ -31,6 +31,7 @@ export function SageDisclosure({ onPick }: { readonly onPick: (idea: SageIdea) =
           </button>
         ))}
       </div>
+      <ConnectAgent />
     </div>
   );
 }

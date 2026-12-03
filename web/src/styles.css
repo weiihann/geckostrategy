@@ -574,6 +574,28 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
   transition: border-color .15s, background .15s, color .15s;
 }
 .sage-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.sage-foot .connect { margin-top: 4px; }
+.shell[data-sage="on"] .connect-btn:not(.inline) {
+  color: var(--ink-2);
+  transition: color .15s, background .15s, box-shadow .15s;
+}
+.shell[data-sage="on"] .connect-btn:not(.inline) svg { color: var(--accent); }
+.shell[data-sage="on"] .connect-btn:not(.inline):hover,
+.shell[data-sage="on"] .connect-btn:not(.inline)[data-open="true"] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, .32);
+}
+.shell[data-sage="on"] .connect-pop {
+  background: var(--well);
+  border-color: var(--line-2);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .58), 0 0 0 1px rgba(52, 211, 153, .1);
+}
+.shell[data-sage="on"] .cx-label { color: var(--ink-2); }
+.shell[data-sage="on"] .cx-field { background: var(--stage); border-color: var(--line); }
+.shell[data-sage="on"] .cx-field code { color: #d1fae5; }
+.shell[data-sage="on"] .cx-copy { background: var(--surface); border-color: var(--line-2); color: var(--ink-2); }
+.shell[data-sage="on"] .cx-copy:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 
 .sage-nomatch {
   margin-top: 14px; padding: 14px 16px; border-radius: var(--r);
