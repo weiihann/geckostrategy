@@ -299,7 +299,7 @@ export async function handleMcp(request: Request, client: McpClient): Promise<Re
     "test_cohort",
     {
       description:
-        "Tests a stored run's plan on a cohort of about 20 other Solana tokens and returns the returns across them: the median, how many beat holding, the best and worst, how many pools died in the period, and the survivorship gap between the survivors and all tokens. Dead pools are looked for on purpose, and the answer says how the tokens were chosen and what CoinGecko's lists cannot see. The plan must move to other tokens: percent rules, indicator templates and programs do, fixed prices and market caps do not. Rows time fills to the hour and price impact on the depth each pool showed at the period's start. Takes a run slot and spends up to 120 credits on a cold cache.",
+        "Tests a stored run's plan on about 10 other Solana tokens that CoinGecko files under the trader's token's own category, such as Solana Meme, and on the dead pools of the same kind it looks for on purpose. Returns the returns across them: the median, how many beat holding, the best and worst, how many pools died in the period, and the survivorship gap between the survivors and all tokens. The answer names the category and says what CoinGecko's lists cannot see. The plan must move to other tokens: percent rules, indicator templates and programs do, fixed prices and market caps do not. Rows time fills to the hour and price impact on the depth each pool showed at the period's start. Takes a run slot and spends up to 120 credits on a cold cache.",
       inputSchema: { run_id: z.string().trim().min(1).max(64).describe("The run_id run_program returned.") },
     },
     async ({ run_id }, extra) => {

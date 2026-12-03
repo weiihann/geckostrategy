@@ -36,7 +36,7 @@ export function planOn(plan: Plan, symbol: string): Plan {
   return plan.kind === "rule" ? { ...plan, strategy: { ...plan.strategy, token: symbol } } : { ...plan, script: { ...plan.script, token: symbol } };
 }
 
-/** Where a token came from: the trader's own, or one of CoinGecko's lists, or the demo's bundle. */
+/** Where a token came from: the trader's own, a member of its CoinGecko category that still trades (`traded`), a pool with almost nothing in it today (`empty`), or the demo's bundle. */
 export type CohortOrigin = "own" | "traded" | "empty" | "bundled";
 
 export interface CohortToken {

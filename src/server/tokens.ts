@@ -1,12 +1,13 @@
 /**
  * Token search for the picker. Each candidate is one token, priced from its deepest Solana pool in the token's own
  * pool list: a search answer holds only the pools whose names match the query, so the deepest can be missing from it.
+ * The survivorship check takes each peer's pool the same way.
  */
 import type { TokenCandidate } from "../core/result";
+import type { CoinGeckoGet } from "../ingest/client";
 import { allTokenDetails, searchPools, tokenAddress, tokenDetail, tokenPools, type SearchPool, type TokenAddress, type TokenDetail } from "../ingest/coingecko";
 import type { ServerDeps } from "./deps";
 import { must } from "./market";
-
 /** Search answers and token pages move slowly; ten minutes keeps typing cheap. */
 const SEARCH_MAX_AGE_MS = 10 * 60_000;
 /** Tokens whose own pool lists are read per search, one credit each. */
@@ -15,8 +16,12 @@ const MAX_CANDIDATES = 6;
 const bare = (symbol: string) => symbol.trim().replace(/^\$/, "").toUpperCase();
 const byLiquidity = (a: { reserveUsd: number | null }, b: { reserveUsd: number | null }) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1);
 
-async function deepestPool(deps: ServerDeps, token: TokenAddress): Promise<SearchPool | null> {
-  const pools = must(await tokenPools(deps.api, { token }, { maxAgeMs: SEARCH_MAX_AGE_MS }), "the token's pools");
+/**
+ * The pool that prices a token: the deepest Solana pool where it is the base token. Null when it has none. Search
+ * answers are cut to name matches, so the picker reads the token's own pool list for it.
+ */
+export async function deepestPool(api: CoinGeckoGet, token: TokenAddress): Promise<SearchPool | null> {
+  const pools = must(await tokenPools(api, { token }, { maxAgeMs: SEARCH_MAX_AGE_MS }), "the token's pools");
   // A pool where the token is the quote prices the other token, so it never stands in for this one.
   return pools.filter((p) => p.baseToken === token).sort(byLiquidity)[0] ?? null;
 }
@@ -61,7 +66,7 @@ export async function searchTokens(deps: ServerDeps, query: string): Promise<Tok
     const token = await tokenDetail(deps.api, { token: mint.data }, { maxAgeMs: SEARCH_MAX_AGE_MS });
     if (token.kind === "error" && token.status === 404) return [];
     const detail = must(token, "the token");
-    const pool = await deepestPool(deps, mint.data);
+    const pool = await deepestPool(deps.api, mint.data);
     return pool === null ? [] : [hit(detail, pool)];
   }
 
@@ -74,7 +79,7 @@ export async function searchTokens(deps: ServerDeps, query: string): Promise<Tok
   const picked = [...details.values()]
     .sort((a, b) => rank(b) - rank(a) || (seen.get(b.token) ?? -1) - (seen.get(a.token) ?? -1))
     .slice(0, MAX_CANDIDATES);
-  const found = await Promise.all(picked.map(async (token) => ({ token, pool: await deepestPool(deps, token.token) })));
+  const found = await Promise.all(picked.map(async (token) => ({ token, pool: await deepestPool(deps.api, token.token) })));
   return found
     .flatMap(({ token, pool }) => (pool === null ? [] : [{ rank: rank(token), hit: hit(token, pool) }]))
     .sort((a, b) => b.rank - a.rank || (b.hit.candidate.pool.liquidityUsd ?? -1) - (a.hit.candidate.pool.liquidityUsd ?? -1))

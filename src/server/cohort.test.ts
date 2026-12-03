@@ -9,10 +9,11 @@ import { parseStrategy } from "../parse";
 import { completePlan } from "../script/templates";
 import { CohortResponseSchema } from "../../web/src/data/wire";
 import { createApp } from "./app";
-import { APPROX, checkCohort, LIMITS, MIN_COHORT } from "./cohort";
+import { APPROX, checkCohort, LIMITS } from "./cohort";
 import type { ServerDeps } from "./deps";
-import { fixtureDeps, ohlcvBody, poolBody, tokenData, tradesFrom } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, tokenData, tradesFrom } from "./fixture";
 import { DEFAULT_LIMITS } from "./limits";
+import { CONCURRENCY } from "./market";
 import { runPlan } from "./run";
 
 const HOUR = 3_600;
@@ -37,23 +38,41 @@ interface Spec {
   readonly volume: number;
   /** Days after T0 that the pool was created. Negative is before the candles. */
   readonly createdDay: number;
-  /** What CoinGecko files the token under. */
+  /** What GeckoTerminal files the token under. */
   readonly categories: readonly string[];
   /** Every candle sits at $1, as a stablecoin's does. */
   readonly flat: boolean;
+  /** The coin CoinGecko lists the token as, or null when it lists none. */
+  readonly coin: string | null;
+  /** What CoinGecko files that coin under. */
+  readonly coinCategories: readonly string[];
+  /** The chain CoinGecko gives the coin's contract on. Only a Solana contract makes it a peer. */
+  readonly chain: string;
+  /** Whether the token's own pool list holds its pool. */
+  readonly pools: boolean;
 }
 
 interface World {
   readonly days: number;
   readonly specs: readonly Spec[];
-  /** The most-traded list, in its order. */
-  readonly traded: readonly PoolAddress[];
+  /** CoinGecko's categories, name to id. */
+  readonly categories: Readonly<Record<string, string>>;
+  /** The members of each category id in CoinGecko's order, largest first, as coin ids. */
+  readonly members: Readonly<Record<string, readonly string[]>>;
   /** The list of pools with under $1,000 today, in its order. */
   readonly empty: readonly PoolAddress[];
 }
 
-const spec = (n: number, symbol: string, extra: Partial<Spec> = {}): Spec => ({ pool: poolAddress.parse(address(n)), token: address(n + 1_000), symbol, days: 45, reserve: "400000", trades: false, volume: 1_000, createdDay: -200, categories: ["Dog"], flat: false, ...extra });
-const SOURCE = spec(0, "SRC", { categories: ["With Something", "Dog", "Animal"] });
+const spec = (n: number, symbol: string, extra: Partial<Spec> = {}): Spec => ({ pool: poolAddress.parse(address(n)), token: address(n + 1_000), symbol, days: 45, reserve: "400000", trades: false, volume: 1_000, createdDay: -200, categories: ["Dog"], flat: false, coin: null, coinCategories: [], chain: "solana", pools: true, ...extra });
+const CATEGORIES = { "Solana Ecosystem": "solana-ecosystem", "Solana Meme": "solana-meme-coins", "Dog-Themed": "dog-themed-coins", Meme: "meme-token" };
+/** What CoinGecko files dogwifhat under, whose most specific category is Solana Meme. */
+const DOGWIFHAT = ["Solana Ecosystem", "Meme", "Dog-Themed", "Solana Meme"];
+const SOURCE = spec(0, "SRC", { categories: ["With Something", "Dog", "Animal"], coin: "src", coinCategories: DOGWIFHAT });
+/** `n` Solana peers of the category, M1 onwards. */
+const peers = (n: number, from = 40) => Array.from({ length: n }, (_, i) => spec(from + i, `M${i + 1}`, { coin: `m${from + i}` }));
+const coinsOf = (specs: readonly Spec[]) => specs.map((s) => s.coin ?? "");
+/** `n` coins on another chain, which fill out a category page without adding a peer. */
+const elsewhere = (from: number, n: number) => Array.from({ length: n }, (_, i) => spec(from + i, `X${i}`, { coin: `x${from + i}`, chain: "ethereum" }));
 
 const swing = (i: number) => 1 + 0.3 * Math.sin((2 * Math.PI * i) / 60);
 const candlesOf = (s: Spec): Candle[] =>
@@ -74,55 +93,81 @@ const listedRow = (s: Spec, fee?: string) => ({
   },
   relationships: { base_token: { data: { id: `solana_${s.token}` } }, dex: { data: { id: "raydium" } } },
 });
-const tokenRow = (s: Spec) => {
-  const row = tokenData({ token: s.token, symbol: s.symbol, name: s.symbol, supply: "1000000" });
-  return s === SOURCE ? { ...row, attributes: { ...row.attributes, fdv_usd: "100000000" } } : row;
-};
+const tokenRow = (s: Spec) => tokenData({ token: s.token, symbol: s.symbol, name: s.symbol, supply: "1000000" });
 const infoRow = (s: Spec) => ({ data: { attributes: { address: s.token, categories: s.categories } } });
 
-/** CoinGecko for a world of pools: a source run's calls, then the two lists and every member's candles and trades. Every call costs one credit. */
+/** CoinGecko for a world of pools: a source run's calls, the category's pages, and every member's candles and trades. Every call costs one credit. */
 function scene(world: World) {
   const nowMs = (T0 + world.days * DAY) * 1000 + 30 * 60_000;
-  const specOf = (pool: string) => {
+  const specOfPool = (pool: string) => {
     const s = world.specs.find((x) => x.pool === pool);
     if (s === undefined) throw new Error(`No pool ${pool.slice(0, 2)} in the world`);
     return s;
   };
-  const listings: string[] = [];
+  const specOfCoin = (coin: string) => world.specs.find((x) => x.coin === coin);
+  const specOfToken = (token: string) => world.specs.find((x) => x.token === token);
+  /** The category pages asked for, as `[category id, page]`. */
+  const pages: [string, number][] = [];
   const deps = fixtureDeps((url) => {
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
-    if (url.pathname === "/api/v3/onchain/pools/megafilter") {
-      listings.push(url.search);
-      return { data: (url.searchParams.get("sort") === "h24_volume_usd_desc" ? world.traded : world.empty).map((pool) => listedRow(specOf(pool))) };
+    if (url.pathname === "/api/v3/coins/categories/list") return Object.entries(world.categories).map(([name, id]) => ({ category_id: id, name }));
+    if (url.pathname === "/api/v3/coins/list") return world.specs.flatMap((s) => (s.coin === null ? [] : [{ id: s.coin, symbol: s.symbol, name: s.symbol, platforms: { [s.chain]: s.token } }]));
+    if (url.pathname === "/api/v3/coins/markets") {
+      const category = url.searchParams.get("category") ?? "";
+      const page = Number(url.searchParams.get("page"));
+      pages.push([category, page]);
+      return (world.members[category] ?? [])
+        .slice((page - 1) * 100, page * 100)
+        .flatMap((coin) => {
+          const s = specOfCoin(coin);
+          return s === undefined ? [] : [{ id: coin, symbol: s.symbol, name: s.symbol, image: `https://img.test/${coin}.png`, market_cap: 1_000_000 }];
+        });
+    }
+    const contract = /^\/api\/v3\/coins\/solana\/contract\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
+    if (contract?.[1] !== undefined) {
+      const s = specOfToken(contract[1]);
+      return s === undefined || s.coin === null ? null : { id: s.coin, symbol: s.symbol, name: s.symbol, image: { large: null }, categories: s.coinCategories };
+    }
+    if (url.pathname === "/api/v3/onchain/pools/megafilter") return { data: world.empty.map((pool) => listedRow(specOfPool(pool))) };
+    const pools = /^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})\/pools$/.exec(path);
+    if (pools?.[1] !== undefined) {
+      const s = specOfToken(pools[1]);
+      if (s === undefined || !s.pools) return { data: [] };
+      // The token's own pool, and a deeper one where it is the quote, which prices the other token.
+      const quote = { ...searchPoolData({ pool: poolAddress.parse(address(900)), token: WSOL, name: "SOL / OTHER", reserveUsd: "9000000", createdAt: createdAt(s) }), relationships: { base_token: { data: { id: `solana_${WSOL}` } }, dex: { data: { id: "raydium" } } } };
+      return { data: [searchPoolData({ pool: s.pool, token: s.token, name: `${s.symbol} / SOL`, reserveUsd: s.reserve, createdAt: createdAt(s) }), quote] };
     }
     const multi = /^\/pools\/multi\/(.+)$/.exec(path);
-    if (multi?.[1] !== undefined) return { data: multi[1].split(",").map((pool) => listedRow(specOf(pool), "0.25")) };
+    if (multi?.[1] !== undefined) return { data: multi[1].split(",").map((pool) => listedRow(specOfPool(pool), "0.25")) };
     const tokens = /^\/tokens\/multi\/(.+)$/.exec(path);
     if (tokens?.[1] !== undefined) return { data: world.specs.filter((s) => tokens[1]?.split(",").includes(s.token)).map(tokenRow) };
     const info = /^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})\/info$/.exec(path);
-    if (info?.[1] !== undefined) return infoRow(world.specs.find((s) => s.token === info[1]) ?? SOURCE);
+    if (info?.[1] !== undefined) {
+      const s = specOfToken(info[1]);
+      return s === undefined ? { data: { attributes: { address: info[1], categories: [] } } } : infoRow(s);
+    }
     const token = /^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(path);
     if (token?.[1] !== undefined) {
-      const s = world.specs.find((x) => x.token === token[1]);
+      const s = specOfToken(token[1]);
       return s === undefined ? null : { data: tokenRow(s) };
     }
     const pool = /^\/pools\/([1-9A-HJ-NP-Za-km-z]{32,44})(\/.*)?$/.exec(path);
     if (pool?.[1] === undefined) return null;
-    const s = specOf(pool[1]);
+    const s = specOfPool(pool[1]);
     if (pool[2] === undefined || pool[2] === "") return poolBody({ pool: s.pool, token: s.token, createdAt: createdAt(s), name: `${s.symbol} / SOL`, feePercent: "0.25", reserveUsd: s.reserve });
     if (pool[2] === "/ohlcv/hour") return ohlcvBody(candlesOf(s).filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
     if (pool[2] === "/trades/range") return { data: s.trades ? tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), s.token, WSOL) : [], meta: { next_cursor: null } };
     return ohlcvBody([]);
   }, nowMs);
-  return { deps, listings };
+  return { deps, pages };
 }
 
-/** The RSI idea on the source token, over the last `days` minus 15, so its first day has candles. */
-async function sourceRun(deps: ServerDeps, days: number) {
-  const parsed = parseStrategy(sentenceOn(SOURCE.symbol, days - 15), { now: new Date((T0 + days * DAY) * 1000) });
+/** The RSI idea on a source token, over the last `days` minus 15, so its first day has candles. */
+async function sourceRun(deps: ServerDeps, days: number, source: Spec = SOURCE) {
+  const parsed = parseStrategy(sentenceOn(source.symbol, days - 15), { now: new Date((T0 + days * DAY) * 1000) });
   const done = completePlan(parsed.draft, parsed.assumed);
   if (!done.ok) throw new Error("the sentence does not complete");
-  const outcome = await runPlan(deps, { plan: done.plan, defaulted: done.defaulted, pool: SOURCE.pool }, () => {});
+  const outcome = await runPlan(deps, { plan: done.plan, defaulted: done.defaulted, pool: source.pool }, () => {});
   if (!outcome.ok) throw new Error(outcome.error.message);
   return { result: outcome.result, plan: done.plan, defaulted: done.defaulted };
 }
@@ -146,76 +191,159 @@ function testedRow(cohort: Cohort, pool: PoolAddress) {
 }
 
 const reasons = (cohort: Cohort) => cohort.rows.map((r) => (r.kind === "tested" ? "tested" : r.why));
+const rowView = (cohort: Cohort) => cohort.rows.map((r) => [r.token.symbol, r.kind, r.origin]);
+const FLOOR = "trading at least $2,000, twice this idea's order, in the period's first day";
 
 describe("the survivorship check on live data", () => {
-  test("keeps tokens of the trader's kind only, never a stablecoin or a wrapped major, and keeps the dead one that traded", async () => {
-    const major: Spec = { ...spec(1, "SOL"), token: WSOL };
-    const stable = spec(2, "USDX", { categories: ["Stablecoin"] });
-    const wrapped = spec(3, "TBTC", { categories: ["Dog", "Bridged"] });
-    const alive = spec(4, "AAA", { trades: true });
-    const alive2 = spec(5, "BBB");
-    const other = spec(6, "DEFI", { categories: ["DeFi"] });
+  test("takes its peers from the most specific Solana category CoinGecko files the token under, largest first, and keeps the dead one that shares its GeckoTerminal categories", async () => {
+    const major: Spec = { ...spec(1, "SOL"), token: WSOL, coin: "solana" };
+    const stable = spec(2, "USDX", { coin: "usdx", categories: ["Stablecoin"] });
+    const wrapped = spec(3, "TBTC", { coin: "tbtc", categories: ["Dog", "Bridged"] });
+    const offChain = spec(6, "OFF", { coin: "off", chain: "ethereum" });
+    const unpooled = spec(13, "NOP", { coin: "nop", pools: false });
+    const live = peers(12);
     const dead = spec(7, "DDD", { days: 25, reserve: "0.0073", trades: true, categories: ["Animal"] });
     const quiet = spec(8, "QQQ", { reserve: "3.5", volume: 1 });
     const young = spec(9, "YYY", { createdDay: 20 });
     const pegged = spec(10, "PEG", { reserve: "900", flat: true });
-    const offKind = spec(11, "LST", { reserve: "800", categories: ["Liquid Staking"] });
-    const { deps, listings } = scene({ days: 45, specs: [SOURCE, major, stable, wrapped, alive, alive2, other, dead, quiet, young, pegged, offKind], traded: [major.pool, stable.pool, SOURCE.pool, wrapped.pool, alive.pool, alive2.pool, other.pool], empty: [dead.pool, quiet.pool, young.pool, pegged.pool, offKind.pool] });
+    const staked = spec(11, "LST", { reserve: "800", categories: ["Liquid Staking"] });
+    const stranger = spec(12, "STR", { reserve: "800", categories: ["DeFi"] });
+    const { deps, pages } = scene({
+      days: 45,
+      specs: [SOURCE, major, stable, wrapped, offChain, unpooled, ...live, dead, quiet, young, pegged, staked, stranger],
+      categories: CATEGORIES,
+      members: { "solana-meme-coins": ["src", ...coinsOf([major, stable, wrapped, offChain, unpooled]), ...coinsOf(live)] },
+      empty: [dead.pool, quiet.pool, young.pool, pegged.pool, staked.pool, stranger.pool],
+    });
     const { result } = await sourceRun(deps, 45);
     const cohort = await cohortOf(deps, result.id);
 
-    // The only filter on today's state is the one that looks for empty pools, and both lists reach back before the period began.
-    const traded = new URLSearchParams(listings[0] ?? "");
-    expect(traded.get("sort")).toBe("h24_volume_usd_desc");
-    expect(Number(traded.get("fdv_usd_min"))).toBeCloseTo(100_000_000 / 30, 6);
-    const emptyList = new URLSearchParams(listings.find((q) => q.includes("reserve_in_usd_max=1000&")) ?? "");
-    expect(Number(emptyList.get("pool_created_hour_min"))).toBeGreaterThanOrEqual(15 * 24);
-
-    expect(cohort.rows.map((r) => [r.token.symbol, r.kind, r.origin])).toEqual([
+    // A page's length says whether a category has enough members, so the broader categories are never asked for.
+    expect(pages).toEqual([["solana-meme-coins", 1]]);
+    expect(rowView(cohort)).toEqual([
       ["SRC", "tested", "own"],
-      ["AAA", "tested", "traded"],
-      ["BBB", "tested", "traded"],
+      ...live.slice(0, 10).map((s) => [s.symbol, "tested", "traded"]),
       ["DDD", "tested", "empty"],
       ["QQQ", "left_out", "empty"],
       ["YYY", "left_out", "empty"],
       ["PEG", "left_out", "empty"],
       ["LST", "left_out", "empty"],
+      ["STR", "left_out", "empty"],
     ]);
+    // A peer is priced on its own pool, not on one where it is the quote.
+    expect(cohort.rows.slice(1, 11).map((r) => r.pool.address)).toEqual(live.slice(0, 10).map((s) => s.pool));
     expect(testedRow(cohort, dead.pool).diedAt).toBe((T0 + 25 * DAY) * 1000);
-    expect(reasons(cohort).slice(4)).toEqual(["Traded under $2,000.00 in the period's first day.", "Created after the period began.", "Held near $1 across the period, like a stablecoin.", "Not the same kind of token as SRC."]);
+    expect(reasons(cohort).slice(12)).toEqual(["Traded under $2,000.00 in the period's first day.", "Created after the period began.", "Held near $1 across the period, like a stablecoin.", "Not the same kind of token as SRC.", "Not the same kind of token as SRC."]);
     expect(cohort.summary.died).toBe(1);
     expect(cohort.selection).toBe(
-      "2 tokens that CoinGecko files with SRC under Dog, Animal, from its most-traded Solana pools today, each worth a thirtieth to 30 times SRC and holding a thirtieth to 30 times its pool, out of 5 checked. " +
-        "5 pools with under $1,000 in them were read for the dead ones, held to the same categories and to trading at least $2,000, twice this idea's order, in the period's first day. 1 passed. " +
-        "Only 3 comparable tokens were found, so the cohort is small.",
+      "10 tokens that CoinGecko files under Solana Meme, besides SRC, largest first and each held to " +
+        `${FLOOR}. Solana Meme is the most specific of SRC's CoinGecko categories with at least 15 tokens. ` +
+        "6 pools with under $1,000 in them were read for the dead ones, held to sharing one of SRC's GeckoTerminal categories (Dog or Animal) and to " +
+        `${FLOOR}. 1 passed.`,
     );
     expect(cohort.limits).toBe(LIMITS);
     expect(cohort.approx).toBe(APPROX);
     expect(cohort.credits).toBeGreaterThan(0);
   });
 
-  test("with a token CoinGecko files under nothing, every token that is not excluded is of its kind, and the selection says so", async () => {
-    const unfiled = spec(20, "UNC", { categories: [] });
-    const plain = spec(21, "PPP", { categories: ["DeFi"], trades: true });
-    const stable = spec(22, "USDX", { categories: ["Stablecoin"], trades: true });
-    const { deps } = scene({ days: 45, specs: [unfiled, plain, stable], traded: [stable.pool, plain.pool], empty: [] });
-    const parsed = parseStrategy(sentenceOn(unfiled.symbol, 30), { now: new Date((T0 + 45 * DAY) * 1000) });
-    const done = completePlan(parsed.draft, parsed.assumed);
-    if (!done.ok) throw new Error("the sentence does not complete");
-    const outcome = await runPlan(deps, { plan: done.plan, defaulted: done.defaulted, pool: unfiled.pool }, () => {});
-    if (!outcome.ok) throw new Error(outcome.error.message);
-    const cohort = await cohortOf(deps, outcome.result.id);
-    expect(cohort.rows.map((r) => r.token.symbol)).toEqual(["UNC", "PPP"]);
+  test("passes over a category with too few members for the next, a theme before Meme and an ecosystem last", async () => {
+    const trader = spec(50, "THM", { coin: "thm", coinCategories: ["Meme", "Solana Ecosystem", "Dog-Themed"] });
+    const a = spec(4, "AAA", { coin: "a" });
+    const b = spec(5, "BBB", { coin: "b" });
+    const { deps, pages } = scene({
+      days: 45,
+      specs: [trader, a, b, ...elsewhere(200, 6), ...elsewhere(300, 13)],
+      categories: CATEGORIES,
+      members: { "dog-themed-coins": ["a", "b", ...coinsOf(elsewhere(200, 6))], "meme-token": ["a", "b", ...coinsOf(elsewhere(300, 13))] },
+      empty: [],
+    });
+    const { result } = await sourceRun(deps, 45, trader);
+    const cohort = await cohortOf(deps, result.id);
+    expect(pages).toEqual([
+      ["dog-themed-coins", 1],
+      ["meme-token", 1],
+    ]);
+    expect(rowView(cohort)).toEqual([
+      ["THM", "tested", "own"],
+      ["AAA", "tested", "traded"],
+      ["BBB", "tested", "traded"],
+    ]);
     expect(cohort.selection).toBe(
-      "UNC has no CoinGecko category, so a comparable token is one that is not a stablecoin, a wrapped or bridged major or a staking token. 1 came from CoinGecko's most-traded Solana pools today and holding a thirtieth to 30 times its pool, out of 2 checked, " +
-        "and 0 pools with under $1,000 in them were read for the dead ones, each held to trading at least $2,000, twice this idea's order, in the period's first day. 0 passed. Only 1 comparable token was found, so the cohort is small.",
+      "2 tokens that CoinGecko files under Meme, besides THM, largest first and each held to " +
+        `${FLOOR}. Meme is the most specific of THM's CoinGecko categories with at least 15 tokens. ` +
+        "0 pools with under $1,000 in them were read for the dead ones, held to sharing one of THM's GeckoTerminal categories (Dog) and to " +
+        `${FLOOR}. 0 passed. Only 2 comparable tokens were found, so the cohort is small.`,
+    );
+  });
+
+  test("reads a second page when the first is full and holds fewer Solana members than it needs", async () => {
+    const trader = spec(60, "PGE", { coin: "pge", coinCategories: ["Solana Meme"] });
+    const first = peers(6, 40);
+    const second = peers(7, 50);
+    const { deps, pages } = scene({
+      days: 45,
+      specs: [trader, ...first, ...second, ...elsewhere(200, 94)],
+      categories: CATEGORIES,
+      members: { "solana-meme-coins": ["pge", ...coinsOf(first), ...coinsOf(elsewhere(200, 94)), ...coinsOf(second)] },
+      empty: [],
+    });
+    const { result } = await sourceRun(deps, 45, trader);
+    const cohort = await cohortOf(deps, result.id);
+    expect(pages).toEqual([
+      ["solana-meme-coins", 1],
+      ["solana-meme-coins", 2],
+    ]);
+    // The names restart on the second page: four of its seven fill the cohort up to ten.
+    expect(cohort.rows.map((r) => r.token.symbol)).toEqual(["PGE", ...first.map((s) => s.symbol), "M1", "M2", "M3", "M4"]);
+    expect(cohort.selection).toContain("10 tokens that CoinGecko files under Solana Meme, besides PGE, largest first");
+  });
+
+  test("a token CoinGecko lists as no coin, or under no category with enough members, gets no live peer and says so", async () => {
+    const unlisted = spec(20, "UNC", { categories: [] });
+    const tiny = spec(21, "TIN", { coin: "tin", coinCategories: ["Dog-Themed"] });
+    const dead = spec(7, "DDD", { days: 25, reserve: "0.0073", trades: true, categories: ["Animal"] });
+    const staked = spec(11, "LST", { reserve: "800", categories: ["Liquid Staking"] });
+
+    const first = scene({ days: 45, specs: [unlisted, dead, staked], categories: CATEGORIES, members: {}, empty: [dead.pool, staked.pool] });
+    const unfiled = await cohortOf(first.deps, (await sourceRun(first.deps, 45, unlisted)).result.id);
+    // Nothing is asked of the categories: a token with no coin has none.
+    expect(first.pages).toEqual([]);
+    expect(rowView(unfiled)).toEqual([
+      ["UNC", "tested", "own"],
+      ["DDD", "tested", "empty"],
+      ["LST", "left_out", "empty"],
+    ]);
+    expect(unfiled.selection).toBe(
+      "UNC is not filed under a CoinGecko category with at least 15 tokens, so no live peer was chosen. " +
+        "2 pools with under $1,000 in them were read for the dead ones, held to being no stablecoin, a wrapped or bridged major or a staking token and to " +
+        `${FLOOR}. 1 passed. Only 1 comparable token was found, so the cohort is small.`,
+    );
+
+    const second = scene({ days: 45, specs: [tiny, ...elsewhere(200, 3)], categories: CATEGORIES, members: { "dog-themed-coins": ["tin", ...coinsOf(elsewhere(200, 3))] }, empty: [] });
+    const small = await cohortOf(second.deps, (await sourceRun(second.deps, 45, tiny)).result.id);
+    expect(second.pages).toEqual([["dog-themed-coins", 1]]);
+    expect(rowView(small)).toEqual([["TIN", "tested", "own"]]);
+    expect(small.selection).toContain("TIN is not filed under a CoinGecko category with at least 15 tokens, so no live peer was chosen.");
+  });
+
+  test("a category whose other members all trade elsewhere gives no live peer either", async () => {
+    const trader = spec(22, "LONE", { coin: "lone", coinCategories: ["Solana Meme"] });
+    const { deps, pages } = scene({ days: 45, specs: [trader, ...elsewhere(200, 14)], categories: CATEGORIES, members: { "solana-meme-coins": ["lone", ...coinsOf(elsewhere(200, 14))] }, empty: [] });
+    const { result } = await sourceRun(deps, 45, trader);
+    const cohort = await cohortOf(deps, result.id);
+    expect(pages).toEqual([["solana-meme-coins", 1]]);
+    expect(cohort.selection).toBe(
+      "LONE is filed under Solana Meme, but no other member of it trades on Solana, so no live peer was chosen. " +
+        "0 pools with under $1,000 in them were read for the dead ones, held to sharing one of LONE's GeckoTerminal categories (Dog) and to " +
+        `${FLOOR}. 0 passed. Only 0 comparable tokens were found, so the cohort is small.`,
     );
   });
 
   test("its rows match full runs of the same plan on each token", async () => {
-    const a = spec(4, "AAA");
-    const b = spec(5, "BBB");
-    const { deps } = scene({ days: 45, specs: [SOURCE, a, b], traded: [a.pool, b.pool], empty: [] });
+    const a = spec(4, "AAA", { coin: "a" });
+    const b = spec(5, "BBB", { coin: "b" });
+    const members = ["src", "a", "b", ...coinsOf(elsewhere(200, 13))];
+    const { deps } = scene({ days: 45, specs: [SOURCE, a, b, ...elsewhere(200, 13)], categories: CATEGORIES, members: { "solana-meme-coins": members }, empty: [] });
     const { result, plan, defaulted } = await sourceRun(deps, 45);
     const cohort = await cohortOf(deps, result.id);
     // No trades and no finer candles: a full run prices on today's liquidity and times on the hour, exactly as the row does.
@@ -228,7 +356,7 @@ describe("the survivorship check on live data", () => {
     }
 
     // With trades, the row fits one depth at the period's start while the full run fits the depth near every fill, at that hour's price. They stay within a few points.
-    const fitted = scene({ days: 45, specs: [SOURCE, { ...a, trades: true }, { ...b, trades: true }], traded: [a.pool, b.pool], empty: [] });
+    const fitted = scene({ days: 45, specs: [SOURCE, { ...a, trades: true }, { ...b, trades: true }, ...elsewhere(200, 13)], categories: CATEGORIES, members: { "solana-meme-coins": members }, empty: [] });
     const second = await sourceRun(fitted.deps, 45);
     const fromTrades = await cohortOf(fitted.deps, second.result.id);
     for (const s of [a, b]) {
@@ -238,15 +366,16 @@ describe("the survivorship check on live data", () => {
   });
 
   test("spends at most its credit cap, and says which tokens the cap left untested", async () => {
-    const traded = Array.from({ length: 12 }, (_, i) => spec(10 + i, `T${i}`, { days: 100, trades: true }));
+    const live = Array.from({ length: 10 }, (_, i) => spec(10 + i, `T${i}`, { days: 100, trades: true, coin: `t${i}` }));
     const emptyPools = Array.from({ length: 20 }, (_, i) => spec(100 + i, `E${i}`, { days: 100, trades: true, reserve: "500" }));
-    const world: World = { days: 100, specs: [SOURCE, ...traded, ...emptyPools], traded: traded.map((s) => s.pool), empty: emptyPools.map((s) => s.pool) };
-    const { deps } = scene(world);
+    const { deps } = scene({ days: 100, specs: [SOURCE, ...live, ...emptyPools, ...elsewhere(200, 5)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", ...coinsOf(live), ...coinsOf(elsewhere(200, 5))] }, empty: emptyPools.map((s) => s.pool) });
     const { result } = await sourceRun(deps, 100);
     const before = deps.api.credits;
     const cohort = await cohortOf(deps, result.id);
-    expect(cohort.credits).toBe(COHORT_BUDGET);
-    expect(deps.api.credits - before).toBe(COHORT_BUDGET);
+    // The cap refuses the call that would pass it and cancels the calls still waiting for their turn, so the count lands just under it at times, never over it.
+    expect(cohort.credits).toBeLessThanOrEqual(COHORT_BUDGET);
+    expect(cohort.credits).toBeGreaterThanOrEqual(COHORT_BUDGET - CONCURRENCY);
+    expect(deps.api.credits - before).toBe(cohort.credits);
     expect(cohort.rows.some((r) => r.kind === "tested")).toBe(true);
     const untested = cohort.rows.filter((r) => r.kind === "untested");
     expect(untested.length).toBeGreaterThan(0);
@@ -254,7 +383,7 @@ describe("the survivorship check on live data", () => {
   });
 
   test("a plan that cannot move to other tokens answers a null cohort, and an unknown run nothing", async () => {
-    const { deps } = scene({ days: 45, specs: [SOURCE], traded: [], empty: [] });
+    const { deps } = scene({ days: 45, specs: [SOURCE, ...elsewhere(200, 14)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", ...coinsOf(elsewhere(200, 14))] }, empty: [] });
     const parsed = parseStrategy("buy SRC when it hits $0.90, sell at $1.20", { now: new Date((T0 + 45 * DAY) * 1000) });
     const done = completePlan(parsed.draft, parsed.assumed);
     if (!done.ok) throw new Error("the sentence does not complete");
@@ -266,9 +395,9 @@ describe("the survivorship check on live data", () => {
 });
 
 describe("GET /api/cohort", () => {
-  const a = spec(4, "AAA");
+  const a = spec(4, "AAA", { coin: "a" });
   const setup = async () => {
-    const { deps } = scene({ days: 45, specs: [SOURCE, a], traded: [a.pool], empty: [] });
+    const { deps } = scene({ days: 45, specs: [SOURCE, a, ...elsewhere(200, 14)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", "a", ...coinsOf(elsewhere(200, 14))] }, empty: [] });
     const { result } = await sourceRun(deps, 45);
     return { deps, id: result.id };
   };

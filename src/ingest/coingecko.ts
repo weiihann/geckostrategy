@@ -439,23 +439,19 @@ export interface MegafilterQuery {
   /** Pool age in whole hours. At least `createdHourMin`, and at most `createdHourMax` when given. */
   readonly createdHourMin: number;
   readonly createdHourMax?: number;
-  /** A band on today's reserve in USD. */
-  readonly reserveUsdMin?: number;
+  /** Pools holding at most this much today, in USD, which is where the dead ones are looked for. */
   readonly reserveUsdMax?: number;
-  /** A band on the token's fully diluted value today, in USD. */
-  readonly fdvUsdMin?: number;
-  readonly fdvUsdMax?: number;
   readonly sort: MegafilterSort;
   readonly page?: number;
 }
 
 /** One page of up to 20 Solana pools from `/onchain/pools/megafilter`, in its sort's order. */
 export function megafilter(client: CoinGeckoGet, args: MegafilterQuery, options: GetOptions = {}): Promise<ApiResult<ListedPool[]>> {
-  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, fdvUsdMin, fdvUsdMax, sort, page = 1 } = args;
+  const { createdHourMin, createdHourMax, reserveUsdMax, sort, page = 1 } = args;
   return call(
     client,
     "/onchain/pools/megafilter",
-    { networks: "solana", pool_created_hour_min: createdHourMin, pool_created_hour_max: createdHourMax, reserve_in_usd_min: reserveUsdMin, reserve_in_usd_max: reserveUsdMax, fdv_usd_min: fdvUsdMin, fdv_usd_max: fdvUsdMax, sort, page },
+    { networks: "solana", pool_created_hour_min: createdHourMin, pool_created_hour_max: createdHourMax, reserve_in_usd_max: reserveUsdMax, sort, page },
     listedPools,
     options,
   );
@@ -540,8 +536,6 @@ export interface TokenDetail {
   image: string | null;
   priceUsd: number | null;
   marketCapUsd: number | null;
-  /** Fully diluted value today in USD. Null when the API has no figure. */
-  fdvUsd: number | null;
   totalSupply: number | null;
   /** The token's pools, deepest first as the API ranks them. */
   topPools: PoolAddress[];
@@ -564,7 +558,6 @@ const tokenData: z.ZodType<TokenDetail> = z
       coingecko_coin_id: z.string().nullish(),
       price_usd: optNum,
       market_cap_usd: optNum,
-      fdv_usd: optNum,
       normalized_total_supply: optNum,
     }),
     relationships: z.looseObject({ top_pools: z.looseObject({ data: z.array(z.looseObject({ id: z.string() })) }).optional() }).optional(),
@@ -577,7 +570,6 @@ const tokenData: z.ZodType<TokenDetail> = z
     coingeckoCoinId: r.attributes.coingecko_coin_id ?? null,
     priceUsd: r.attributes.price_usd,
     marketCapUsd: r.attributes.market_cap_usd,
-    fdvUsd: r.attributes.fdv_usd,
     totalSupply: r.attributes.normalized_total_supply,
     topPools: (r.relationships?.top_pools?.data ?? []).flatMap((p) => {
       const pool = poolRelation.safeParse(p.id);
@@ -737,4 +729,79 @@ export function tokenInfo(client: CoinGeckoGet, args: { token: TokenAddress }, o
     z.looseObject({ data: z.looseObject({ attributes: z.looseObject({ address: tokenId, categories: z.array(z.string()).nullish() }) }) }).transform((r) => r.data.attributes.categories ?? []),
     options,
   );
+}
+
+/** A coin as CoinGecko lists it: the parts a cohort chooses by. */
+export interface CoinRecord {
+  /** CoinGecko's id for the coin, such as "dogwifcoin". */
+  id: string;
+  symbol: string;
+  name: string;
+  /** The coin's logo, or null when CoinGecko has none. */
+  image: string | null;
+  /** CoinGecko's own categories, by name, such as "Solana Meme" or "Dog-Themed". Curated, and not GeckoTerminal's. */
+  categories: string[];
+}
+
+const coinRecord: z.ZodType<CoinRecord> = z
+  .object({
+    id: z.string().min(1),
+    symbol: z.string(),
+    name: z.string(),
+    image: z.looseObject({ large: z.string().nullish() }).nullish(),
+    categories: z.array(z.string()),
+  })
+  .transform((c) => ({ id: c.id, symbol: c.symbol, name: c.name, image: c.image?.large ?? null, categories: c.categories }));
+
+/** `/coins/solana/contract/{address}`: the coin CoinGecko lists a Solana mint as, with its categories. A 404 means it lists none. */
+export function coinByContract(client: CoinGeckoGet, args: { contract: TokenAddress }, options: GetOptions = {}): Promise<ApiResult<CoinRecord>> {
+  return call(client, `/coins/solana/contract/${args.contract}`, {}, coinRecord, options);
+}
+
+/** A CoinGecko coin category, such as "Solana Meme", with the id the markets endpoint filters by. */
+export interface CoinCategory {
+  readonly id: string;
+  readonly name: string;
+}
+
+const coinCategory = z.object({ category_id: z.string().min(1), name: z.string().min(1) }).transform((c): CoinCategory => ({ id: c.category_id, name: c.name }));
+
+/** `/coins/categories/list`: every CoinGecko coin category. These are not the GeckoTerminal categories the token info endpoint gives. */
+export function coinCategories(client: CoinGeckoGet, options: GetOptions = {}): Promise<ApiResult<CoinCategory[]>> {
+  return call(client, "/coins/categories/list", {}, z.array(coinCategory), options);
+}
+
+/** One member of a category as the markets endpoint lists it. */
+export interface CategoryMember {
+  /** CoinGecko's id for the coin. */
+  id: string;
+  symbol: string;
+  name: string;
+  image: string;
+}
+
+const categoryMember: z.ZodType<CategoryMember> = z.object({ id: z.string().min(1), symbol: z.string(), name: z.string(), image: z.string() });
+
+/**
+ * `/coins/markets` for one category: one page of up to 100 members, largest market cap first. It lists the coins
+ * CoinGecko tracks today, so a coin that died is not in it.
+ */
+export function categoryMembers(client: CoinGeckoGet, args: { category: string; page: number }, options: GetOptions = {}): Promise<ApiResult<CategoryMember[]>> {
+  return call(client, "/coins/markets", { vs_currency: "usd", category: args.category, per_page: 100, page: args.page }, z.array(categoryMember), options);
+}
+
+/**
+ * `/coins/list?include_platform=true`: every coin CoinGecko tracks today that has a Solana contract, by coin id. A
+ * coin on another chain only is left out.
+ */
+export async function solanaCoins(client: CoinGeckoGet, options: GetOptions = {}): Promise<ApiResult<Map<string, TokenAddress>>> {
+  const listed = z.array(z.object({ id: z.string().min(1), platforms: z.object({ solana: z.string().nullish() }).optional() }));
+  const r = await call(client, "/coins/list", { include_platform: true }, listed, options);
+  if (r.kind === "error") return r;
+  const mints = new Map<string, TokenAddress>();
+  for (const coin of r.data) {
+    const mint = tokenAddress.safeParse(coin.platforms?.solana);
+    if (mint.success) mints.set(coin.id, mint.data);
+  }
+  return { kind: "ok", data: mints };
 }

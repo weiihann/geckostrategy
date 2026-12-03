@@ -1,8 +1,8 @@
-# CoinGecko Onchain API reference for GeckoStrategy
+# CoinGecko API reference for GeckoStrategy
 
-Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages, and `last_trade_timestamp`, which is a string). All other timestamps below are ISO 8601 strings, per the response examples. Prices, volumes, amounts and balances in responses are JSON **strings**, per the examples and schemas. OHLCV lists, counts and decimals are numbers. Per-call credit cost is **not documented** on any of the eleven pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). No page says how long dead or delisted pools keep their data, except where noted per endpoint. The repo's own dead-pool test is in [Observed while building](#observed-while-building).
+Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages, and `last_trade_timestamp`, which is a string). All other timestamps below are ISO 8601 strings, per the response examples. Prices, volumes, amounts and balances in responses are JSON **strings**, per the examples and schemas. OHLCV lists, counts and decimals are numbers. Per-call credit cost is **not documented** on any of the pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). No page says how long dead or delisted pools keep their data, except where noted per endpoint. The repo's own dead-pool test is in [Observed while building](#observed-while-building).
 
-Each section names the code that calls it. These eleven endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
+Each section names the code that calls it. These sixteen endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
 
 ---
 
@@ -147,7 +147,7 @@ Unknown addresses "not found in GeckoTerminal will be ignored" (page Note). Dead
 ## 6. Megafilter for Pools
 
 Docs: https://docs.coingecko.com/reference/pools-megafilter.md, **Analyst+**.
-Called by: `listPoolsByCreation` and `allPoolsInWindow`, from `scripts/day1/` only. The hourly recorder that fed the stress test lives in tag `full-v1`. The client sends `networks=solana`, `dexes=pumpswap`, `pool_created_hour_min`, `pool_created_hour_max`, optional `reserve_in_usd_min` and `reserve_in_usd_max`, `sort=pool_created_at_desc` and `page`.
+Called by: `megafilter`, from `src/server/cohort.ts` (one page of Solana pools with under $1,000 in them today and at least as old as a period's start, sorted by `pool_created_at_desc`), and `listPoolsByCreation` and `allPoolsInWindow`, from `scripts/day1/`. The hourly recorder that fed the stress test lives in tag `full-v1`. The scripts send `networks=solana`, `dexes=pumpswap`, `pool_created_hour_min`, `pool_created_hour_max`, optional `reserve_in_usd_min` and `reserve_in_usd_max`, `sort=pool_created_at_desc` and `page`; the cohort sends `networks=solana`, `pool_created_hour_min`, `reserve_in_usd_max` and `sort`.
 
 `GET /onchain/pools/megafilter`, up to **20 pools per page**; `dexes` usable only with a single `networks` value.
 
@@ -210,7 +210,7 @@ Pagination: `page`, up to **20 pools per page**. History: not a historical endpo
 ## 8. Top Pools by Token Address
 
 Docs: https://docs.coingecko.com/reference/top-pools-contract-address.md, all paid plans incl. Basic (unmarked in endpoint overview); **pages beyond 10 need Analyst+**.
-Called by: `tokenPools`, from `src/server/tokens.ts` (each candidate token's deepest pool), `src/server/market.ts` (the deepest wSOL pool, whose candles price SOL-sized rules) and `scripts/demo-data.ts`. The client sends no query params, so it reads page 1 in the default sort.
+Called by: `tokenPools`, from `src/server/tokens.ts` (each candidate token's deepest pool, through `deepestPool`, which the survivorship check also uses for each peer), `src/server/market.ts` (the deepest wSOL pool, whose candles price SOL-sized rules) and `scripts/demo-data.ts`. The client sends no query params, so it reads page 1 in the default sort.
 
 `GET /onchain/networks/{network}/tokens/{token_address}/pools`
 
@@ -259,7 +259,7 @@ The page says the token's top pool is "the top most liquid pool per token, ranke
 ## 10. Tokens Data by Token Addresses
 
 Docs: https://docs.coingecko.com/reference/tokens-data-contract-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
-Called by: `tokenDetails` and `allTokenDetails`, from `src/server/tokens.ts` (every base token a search returned). The client sends no query params.
+Called by: `tokenDetails` and `allTokenDetails`, from `src/server/tokens.ts` (every base token a search returned) and `src/server/cohort.ts` (every cohort member's symbol, name and image). The client sends no query params.
 
 `GET /onchain/networks/{network}/tokens/multi/{addresses}`
 
@@ -277,7 +277,7 @@ Limits: the Pro page allows **50 addresses per request on Analyst+**. The [Demo 
 ## 11. Multiple Pools Data by Pool Addresses
 
 Docs: https://docs.coingecko.com/reference/pools-addresses.md, all paid plans incl. Basic (unmarked in endpoint overview).
-Called by: nothing in this build. The stress test read each launch's end reserve here, and it lives in tag `full-v1`. It sent no query params and read only `address` and `reserve_in_usd`, stamping each answer with the time it was fetched, since a reserve is a live figure.
+Called by: `poolsMulti`, from `src/server/cohort.ts` (the cohort members' fees and reserves). The stress test read each launch's end reserve here, and it lives in tag `full-v1`. The client sends no query params.
 
 `GET /onchain/networks/{network}/pools/multi/{addresses}`
 
@@ -291,6 +291,75 @@ Called by: nothing in this build. The stress test read each launch's end reserve
 
 Response: `data[]` of the pool object in section 5, with the same required set (`pool_name`, nullable `pool_fee_percentage`, nullable `locked_liquidity_percentage` updated daily), the same composition and volume-breakdown fields behind their flags, and optional `launchpad_details`. `reserve_in_usd` is not marked nullable in this schema. The client accepts null anyway. `relationships`: `base_token`, `quote_token`, `dex`. Addresses "not found in GeckoTerminal will be ignored" (page Note). Row order: not documented. The client maps rows by `address`.
 Limits: the Pro page allows **50 addresses per request on Analyst+**. The [Demo page](https://docs.coingecko.com/demo/reference/pools-addresses.md) allows 30. The client sends at most 30 per request (`POOLS_PER_MULTI` in `src/ingest/coingecko.ts`) and splits longer lists. Pagination: none.
+
+## 12. Token Info by Token Address
+
+Docs: https://docs.coingecko.com/reference/token-info-contract-address.md, all paid plans (unmarked in endpoint overview).
+Called by: `tokenInfo`, from `src/server/cohort.ts`: the trader's token's categories, which a dead candidate has to share one of, and each live peer's, for the exclusions that always apply. The client sends no query params, reads `categories` only, and reuses a cached answer for as long as it is kept.
+
+`GET /onchain/networks/{network}/tokens/{address}/info`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `network` | path | string | yes | `solana` | network ID |
+| `address` | path | string | yes | | token contract address |
+
+Response: `data{id: "solana_<address>", type: "token", attributes{address, name, symbol, decimals, image_url, categories: string[], gt_category_ids, ...}}`. `categories` are GeckoTerminal's names, such as "Dog" or "Animal", not CoinGecko's coin categories, which sections 13 and 14 give. The client reads a missing or null list as none. Pagination: none.
+
+## 13. Coin Data by Token Address
+
+Docs: https://docs.coingecko.com/reference/coins-contract-address.md, all paid plans (unmarked in endpoint overview).
+Called by: `coinByContract`, from `src/server/cohort.ts`: the coin CoinGecko lists the trader's mint as, and its CoinGecko categories, which the cohort is chosen by. The client sends no query params and reuses a cached answer for a day.
+
+`GET /coins/{id}/contract/{contract_address}` (the client sends `id=solana`)
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `id` | path | string | yes | `ethereum` | asset platform ID |
+| `contract_address` | path | string | yes | | token contract address |
+
+Response: one coin object: `id` (the coin id, such as `dogwifcoin`), `symbol`, `name`, `asset_platform_id`, `platforms` (asset platform to contract), `detail_platforms`, `categories` (names, such as "Solana Meme"), `image{thumb, small, large}`, `description`, `links`, `market_cap_rank` and more, all required; `community_data` and `developer_data` are no longer returned (page note, since 28 Aug 2026). The client reads `id`, `symbol`, `name`, `image.large` and `categories`, and treats a `404` as a mint CoinGecko lists no coin for. Observed on 3 Dec 2026: WIF's answer was 97,785 bytes, `id: dogwifcoin`, with the categories `Solana Ecosystem, Meme, Dog-Themed, Solana Meme, GMCI Meme Index, GMCI Index, Unichain Ecosystem`. Pagination: none.
+
+## 14. Coins Categories List
+
+Docs: https://docs.coingecko.com/reference/coins-categories-list.md, all paid plans (unmarked in endpoint overview).
+Called by: `coinCategories`, from `src/server/cohort.ts`: the id of each of the trader's coin categories, since an id does not follow from its name ("Solana Meme" is `solana-meme-coins`, "Meme" is `meme-token`). Reused from the cache for a day.
+
+`GET /coins/categories/list`: no params.
+
+Response: an array of `{category_id, name}`, both required. Observed on 3 Dec 2026: 859 categories, three of their names starting with "Solana" (`Solana Ecosystem`, `Solana Meme`, `Solana Token-2022`). The page says these are not GeckoTerminal's categories, which section 12 gives. Pagination: none.
+
+## 15. Coins List with Market Data
+
+Docs: https://docs.coingecko.com/reference/coins-markets.md, all paid plans (unmarked in endpoint overview).
+Called by: `categoryMembers`, from `src/server/cohort.ts`: the members of the chosen category, largest first. The client sends `vs_currency=usd`, `category=<id>`, `per_page=100` and `page`: page 1, then page 2 while the last was full and fewer Solana members were found than wanted. A cached page is reused for a day.
+
+`GET /coins/markets`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `vs_currency` | query | string | yes | `usd` | target currency of the market data |
+| `category` | query | string | no | | a category id from section 14 |
+| `ids`, `names`, `symbols` | query | string | no | | coin filters; priority `category` > `ids` > `names` > `symbols` |
+| `order` | query | string | no | `market_cap_desc` | also `market_cap_asc`, `volume_desc`, `volume_asc`, `id_asc`, `id_desc` |
+| `per_page` | query | integer | no | `100` | 1...250 |
+| `page` | query | integer | no | `1` | |
+
+Response: an array of market rows with `id`, `symbol`, `name`, `image`, `current_price`, `market_cap`, `market_cap_rank`, `fully_diluted_valuation`, `total_volume`, `price_change_percentage_24h`, supplies, `ath`, `atl`, `roi` (nullable) and `last_updated`. The client reads `id`, `symbol`, `name` and `image`. Only the coins CoinGecko tracks today are listed, so a coin that died is not in it. Observed on 3 Dec 2026: page 1 of `solana-meme-coins` held 100 rows in 81,025 bytes, every one with a Solana contract, led by `pudgy-penguins`, `official-trump`, `bonk` and `dogwifcoin`. Pagination: `page`.
+
+## 16. Coins List
+
+Docs: https://docs.coingecko.com/reference/coins-list.md, all paid plans (unmarked in endpoint overview).
+Called by: `solanaCoins`, from `src/server/cohort.ts`: each member's Solana contract, by coin id. The client sends `include_platform=true` and reuses a cached answer for a day.
+
+`GET /coins/list`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `include_platform` | query | boolean | no | `false` | adds each coin's contracts by platform |
+| `status` | query | string | no | `active` | `active` or `inactive`; the default leaves out the coins CoinGecko no longer lists |
+
+Response: an array of `{id, symbol, name, platforms}`, the first three required; `platforms` maps asset platform ID to contract address or null. The client keeps a coin's `solana` address when it is a base58 one, so a coin on another chain only is left out. Observed on 3 Dec 2026: 21,084 coins, 7,026 with a Solana contract, no contract under two coin ids, and every Solana address valid base58. Pagination: none.
 
 ---
 
@@ -307,6 +376,8 @@ These come from the repo's own runs and code, not from the docs pages. Each cite
 - **`pool_fee_percentage` is null on PumpSwap.** It was null on every PumpSwap pool checked ([data-tests.md §3](data-tests.md#3-the-composition-is-not-the-curve-so-the-exact-tier-stays-off)). A run then charges 25 bps and says so in a note (`src/server/run.ts`).
 - **The composition is not the curve.** The `include_composition` balances sit 0.9% to 15% off the ratio the pool prices at, and the gap varies by pool. So the balances cannot stand in for the constant-product reserves ([data-tests.md §3](data-tests.md#3-the-composition-is-not-the-curve-so-the-exact-tier-stays-off)).
 - **Search is cut to name matches.** A search answer holds only the pools whose names match the query, so a token's deepest pool can be missing from it. The picker reads each token's own pool list (section 8) for that reason (`tokenPools` in `src/ingest/coingecko.ts`, `src/server/tokens.ts`).
+- **Megafilter filters.** Observed on 3 Dec 2026: `fdv_usd_min`, `fdv_usd_max` and `reserve_in_usd_max` are honoured together with `pool_created_hour_min`; `quote_token_addresses` returned no rows; `checks=on_coingecko` and `holder_count_min` did not filter as documented.
+- **A stale pool can hold the most reserve.** DOG on Solana has a `DOG / SOL` pool with $96k in it and no volume, above its live $22k pool, so a sort on reserve alone picks a pool with no trading (`tokenPools` in `src/ingest/coingecko.ts`, `deepestPool` in `src/server/tokens.ts`).
 
 ---
 
@@ -320,4 +391,4 @@ Open questions (not documented on the cited pages, and not settled by the repo):
 
 ## Calls the survivorship check adds
 
-`src/server/cohort.ts` reads a megafilter page (section 6) twice, both for pools at least as old as the period's start: sorted by 24-hour volume inside a band on today's reserve and fully diluted value around the trader's own token, and once with `reserve_in_usd_max=1000` sorted by creation, which is where dead pools are looked for. It reads multiple pools data (section 11) for the candidates' fees, one page of an empty candidate's first day of hourly candles before its whole period, and the trades of each member's first quarter hour at the period's start, then its first hour, to fit the depth its row prices on. Observed on 3 Dec 2026: `fdv_usd_min`, `fdv_usd_max` and `reserve_in_usd_max` are honoured together with `pool_created_hour_min`; `quote_token_addresses` returned no rows; `checks=on_coingecko` and `holder_count_min` did not filter as documented. A pool with under $1,000 in reserve may still trade, on Meteora DAMM v2 and CLMM pools, so death is dated from the pool's candles, not its reserve.
+`src/server/cohort.ts` reads the trader's coin by contract (section 13), then CoinGecko's categories (section 14) and the chosen category's members (section 15), then the coins list (section 16), each reused from the cache for a day. The category is the most specific of the trader's coin categories with at least 15 members: a Solana kind such as Solana Meme, then a theme such as Dog-Themed, then Meme, then an ecosystem or an index. It reads the trader's token's info (section 12) and each peer's, which the exclusions that always apply hang on, and each peer's own pool list (section 8) through the picker's `deepestPool`. It reads one megafilter page (section 6), for pools at least as old as the period's start with `reserve_in_usd_max=1000` and sorted by creation, which is where dead pools are looked for. Then it reads multiple pools data (section 11) for the candidates' fees and reserves, tokens data by addresses (section 10) for their symbols, one page of an empty candidate's first day of hourly candles before its whole period, and the trades of each member's first quarter hour at the period's start, then its first hour, to fit the depth its row prices on. Observed on 3 Dec 2026 on WIF over 90 days: 10 peers from Solana Meme and 18 near-empty pools cost 80 credits on a cold cache and none on a warm one, in 22 seconds. A pool with under $1,000 in reserve may still trade, on Meteora DAMM v2 and CLMM pools, so death is dated from the pool's candles, not its reserve.

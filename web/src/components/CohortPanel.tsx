@@ -66,7 +66,7 @@ export function CohortPanel({ source, result, open, onGrid, onOpenRow }: Props) 
     return (
       <section className="whatif cohort" aria-busy="true">
         {head}
-        <p className="cohort-load">Testing the idea on other tokens, dead ones included. This reads about 20 pools from CoinGecko.</p>
+        <p className="cohort-load">Testing the idea on tokens CoinGecko files with yours, and looking for ones that died. This takes about half a minute.</p>
       </section>
     );
   }
