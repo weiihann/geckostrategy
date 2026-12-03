@@ -1,5 +1,5 @@
 /**
- * A Jupiter that lives in the browser, so the whole drawer flow runs with the server in mock mode, and without a wallet. It implements
+ * A Jupiter that lives in the browser, so the whole drawer flow runs without a Jupiter key or a wallet. It implements
  * the same `JupiterApi` and `Signer` the real flow uses, and its deposits and withdrawals pass the same `inspect`
  * checks. Nothing it does leaves the page.
  */
@@ -19,7 +19,6 @@ export interface MockOrder {
   readonly id: string;
   readonly family: OrderFamily;
   readonly inputMint: string;
-  readonly outputMint: string;
   readonly inputAmount: string;
 }
 
@@ -36,9 +35,9 @@ export function mockJupiter({ mint, lastPrice }: { readonly mint: string; readon
   let next = 1;
   const signature = (what: string, n: number) => `mock-${what}-${n}`;
   const unknown = (id: string) => new JupiterFailure("upstream", `Mock Jupiter: order ${id} not found.`, 404);
-  const create = (family: OrderFamily, body: { readonly inputMint: string; readonly outputMint: string; readonly inputAmount: string }) => {
+  const create = (family: OrderFamily, body: { readonly inputMint: string; readonly inputAmount: string }) => {
     const id = `mock-order-${next++}`;
-    open.set(id, { id, family, inputMint: body.inputMint, outputMint: body.outputMint, inputAmount: body.inputAmount });
+    open.set(id, { id, family, inputMint: body.inputMint, inputAmount: body.inputAmount });
     return Promise.resolve({ id, txSignature: signature("deposit", next) });
   };
   // The transaction builder loads only when a mock deposit or withdrawal is crafted, like web3.js on the real path.
@@ -56,14 +55,10 @@ export function mockJupiter({ mint, lastPrice }: { readonly mint: string; readon
     craft: async (_, body) => {
       const { base64Of, transferChecked, txOf } = await fake();
       const tx = txOf(body.userAddress, [transferChecked(MOCK_WALLET_TOKENS, body.inputMint, MOCK_VAULT_TOKENS, body.userAddress, BigInt(body.amount))]);
-      return { transaction: base64Of(tx), requestId: `mock-deposit-${next}`, receiverAddress: MOCK_VAULT };
+      return { transaction: base64Of(tx), requestId: `mock-deposit-${next}` };
     },
     placePrice: (_, body) => create("price", body),
     placeDca: (_, body) => create("dca", body),
-    orders: (_, family) => {
-      const mine = [...open.values()].filter((o) => o.family === family);
-      return Promise.resolve({ orders: mine.map((o) => ({ id: o.id, state: "open", inputMint: o.inputMint, outputMint: o.outputMint, inputAmount: o.inputAmount })), pagination: { total: mine.length, limit: 20, offset: 0 } });
-    },
     cancel: async (_, family, id) => {
       const order = open.get(id);
       if (!order || order.family !== family) throw unknown(id);
@@ -90,13 +85,12 @@ export function mockJupiter({ mint, lastPrice }: { readonly mint: string; readon
 /** Which Jupiter the drawer talks to, and the market its order is priced on. */
 export type JupiterFlow =
   | { readonly kind: "live"; readonly market: Market }
-  | { readonly kind: "mock"; readonly why: "demo" | "server"; readonly market: Market; readonly mock: MockJupiter }
+  | { readonly kind: "mock"; readonly why: "demo" | "no_key"; readonly market: Market; readonly mock: MockJupiter }
   | { readonly kind: "blocked"; readonly message: string };
 
 /**
- * Demo data always plays the order on the mock. Live data asks the server for Jupiter's prices: a server in mock
- * mode answers `mock` and the drawer plays on the mock, while a live server runs the real flow, and any other failure
- * blocks instead of pretending.
+ * Demo data always plays the order on the mock. Live data asks the server for Jupiter's prices, and only the server's
+ * `no_key` answer turns to the mock: with a key the real flow runs, and any other failure blocks instead of pretending.
  */
 export async function chooseFlow({ sourceKind, api, mint, lastPrice }: {
   readonly sourceKind: DataSource["kind"];
@@ -104,7 +98,7 @@ export async function chooseFlow({ sourceKind, api, mint, lastPrice }: {
   readonly mint: string;
   readonly lastPrice: number;
 }): Promise<JupiterFlow> {
-  const toMock = async (why: "demo" | "server"): Promise<JupiterFlow> => {
+  const toMock = async (why: "demo" | "no_key"): Promise<JupiterFlow> => {
     const mock = mockJupiter({ mint, lastPrice });
     const market = marketOf(await mock.api.prices([mint, SOL_MINT]), mint);
     return typeof market === "string" ? { kind: "blocked", message: market } : { kind: "mock", why, market, mock };
@@ -114,7 +108,7 @@ export async function chooseFlow({ sourceKind, api, mint, lastPrice }: {
     const market = marketOf(await api.prices([mint, SOL_MINT]), mint);
     return typeof market === "string" ? { kind: "blocked", message: market } : { kind: "live", market };
   } catch (e) {
-    if (e instanceof JupiterFailure && e.code === "mock") return toMock("server");
+    if (e instanceof JupiterFailure && e.code === "no_key") return toMock("no_key");
     return { kind: "blocked", message: e instanceof Error ? e.message : "Jupiter could not be reached." };
   }
 }
