@@ -79,6 +79,9 @@ export interface Lab {
   open(tested: Tested): void;
   reset(): void;
   dismiss(): void;
+
+  /** Runs a plan the page built, as a cohort row's plan on its token, and shows it with `text` in the composer. */
+  runOn(text: string, plan: Plan, defaulted: readonly Defaulted[], pool: string): Promise<void>;
 }
 
 /** `restored` is a run reopened from the lab URL: its sentence goes back in the composer and it becomes the current run. */
@@ -144,25 +147,39 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     }
   }, []);
 
+  /** Runs a plan and settles the lab on its outcome. `shown` is the program the card shows while it runs, for a script a model wrote. */
+  const runAs = useCallback(
+    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null) => {
+      const token = begin(nextText, plan.kind === "rule" ? "Testing the rule" : "Testing the script", shown);
+      const outcome = await runPlan(plan, defaulted, chosenPool, progressFor(token));
+      settle(token, nextText, outcome, shown);
+    },
+    [begin, runPlan, progressFor, settle],
+  );
+
   const runSentence = useCallback(
     async (nextText: string, chosenPool: string | null) => {
       const p = parseStrategy(nextText, { now });
       const r = routeOf(nextText, p, completePlan(p.draft, p.assumed));
       if (r.kind !== "plan") return;
-      const token = begin(nextText, "Testing the rule", null);
-      const outcome = await runPlan(r.plan, r.defaulted, chosenPool, progressFor(token));
-      settle(token, nextText, outcome, null);
+      await runAs(nextText, r.plan, r.defaulted, chosenPool, null);
     },
-    [now, begin, runPlan, progressFor, settle],
+    [now, runAs],
   );
 
   const runScript = useCallback(
     async (shown: ShownScript, preferred: string | null) => {
-      const token = begin(shown.text, "Testing the script", shown);
-      const outcome = await runPlan({ kind: "script", script: shown.script }, shown.defaulted, preferred, progressFor(token));
-      settle(token, shown.text, outcome, shown);
+      await runAs(shown.text, { kind: "script", script: shown.script }, shown.defaulted, preferred, shown);
     },
-    [begin, runPlan, progressFor, settle],
+    [runAs],
+  );
+
+  const runOn = useCallback(
+    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string) => {
+      const shown = plan.kind === "script" && plan.script.template === undefined ? { text: nextText, script: plan.script, defaulted } : null;
+      await runAs(nextText, plan, defaulted, chosenPool, shown);
+    },
+    [runAs],
   );
 
   const open = useCallback((tested: Tested) => {
@@ -200,6 +217,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     setPickerOpen,
     runSentence,
     runScript,
+    runOn,
     open,
     reset,
     dismiss,

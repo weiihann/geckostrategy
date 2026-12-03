@@ -5,10 +5,11 @@
 import { z } from "zod";
 import type { Progress } from "../../../src/core/api";
 import type { RunErrorCode, RunOutcome } from "../../../src/core/result";
+import type { Cohort } from "../../../src/core/cohort";
 import { encodeParam } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WhatIfResponseSchema } from "./wire";
+import { CohortResponseSchema, PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WhatIfResponseSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -134,6 +135,14 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       const parsed = WhatIfResponseSchema.safeParse(await response.json());
       if (!parsed.success) throw new Error("The server sent a grid this page could not read.");
       return parsed.data.grid;
+    },
+
+    async cohort(result, signal): Promise<Cohort | null> {
+      const response = await options.fetch(`/api/cohort?${query({ run: result.id })}`, { signal });
+      if (!response.ok) throw new Error(await refusalText(response, "/api/cohort"));
+      const parsed = CohortResponseSchema.safeParse(await response.json());
+      if (!parsed.success) throw new Error("The server sent a cohort this page could not read.");
+      return parsed.data.cohort;
     },
   };
 }

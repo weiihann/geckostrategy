@@ -395,6 +395,89 @@ export async function allPoolsInWindow(
   return { kind: "ok", data: { items, nextCursor: "more", exhausted: false, pages: args.maxPages } };
 }
 
+/** A pool as one of CoinGecko's listings describes it. Its reserve is today's, never the reserve of a past day. */
+export interface ListedPool {
+  readonly pool: PoolAddress;
+  readonly baseToken: TokenAddress;
+  readonly dex: string;
+  /** As CoinGecko names the pool. Null when the listing carries no name. */
+  readonly name: string | null;
+  /** Unix ms. */
+  readonly createdAt: number;
+  /** Null when the API has no figure, which includes dead pools. */
+  readonly reserveUsd: number | null;
+  /** In percent. Null when the listing carries no fee. */
+  readonly feePercent: number | null;
+}
+
+const listedPool: z.ZodType<ListedPool> = z
+  .looseObject({
+    attributes: z.looseObject({
+      address: poolId,
+      name: z.string().nullish(),
+      pool_created_at: isoMs,
+      reserve_in_usd: z.string().nullable(),
+      pool_fee_percentage: optNum,
+    }),
+    relationships: z.looseObject({ base_token: relation, dex: relation }),
+  })
+  .transform((r) => ({
+    pool: r.attributes.address,
+    baseToken: tokenRelation.parse(r.relationships.base_token.data.id),
+    dex: r.relationships.dex.data.id,
+    name: r.attributes.name ?? null,
+    createdAt: r.attributes.pool_created_at,
+    reserveUsd: r.attributes.reserve_in_usd === null ? null : Number(r.attributes.reserve_in_usd),
+    feePercent: r.attributes.pool_fee_percentage,
+  }));
+
+const listedPools = z.object({ data: z.array(listedPool) }).transform((p) => p.data);
+
+export type MegafilterSort = "h24_volume_usd_desc" | "pool_created_at_desc" | "reserve_in_usd_desc";
+
+export interface MegafilterQuery {
+  /** Pool age in whole hours. At least `createdHourMin`, and at most `createdHourMax` when given. */
+  readonly createdHourMin: number;
+  readonly createdHourMax?: number;
+  /** A band on today's reserve in USD. */
+  readonly reserveUsdMin?: number;
+  readonly reserveUsdMax?: number;
+  /** A band on the token's fully diluted value today, in USD. */
+  readonly fdvUsdMin?: number;
+  readonly fdvUsdMax?: number;
+  readonly sort: MegafilterSort;
+  readonly page?: number;
+}
+
+/** One page of up to 20 Solana pools from `/onchain/pools/megafilter`, in its sort's order. */
+export function megafilter(client: CoinGeckoGet, args: MegafilterQuery, options: GetOptions = {}): Promise<ApiResult<ListedPool[]>> {
+  const { createdHourMin, createdHourMax, reserveUsdMin, reserveUsdMax, fdvUsdMin, fdvUsdMax, sort, page = 1 } = args;
+  return call(
+    client,
+    "/onchain/pools/megafilter",
+    { networks: "solana", pool_created_hour_min: createdHourMin, pool_created_hour_max: createdHourMax, reserve_in_usd_min: reserveUsdMin, reserve_in_usd_max: reserveUsdMax, fdv_usd_min: fdvUsdMin, fdv_usd_max: fdvUsdMax, sort, page },
+    listedPools,
+    options,
+  );
+}
+
+/** Most pools one multi request may name. */
+export const POOLS_PER_MULTI = 30;
+
+/**
+ * `/onchain/networks/solana/pools/multi/{addresses}`: up to 30 pools for one credit, each with its fee. A pool the
+ * API does not know is left out rather than failing the others.
+ */
+export async function poolsMulti(client: CoinGeckoGet, args: { pools: readonly PoolAddress[] }, options: GetOptions = {}): Promise<ApiResult<Map<PoolAddress, ListedPool>>> {
+  const out = new Map<PoolAddress, ListedPool>();
+  for (let i = 0; i < args.pools.length; i += POOLS_PER_MULTI) {
+    const r = await call(client, `${SOL}/pools/multi/${args.pools.slice(i, i + POOLS_PER_MULTI).join(",")}`, {}, listedPools, options);
+    if (r.kind === "error") return r;
+    for (const pool of r.data) out.set(pool.pool, pool);
+  }
+  return { kind: "ok", data: out };
+}
+
 /**
  * Trades in a window of at most 30 days, oldest first, one row per trade id.
  * The API returns the newest trades first, so the first pages are the ones a backward walk from now needs.
@@ -457,6 +540,8 @@ export interface TokenDetail {
   image: string | null;
   priceUsd: number | null;
   marketCapUsd: number | null;
+  /** Fully diluted value today in USD. Null when the API has no figure. */
+  fdvUsd: number | null;
   totalSupply: number | null;
   /** The token's pools, deepest first as the API ranks them. */
   topPools: PoolAddress[];
@@ -479,6 +564,7 @@ const tokenData: z.ZodType<TokenDetail> = z
       coingecko_coin_id: z.string().nullish(),
       price_usd: optNum,
       market_cap_usd: optNum,
+      fdv_usd: optNum,
       normalized_total_supply: optNum,
     }),
     relationships: z.looseObject({ top_pools: z.looseObject({ data: z.array(z.looseObject({ id: z.string() })) }).optional() }).optional(),
@@ -491,6 +577,7 @@ const tokenData: z.ZodType<TokenDetail> = z
     coingeckoCoinId: r.attributes.coingecko_coin_id ?? null,
     priceUsd: r.attributes.price_usd,
     marketCapUsd: r.attributes.market_cap_usd,
+    fdvUsd: r.attributes.fdv_usd,
     totalSupply: r.attributes.normalized_total_supply,
     topPools: (r.relationships?.top_pools?.data ?? []).flatMap((p) => {
       const pool = poolRelation.safeParse(p.id);
@@ -639,4 +726,15 @@ export async function poolOhlcvBetween(
   }
   const candles = [...byTs.values()].sort((a, b) => a[0] - b[0]);
   return { kind: "ok", data: { candles, complete: complete && !failed } };
+}
+
+/** `/onchain/networks/solana/tokens/{address}/info`: the categories CoinGecko files a token under, by name, such as "Dog". */
+export function tokenInfo(client: CoinGeckoGet, args: { token: TokenAddress }, options: GetOptions = {}): Promise<ApiResult<string[]>> {
+  return call(
+    client,
+    `${SOL}/tokens/${args.token}/info`,
+    {},
+    z.looseObject({ data: z.looseObject({ attributes: z.looseObject({ address: tokenId, categories: z.array(z.string()).nullish() }) }) }).transform((r) => r.data.attributes.categories ?? []),
+    options,
+  );
 }

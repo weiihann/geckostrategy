@@ -48,3 +48,9 @@ Every CoinGecko number carries "Data by CoinGecko API". Every number GeckoStrate
 Kept: the CoinGecko client with its cache, throttle and credit cap; the typed endpoints; the fill model with fitted depth and refusals; the Hono server; the web shell, the gecko mark and the attribution.
 
 Removed: the universe spec and its engine, the holdout and its Solana memo, the wallet replay page, and the funded server wallet. The hourly recorder of new PumpSwap pools and the MCP endpoint went with the stress test into tag `full-v1`.
+
+## The survivorship check
+
+A result has one more action, "Test on other tokens". It runs the same plan on a cohort of other Solana tokens and shows the returns across them: the median, how many beat holding, the best and the worst, how many pools died during the period, and one line setting the survivors' median against every token's, which is the survivorship gap. Clicking a token opens that token's full run. The MCP tool `test_cohort` returns the same summary.
+
+CoinGecko has no list of pools as they were on a past day. The cohort comes from two of its lists today: its most-traded pools, cut to a band on today's liquidity and value around the trader's own token, and its pools with under $1,000 in them, which is where dead ones are looked for on purpose. Every candidate is then held to its own hourly candles: created before the period began, and trading at least ten times the plan's order in its first day. The panel says all of this, and that dead pools are under-counted. A plan with a fixed price or market-cap level cannot move to other tokens and says so in one line. A row times fills to the hour and prices impact on the depth the pool's trades showed at the period's start. One check spends about 80 credits on a cold cache and nothing on a warm one.

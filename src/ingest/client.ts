@@ -247,7 +247,8 @@ export interface MeterOptions {
 /** Replaces pool and token addresses in a CoinGecko path with `{pool}` / `{token}` placeholders. */
 export function endpointTemplate(path: string): string {
   return path
-    .replace(/\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/pools/{pool}")
+  .replace(/\/pools\/multi\/[^/]+/g, "/pools/multi/{pools}")
+  .replace(/\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/pools/{pool}")
     .replace(/\/tokens\/multi\/[^/]+/g, "/tokens/multi/{tokens}")
     .replace(/\/tokens\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/tokens/{token}");
 }

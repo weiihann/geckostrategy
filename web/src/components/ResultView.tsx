@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Orbit } from "lucide-react";
+import { Layers, Orbit } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
@@ -82,18 +82,27 @@ interface Props {
   readonly whatIf?: ReactNode;
   /** Opens the Jupiter drawer. Null when the plan rests no order, so no action shows. */
   readonly onJupiter: (() => void) | null;
+  /** Starts the survivorship check on other tokens. Null when the plan cannot move to other tokens, and `cohortNote` then says why. */
+  readonly onCohort: (() => void) | null;
+  readonly cohortNote: string | null;
+  readonly cohortOpen: boolean;
 }
 
-export function ResultView({ result, playKey, whatIf, onJupiter }: Props) {
+export function ResultView({ result, playKey, whatIf, onJupiter, onCohort, cohortNote, cohortOpen }: Props) {
   const { t, playing, play, scrub } = usePlayhead(playKey);
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
   return (
     <div className="result">
       <div className="rhead">
         <span className="eyebrow">Tested · {result.token.symbol} · {result.token.pool.name}</span>
-        {onJupiter !== null && (
-          <button type="button" className="btn quiet" onClick={onJupiter}><Orbit size={14} aria-hidden="true" />Trade on Jupiter</button>
-        )}
+        <span className="rhead-actions">
+          {cohortNote !== null ? <span className="fine">{cohortNote}</span> : onCohort !== null && (
+            <button type="button" className="btn quiet" aria-pressed={cohortOpen} onClick={onCohort}><Layers size={14} aria-hidden="true" />Test on similar tokens</button>
+          )}
+          {onJupiter !== null && (
+            <button type="button" className="btn quiet" onClick={onJupiter}><Orbit size={14} aria-hidden="true" />Trade on Jupiter</button>
+          )}
+        </span>
       </div>
       <Verdict r={result} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onPlay={play} />

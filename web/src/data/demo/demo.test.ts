@@ -5,6 +5,7 @@ import { complete, type Script } from "../../../../src/core/strategy";
 import { completePlan } from "../../../../src/script/templates";
 import { parseStrategy } from "../../../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../../../src/script/examples";
+import { planOn } from "../../../../src/core/cohort";
 import type { DataSource } from "../source";
 import { createDemoSource, EXAMPLES, resolvePeriod } from "./index";
 import { memoryStore } from "./store";
@@ -149,19 +150,20 @@ describe("stored runs", () => {
   });
 });
 
-describe("the what-if grid", () => {
-  async function runIdea(text: string, demo: DataSource) {
-    const parsed = parseStrategy(text, { now: NOW });
-    const done = completePlan(parsed.draft, parsed.assumed);
-    if (!done.ok) throw new Error(`${text} does not complete`);
-    const name = done.plan.kind === "rule" ? done.plan.strategy.token : done.plan.script.token;
-    const [token] = await demo.searchTokens(name);
-    if (!token) throw new Error(`No bundled token for ${name}`);
-    const outcome = await demo.run({ plan: done.plan, defaulted: done.defaulted, pool: token.pool.address }, () => {});
-    if (!outcome.ok) throw new Error(outcome.error.message);
-    return outcome.result;
-  }
+/** Runs an indicator idea or a rule on its bundled token, the way a click on the page would. */
+async function runIdea(text: string, demo: DataSource) {
+  const parsed = parseStrategy(text, { now: NOW });
+  const done = completePlan(parsed.draft, parsed.assumed);
+  if (!done.ok) throw new Error(`${text} does not complete`);
+  const name = done.plan.kind === "rule" ? done.plan.strategy.token : done.plan.script.token;
+  const [token] = await demo.searchTokens(name);
+  if (!token) throw new Error(`No bundled token for ${name}`);
+  const outcome = await demo.run({ plan: done.plan, defaulted: done.defaulted, pool: token.pool.address }, () => {});
+  if (!outcome.ok) throw new Error(outcome.error.message);
+  return outcome.result;
+}
 
+describe("the what-if grid", () => {
   test.each(["buy WIF when the RSI hits 30 and sell when it hits 70", "Buy JUP if it drops 15% from its 7-day high, take profit at 20%, stop loss 10%."])(
     "prices every cell as the demo's full run of its sentence: %s",
     async (sentence) => {
@@ -197,5 +199,47 @@ describe("the what-if grid", () => {
     const outcome = await demo.run({ plan: { kind: "script", script: script.script }, defaulted: [], pool: token?.pool.address ?? "" }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
     expect(await demo.whatIf(outcome.result, script.prompt, new AbortController().signal)).toBeNull();
+  });
+});
+
+describe("the cohort on the demo's tokens", () => {
+  const signal = () => new AbortController().signal;
+  const idea = "buy WIF when the RSI hits 30 and sell when it hits 70";
+
+  test("is the other bundled tokens, each run exactly as a demo run of the plan on it, with a token launched inside the period left out", async () => {
+    const demo = source();
+    const result = await runIdea(idea, demo);
+    const cohort = await demo.cohort(result, signal());
+    if (cohort === null) throw new Error("no cohort");
+    expect(cohort.rows.map((r) => [r.token.symbol, r.kind])).toEqual([
+      ["BONK", "tested"],
+      ["POPCAT", "tested"],
+      ["JUP", "tested"],
+      ["PUMP", "tested"],
+      ["BOME", "tested"],
+      ["TSLAX", "tested"],
+      ["XTEN", "left_out"],
+    ]);
+    expect(cohort.selection).toBe("The demo's 7 other bundled tokens, picked by hand, with 6 of them over the period.");
+    expect(cohort.limits).toContain("no survivorship sample");
+    expect(cohort.approx).toBeNull();
+    expect(cohort.credits).toBe(0);
+    expect(cohort.summary.died).toBe(0);
+    expect(cohort.summary.gap).toBe("No token in this group died during the period, so this shows how the idea travels to similar tokens, not survivorship bias.");
+    for (const row of cohort.rows) {
+      if (row.kind !== "tested") continue;
+      const [token] = await demo.searchTokens(row.token.symbol);
+      const outcome = await demo.run({ plan: planOn(result.plan, row.token.symbol), defaulted: result.defaulted, pool: token?.pool.address ?? "" }, () => {});
+      if (!outcome.ok) throw new Error(outcome.error.message);
+      expect(row.pnlPct).toBe(outcome.result.metrics.pnlPct);
+      expect(row.holdPct).toBe(outcome.result.metrics.holdPct);
+      expect(row.trades).toBe(outcome.result.metrics.trades);
+    }
+  });
+
+  test("is nothing for a plan with fixed prices", async () => {
+    const demo = source();
+    const result = await runIdea("Buy WIF when it hits $0.20, sell at $0.26, stop at $0.17.", demo);
+    expect(await demo.cohort(result, signal())).toBeNull();
   });
 });

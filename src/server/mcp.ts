@@ -8,11 +8,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { RunResult } from "../core/result";
+import { COHORT_REFUSAL_TEXT, cohortRefusal, type Cohort } from "../core/cohort";
 import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
 import type { ServerDeps } from "./deps";
 import type { Slot } from "./limits";
+import { checkCohort } from "./cohort";
 import { runPlan, storedRun } from "./run";
 import { searchTokens } from "./tokens";
 
@@ -38,7 +40,8 @@ Workflow
 2. Call search_tokens with the token the trader named. Several tokens often share a symbol. Pick by mint, liquidity, and whether CoinGecko lists the token as a coin.
 3. Call run_program with the program and the pool of the candidate you picked.
 4. When run_program returns an error with a bar time, fix the program and call run_program again.
-5. Tell the trader the result in plain words and send them the link. It opens the full replay.
+5. Call test_cohort with the run's id when the trader asks whether the idea holds on other tokens, not only the one they picked. It reports the returns across the cohort, the pools that died and the survivorship gap. A plan with fixed prices or market caps cannot move to other tokens.
+6. Tell the trader the result in plain words and send them the link. It opens the full replay.
 
 The program
 - Write plain JavaScript. No TypeScript, no type annotations, no imports, no require.
@@ -144,6 +147,51 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
   };
 }
 
+/** What a model needs to judge a survivorship check and pass it on: how the tokens were chosen, the returns across them, and each token. */
+export function cohortReport(cohort: Cohort, creditsSpent: number) {
+  const s = cohort.summary;
+  const round = (x: number | null) => (x === null ? null : cents(x));
+  return {
+    run_id: cohort.runId,
+    period: { from: iso(cohort.period.from), to: iso(cohort.period.to) },
+    selection: cohort.selection,
+    limits: cohort.limits,
+    approximation: cohort.approx,
+    summary: {
+      tested: s.tested,
+      beat_holding: s.beatHold,
+      median_pct: round(s.medianPct),
+      best: s.best === null ? null : { symbol: s.best.symbol, pct: cents(s.best.pct) },
+      worst: s.worst === null ? null : { symbol: s.worst.symbol, pct: cents(s.worst.pct) },
+      died_in_period: s.died,
+      survivors: s.survivors,
+      survivorship_gap: s.gap,
+    },
+    rows: cohort.rows.map((r) => ({
+      symbol: r.token.symbol,
+      name: r.token.name,
+      mint: r.token.address,
+      pool: r.pool.address,
+      dex: r.pool.dex,
+      found: r.origin,
+      age_days_at_start: r.ageDays,
+      liquidity_usd_now: r.pool.liquidityUsd,
+      status: r.kind,
+      ...(r.kind === "tested"
+        ? { pnl_pct: cents(r.pnlPct), hold_pct: cents(r.holdPct), versus_hold_pct: cents(r.pnlPct - r.holdPct), trades: r.trades, died: r.diedAt !== null, died_at: r.diedAt === null ? null : iso(r.diedAt) }
+        : { why: r.why }),
+    })),
+    credits_spent: creditsSpent,
+    data_used: (cohort.provenance ?? []).map((p) => ({
+      endpoint: p.endpoint,
+      calls: p.calls,
+      cached: p.cached,
+      credits: p.credits,
+    })),
+    attribution: ATTRIBUTION,
+  };
+}
+
 /** What one MCP request may do on behalf of its client: spend through its share, and take one of its run slots. */
 export interface McpClient {
   /** The server's deps, with CoinGecko seen through the client's hour. */
@@ -244,6 +292,31 @@ export async function handleMcp(request: Request, client: McpClient): Promise<Re
     async ({ run_id }) => {
       const result = storedRun(deps, run_id);
       return result === null ? toolError(`No stored run ${run_id}.`) : json(summarize(result, deps.publicUrl, 0));
+    },
+  );
+
+  server.registerTool(
+    "test_cohort",
+    {
+      description:
+        "Tests a stored run's plan on a cohort of about 20 other Solana tokens and returns the returns across them: the median, how many beat holding, the best and worst, how many pools died in the period, and the survivorship gap between the survivors and all tokens. Dead pools are looked for on purpose, and the answer says how the tokens were chosen and what CoinGecko's lists cannot see. The plan must move to other tokens: percent rules, indicator templates and programs do, fixed prices and market caps do not. Rows time fills to the hour and price impact on the depth each pool showed at the period's start. Takes a run slot and spends up to 120 credits on a cold cache.",
+      inputSchema: { run_id: z.string().trim().min(1).max(64).describe("The run_id run_program returned.") },
+    },
+    async ({ run_id }, extra) => {
+      const source = storedRun(deps, run_id);
+      if (source === null) return toolError(`No stored run ${run_id}.`);
+      const refusal = cohortRefusal(source.plan);
+      if (refusal !== null) return toolError(COHORT_REFUSAL_TEXT[refusal]);
+      const slot = client.admit();
+      if (!slot.ok) return toolError(slot.message);
+      // Counts this call's credits on top of the client's hour, so a cached check reports that it cost nothing.
+      const counted = meter(deps.api, Number.POSITIVE_INFINITY);
+      try {
+        const answer = await checkCohort({ ...deps, api: { get: counted.get, credits: deps.api.credits } }, run_id, extra.signal);
+        return answer?.cohort === null || answer === null ? toolError(`No cohort for run ${run_id}.`) : json(cohortReport(answer.cohort, counted.spent));
+      } finally {
+        slot.release();
+      }
     },
   );
 

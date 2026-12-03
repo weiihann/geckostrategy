@@ -5,6 +5,7 @@
  * result carries a note that says so: hourly timing, impact from pool liquidity, a fixed set of tokens.
  */
 import type { Progress, WhatIf } from "../../../../src/core/api";
+import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortRow } from "../../../../src/core/cohort";
 import { compactUsd } from "../../../../src/core/format";
 import { grossEquityOf, type Candle, type EndpointUsage, type Note, type RunOutcome, type RunResult, type TokenCandidate, type TokenInfo } from "../../../../src/core/result";
 import type { Period, Plan } from "../../../../src/core/strategy";
@@ -238,7 +239,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
       let sim: OnHours;
       try {
-        sim = runOnHours(decide, { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply) }, size, pricing.quote, sol);
+        sim = await runOnHours(decide, { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply) }, size, pricing.quote, sol);
       } catch (error) {
         // A script's own failure is an outcome the model loop can repair. Anything else is a bug.
         if (error instanceof ScriptError) return { ok: false, error: { code: "script_error", message: error.message } };
@@ -318,10 +319,64 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           signal.throwIfAborted();
           const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
           const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
-          return runOnHours(decide, { ...span, hourly, supply }, size, pricing.quote, sol).books.metrics;
+          return (await runOnHours(decide, { ...span, hourly, supply }, size, pricing.quote, sol)).books.metrics;
         },
         { approx: null, credits: () => 0 },
       );
+    },
+
+    // The cohort is the demo's other bundled tokens, each run exactly as a demo run of the plan on it would be, so nothing in it is approximate.
+    async cohort(result, signal): Promise<Cohort | null> {
+      if (cohortRefusal(result.plan) !== null) return null;
+      const { size } = result.plan.kind === "rule" ? result.plan.strategy : result.plan.script;
+      const span = { from: result.period.from / 1000, to: result.period.to / 1000 };
+      const [tokens, solFile] = await Promise.all([bundle.tokens(), bundle.candles("sol")]);
+      const sol = solPrice(unpackCandles(solFile));
+      const rows: CohortRow[] = [];
+      for (const token of tokens) {
+        const { info } = token;
+        if (info.pool.address === result.token.pool.address) continue;
+        const member = {
+          token: { symbol: info.symbol, name: info.name, address: info.address, image: info.image },
+          pool: info.pool,
+          origin: "bundled" as const,
+          ageDays: info.pool.createdAt === null ? null : Math.round((span.from * 1000 - info.pool.createdAt) / (DAY * 1000)),
+        };
+        if ((info.pool.createdAt ?? 0) > result.period.from) {
+          rows.push({ ...member, kind: "left_out", why: "Launched after the period began." });
+          continue;
+        }
+        const pricing = pricingOf(token);
+        if ("refused" in pricing) {
+          rows.push({ ...member, kind: "untested", why: pricing.refused });
+          continue;
+        }
+        const all = unpackCandles(await bundle.candles(token.id));
+        signal.throwIfAborted();
+        const { decide, hourly } = await decider(result.plan, span, all, sizeUsd(size, sol));
+        try {
+          const sim = await runOnHours(decide, { ...span, hourly, supply: supplyOf(info.supply) }, size, pricing.quote, sol);
+          const { pnlPct, holdPct, trades } = sim.books.metrics;
+          rows.push({ ...member, kind: "tested", pnlPct, holdPct, trades, diedAt: diedAt(candlesIn(span, all), span.to * 1000) });
+        } catch (error) {
+          if (!(error instanceof ScriptError)) throw error;
+          rows.push({ ...member, kind: "untested", why: `The program failed on this token: ${error.message}` });
+        }
+      }
+      const kept = rows.filter((r) => r.kind !== "left_out").length;
+      return {
+        id: `cohort-${result.id}`,
+        engine: ENGINE,
+        createdAt: Date.now(),
+        runId: result.id,
+        period: result.period,
+        selection: `The demo's ${rows.length} other bundled tokens, picked by hand, with ${kept} of them over the period.`,
+        limits: "A hand-picked set of tokens that all still trade, so it is no survivorship sample and cannot show a gap.",
+        rows,
+        summary: summarizeCohort(rows),
+        approx: null,
+        credits: 0,
+      };
     },
   };
 }

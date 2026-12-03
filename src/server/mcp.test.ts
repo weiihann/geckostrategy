@@ -34,6 +34,8 @@ async function connect() {
   const deps = fixtureDeps((url) => {
     calls.push(url.pathname);
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
+    if (url.pathname === "/api/v3/onchain/pools/megafilter") return { data: [] };
+    if (path === `/tokens/${TOKEN}/info`) return { data: { attributes: { address: TOKEN, categories: ["Dog"] } } };
     if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
     if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
     if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
@@ -58,6 +60,13 @@ const Summary = z.object({
   attribution: z.string(),
 });
 
+const Cohort = z.object({
+  run_id: z.string(),
+  summary: z.object({ tested: z.number(), beat_holding: z.number(), survivorship_gap: z.string() }),
+  rows: z.array(z.object({ symbol: z.string(), status: z.string() })),
+  limits: z.string(),
+});
+
 const program = (source: string) => ({
   token: "TEST",
   pool: POOL,
@@ -68,10 +77,10 @@ const program = (source: string) => ({
 });
 
 describe("the MCP connector", () => {
-  test("lists its four tools", async () => {
+  test("lists its five tools", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["describe_toolkit", "get_run", "run_program", "search_tokens"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["describe_toolkit", "get_run", "run_program", "search_tokens", "test_cohort"]);
   });
 
   test("describe_toolkit holds the whole toolkit", async () => {
@@ -120,5 +129,18 @@ describe("the MCP connector", () => {
     expect(again.credits_spent).toBe(0);
     expect(again.run_id).toBe(first.run_id);
     expect(calls.length).toBe(before);
+  });
+
+  test("test_cohort reports the plan on the cohort of a stored run, and refuses a run it does not hold", async () => {
+    const { call } = await connect();
+    const run = Summary.parse((await call("run_program", program(TRADER))).structuredContent);
+    const report = Cohort.parse((await call("test_cohort", { run_id: run.run_id })).structuredContent);
+    // The listings are empty here, so the cohort is the trader's own token alone.
+    expect(report.summary.tested).toBe(1);
+    expect(report.rows).toEqual([{ symbol: "TEST", status: "tested" }]);
+    expect(report.limits).toContain("CoinGecko has no list of pools");
+    const missing = await call("test_cohort", { run_id: "nope" });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toBe("No stored run nope.");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../../../src/core/api";
-import type { RunOutcome, RunResult } from "../../../src/core/result";
+import type { RunErrorCode, RunOutcome, RunResult } from "../../../src/core/result";
+import { summarizeCohort, type Cohort } from "../../../src/core/cohort";
 import { complete, decodeParam, ScriptSchema, StrategySchema, type Defaulted, type Plan, type Script } from "../../../src/core/strategy";
 import { parseStrategy } from "../../../src/parse";
 import { createDemoSource } from "./demo/index";
@@ -158,5 +159,28 @@ describe("rate limits", () => {
   test("a 429 on the preview fails with the server's message", async () => {
     const live = createLiveSource({ fetch: tooMany, openStream: fakeStreams().open });
     await expect(live.preview("EP2ib6dYdEeqD8MfE2ezHCxX3kP3K2eLKkirfPm5eyMx", { type: "last_days", days: 90 })).rejects.toThrow(LIMIT);
+  });
+});
+
+describe("live cohort", () => {
+  test("asks the server for the run's cohort and returns it", async () => {
+    const { result } = await realRun();
+    const cohort: Cohort = { id: "c1", engine: "e", createdAt: 1, runId: result.id, period: result.period, selection: "How.", limits: "What is missing.", rows: [], summary: summarizeCohort([]), approx: "Rows time fills to the hour.", credits: 3 };
+    const urls: string[] = [];
+    const fetch = async (url: string) => {
+      urls.push(url);
+      return Response.json({ cohort });
+    };
+    expect(await createLiveSource({ fetch, openStream: fakeStreams().open }).cohort(result, new AbortController().signal)).toEqual(cohort);
+    expect(urls).toEqual([`/api/cohort?run=${result.id}`]);
+  });
+
+  test("a refused check fails with the server's message, and an unreadable one with its own", async () => {
+    const { result } = await realRun();
+    const LIMIT = "This address already has 2 runs going. Wait for one to finish, then try again.";
+    const refused = () => Promise.resolve(new Response(JSON.stringify({ error: LIMIT }), { status: 429 }));
+    await expect(createLiveSource({ fetch: refused, openStream: fakeStreams().open }).cohort(result, new AbortController().signal)).rejects.toThrow(LIMIT);
+    const broken = () => Promise.resolve(Response.json({ cohort: { id: "c1" } }));
+    await expect(createLiveSource({ fetch: broken, openStream: fakeStreams().open }).cohort(result, new AbortController().signal)).rejects.toThrow("could not read");
   });
 });

@@ -407,6 +407,27 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 button.wi-cell { transition: box-shadow .15s; }
 button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
 .wi-say { margin-top: 8px; font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+.rhead-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn.quiet[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+
+/* the survivorship check on other tokens */
+.cohort-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 10px; }
+.cohort-head .thead { margin: 0; }
+.cohort-load { margin: 0; padding: 6px 0 10px; font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+.cohort-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; padding: 12px 0 14px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.cohort-gap { margin: 12px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+.cohort-rows { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.cohort-rows th { font-size: 12px; font-weight: 700; color: var(--ink-3); text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.cohort-rows td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
+.cohort-rows tr:last-child td { border-bottom: 0; }
+.cohort-rows .num { text-align: right; }
+.cohort-rows th:last-child, .cohort-rows td:last-child { padding-right: 0; }
+.cohort-sym { border: 0; background: transparent; padding: 0; font: inherit; font-weight: 700; color: var(--ink); display: inline-flex; align-items: center; gap: 7px; }
+.cohort-sym:hover { color: var(--accent-ink); text-decoration: underline; }
+.cohort-disc { display: block; width: 20px; height: 20px; border-radius: 50%; flex: none; object-fit: cover; background: var(--well); }
+.cohort-sub { display: block; font-size: 11.5px; color: var(--ink-3); margin-top: 2px; line-height: 1.4; }
+.cohort .fine { margin-top: 8px; }
+.cohort .cohort-rows + .fine { margin-top: 12px; }
 
 /* error text */
 .tweakerr { font-size: 12.5px; color: var(--loss); line-height: 1.4; }
@@ -497,6 +518,7 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
   .readout { min-width: 0; width: 100%; text-align: left; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding-top: 0; }
   .readout b { display: inline; }
   .risk { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cohort-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wi-grid .wi-corner { width: 56px; }
   .wi-cell { font-size: 12px; height: 34px; }
   .cap { flex-direction: column; gap: 4px; }

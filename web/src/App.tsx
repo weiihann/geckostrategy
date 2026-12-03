@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PanelLeft, X } from "lucide-react";
+import { COHORT_REFUSAL_TEXT, cohortRefusal, planOn, type CohortRow } from "../../src/core/cohort";
 import type { RunError, TokenCandidate } from "../../src/core/result";
 import type { Defaulted, Script } from "../../src/core/strategy";
-import { setValue } from "../../src/parse";
+import { parseStrategy, setValue } from "../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../src/script/examples";
 import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
 import type { DataSource } from "./data/source";
@@ -19,6 +20,7 @@ import { ScriptCard } from "./components/ScriptCard";
 import { ProgressSteps } from "./components/ProgressSteps";
 import { ResultView } from "./components/ResultView";
 import { WhatIfGrid } from "./components/WhatIfGrid";
+import { CohortPanel } from "./components/CohortPanel";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 import { JupiterDrawer } from "./components/JupiterDrawer";
@@ -141,6 +143,8 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarPref);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
+  /** The run whose cohort tab is open, so the tab belongs to its result and closes when another run shows. */
+  const [cohortFor, setCohortFor] = useState<string | null>(null);
   const [sageMode, setSageMode] = useState(false);
   const [sageStage, setSageStage] = useState<SageStage>({ kind: "idle" });
   const [sageWash, setSageWash] = useState<{ active: boolean; x: number; y: number; entering: boolean }>({
@@ -438,6 +442,18 @@ export function App({ source, restored, missingRunId = null }: Props) {
   }, [phase]);
 
   const jupiter = useMemo(() => (lab.current ? planJupiter(lab.current.result.plan, planContextOf(lab.current.result)) : null), [lab.current]);
+  const refusal = lab.current === null ? null : cohortRefusal(lab.current.result.plan);
+  const cohortOpen = lab.current !== null && cohortFor === lab.current.result.id;
+  const openCohort = useCallback(() => setCohortFor(lab.current?.result.id ?? null), [lab.current]);
+  const openRow = useCallback(
+    (row: CohortRow) => {
+      const current = lab.current;
+      if (current === null) return;
+      const text = setValue(current.text, parseStrategy(current.text, { now: lab.now }), "/token", row.token.symbol);
+      void lab.runOn(text, planOn(current.result.plan, row.token.symbol), current.result.defaulted, row.pool.address);
+    },
+    [lab],
+  );
   const closeDrawer = useCallback(() => setDrawer(false), []);
   const setSidebar = useCallback((next: boolean | ((v: boolean) => boolean)) => {
     setSidebarOpen((prev) => {
@@ -586,13 +602,28 @@ export function App({ source, restored, missingRunId = null }: Props) {
                     result={lab.current.result}
                     playKey={lab.current.result.id}
                     whatIf={
-                      <WhatIfGrid
-                        source={source}
-                        result={lab.current.result}
-                        sentence={lab.current.text}
-                        onPick={(sentence) => void lab.runSentence(sentence, pool)}
-                      />
+                      <>
+                        {cohortOpen ? null : (
+                          <WhatIfGrid
+                            source={source}
+                            result={lab.current.result}
+                            sentence={lab.current.text}
+                            onPick={(sentence) => void lab.runSentence(sentence, pool)}
+                          />
+                        )}
+                        <CohortPanel
+                          key={lab.current.result.id}
+                          source={source}
+                          result={lab.current.result}
+                          open={cohortOpen}
+                          onGrid={() => setCohortFor(null)}
+                          onOpenRow={openRow}
+                        />
+                      </>
                     }
+                    onCohort={refusal === null ? openCohort : null}
+                    cohortNote={refusal === null ? null : COHORT_REFUSAL_TEXT[refusal]}
+                    cohortOpen={cohortOpen}
                     onJupiter={jupiter === null ? null : () => setDrawer(true)}
                   />
                 )}

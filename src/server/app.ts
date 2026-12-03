@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfResponse } from "../core/api";
+import type { CohortResponse, Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfResponse } from "../core/api";
 import type { RunOutcome } from "../core/result";
 import { decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
 import { BudgetError, CancelledError } from "../ingest/client";
@@ -17,6 +17,7 @@ import { DefaultedSchema } from "./schemas";
 import { HELD_SCRIPTS, heldScripts, type HeldOptions } from "./store";
 import { searchTokens } from "./tokens";
 import { handleMcp } from "./mcp";
+import { checkCohort } from "./cohort";
 import { whatIf } from "./whatif";
 
 export interface AppOptions {
@@ -106,7 +107,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   app.use(
     "/api/*",
     cors({
-      // Any page may read the CoinGecko routes. The Jupiter key is the site's, so only the site's own pages may use it.
+      // Any page may read the CoinGecko routes. Jupiter calls spend the site's key or its keyless quota, so only its own pages may make them.
       origin: (origin, c) => (c.req.path.startsWith("/api/jupiter") && options.publicOrigin !== null ? (origin === options.publicOrigin ? origin : null) : "*"),
     }),
   );
@@ -192,7 +193,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
-  // The server's Jupiter key: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
+  // The site's Jupiter access: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
   app.use(
     "/api/jupiter/*",
     async (c, next) => {
@@ -222,6 +223,20 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     try {
       const answer = await whatIf(scoped(ip), id, say, c.req.raw.signal);
       return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies WhatIfResponse);
+    } finally {
+      slot.release();
+    }
+  });
+
+  app.get("/api/cohort", async (c) => {
+    const id = c.req.query("run") ?? "";
+    if (id === "") return c.json({ error: "run must be a run id." }, 400);
+    const ip = ipOf(c);
+    const slot = limits.admit(ip);
+    if (!slot.ok) return tooMany(c, slot.message);
+    try {
+      const answer = await checkCohort(scoped(ip), id, c.req.raw.signal);
+      return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies CohortResponse);
     } finally {
       slot.release();
     }

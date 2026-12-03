@@ -1,7 +1,7 @@
 import { WHATIF_BUDGET, type WhatIfResponse } from "../core/api";
 import type { Size } from "../core/strategy";
-import { ledger, makeQuote, sizeUsd, timeline } from "../engine";
-import type { Market, QuoteFn, Timeline, Zoom } from "../engine/api";
+import { makeQuote, sizeUsd, timeline } from "../engine";
+import type { QuoteFn } from "../engine/api";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
 import { historyStart } from "../script/adapter";
@@ -12,25 +12,6 @@ import { storedRun } from "./run";
 import { defaultScriptPool } from "./script-pool";
 import type { SpendSpec } from "./script-protocol";
 export const APPROX = "Cells time fills to the hour and price impact on the pool's liquidity. A click runs one in full.";
-
-async function runScriptOnHours(
-  decide: (market: Market) => Promise<Timeline>,
-  base: Omit<Market, "zoom">,
-  size: Size,
-  quote: QuoteFn,
-  solUsd: (ts: number) => number,
-) {
-  const zoom = new Map<number, Zoom>();
-  const market: Market = { ...base, zoom };
-  let answer = await decide(market);
-  while (answer.kind === "zoom") {
-    const fresh = answer.requests.filter((r) => !zoom.has(r.hour));
-    if (fresh.length === 0) throw new Error("The engine asked again for hours it was told have no finer candles.");
-    for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
-    answer = await decide(market);
-  }
-  return ledger(size, answer.intents, market, quote, solUsd).metrics;
-}
 
 export async function whatIf(deps: ServerDeps, id: string, sentence: string, signal?: AbortSignal): Promise<WhatIfResponse | null> {
   const stored = storedRun(deps, id);
@@ -62,13 +43,14 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
     variants,
     async ({ plan: p }) => {
       signal?.throwIfAborted();
-      if (p.kind === "rule") return runOnHours((m) => timeline(p.strategy, m, spend), { from, to, hourly, supply }, size, quote, solUsd).books.metrics;
+      const base = { from, to, hourly, supply };
+      if (p.kind === "rule") return (await runOnHours((m) => timeline(p.strategy, m, spend), base, size, quote, solUsd)).books.metrics;
       const decide = defaultScriptPool().timelineFn(
         p.script.source,
         { minutes: null, spend: spendSpec, template: p.script.template !== undefined },
         signal === undefined ? {} : { signal },
       );
-      return runScriptOnHours(decide, { from, to, hourly, supply }, size, quote, solUsd);
+      return (await runOnHours(decide, base, size, quote, solUsd)).books.metrics;
     },
     { approx: APPROX, credits: () => api.spent },
   );

@@ -315,3 +315,9 @@ Open questions (not documented on the cited pages, and not settled by the repo):
 - How far back minute and second candles go for pools other than WIF.
 - Whether `trades/range` history depth differs by plan. Only the Analyst plan was tested.
 - Dead-pool retention past about 60 days. The repo shows data kept at 60 days, and the pages say only "depending on pool tracking start" (OHLCV) and `include_inactive_source` (token pages).
+
+---
+
+## Calls the survivorship check adds
+
+`src/server/cohort.ts` reads a megafilter page (section 6) twice, both for pools at least as old as the period's start: sorted by 24-hour volume inside a band on today's reserve and fully diluted value around the trader's own token, and once with `reserve_in_usd_max=1000` sorted by creation, which is where dead pools are looked for. It reads multiple pools data (section 11) for the candidates' fees, one page of an empty candidate's first day of hourly candles before its whole period, and the trades of each member's first quarter hour at the period's start, then its first hour, to fit the depth its row prices on. Observed on 3 Dec 2026: `fdv_usd_min`, `fdv_usd_max` and `reserve_in_usd_max` are honoured together with `pool_created_hour_min`; `quote_token_addresses` returned no rows; `checks=on_coingecko` and `holder_count_min` did not filter as documented. A pool with under $1,000 in reserve may still trade, on Meteora DAMM v2 and CLMM pools, so death is dated from the pool's candles, not its reserve.

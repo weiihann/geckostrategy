@@ -3,7 +3,8 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
+import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
+import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
 import type { Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { PlanSchema } from "../../../src/core/strategy";
 
@@ -172,3 +173,46 @@ export const WhatIfResponseSchema: z.ZodType<WhatIfResponse> = z.object({
     })
     .nullable(),
 });
+
+const CohortMemberSchema = z.object({
+  token: z.object({ symbol: z.string(), name: z.string(), address: z.string(), image: z.string().nullable() }),
+  pool: PoolSchema,
+  origin: z.enum(["own", "traded", "empty", "bundled"]),
+  ageDays: nullableNum,
+});
+
+const CohortRowSchema: z.ZodType<CohortRow> = z.discriminatedUnion("kind", [
+  z.object({ ...CohortMemberSchema.shape, kind: z.literal("tested"), pnlPct: num, holdPct: num, trades: num, diedAt: nullableNum }),
+  z.object({ ...CohortMemberSchema.shape, kind: z.literal("untested"), why: z.string() }),
+  z.object({ ...CohortMemberSchema.shape, kind: z.literal("left_out"), why: z.string() }),
+]);
+
+const CohortSummarySchema: z.ZodType<CohortSummary> = z.object({
+  tested: num,
+  beatHold: num,
+  medianPct: nullableNum,
+  best: z.object({ symbol: z.string(), pct: num }).nullable(),
+  worst: z.object({ symbol: z.string(), pct: num }).nullable(),
+  died: num,
+  survivors: num,
+  survivorsMedianPct: nullableNum,
+  gapPoints: nullableNum,
+  gap: z.string(),
+});
+
+export const CohortSchema: z.ZodType<Cohort> = z.object({
+  id: z.string(),
+  engine: z.string(),
+  createdAt: num,
+  runId: z.string(),
+  period: z.object({ from: num, to: num }),
+  selection: z.string(),
+  limits: z.string(),
+  rows: z.array(CohortRowSchema),
+  summary: CohortSummarySchema,
+  approx: z.string().nullable(),
+  credits: num,
+  provenance: z.array(EndpointUsageSchema).exactOptional(),
+});
+
+export const CohortResponseSchema: z.ZodType<CohortResponse> = z.object({ cohort: CohortSchema.nullable() });

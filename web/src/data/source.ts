@@ -1,5 +1,6 @@
 import type { Progress, WhatIf } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, TokenCandidate } from "../../../src/core/result";
+import type { Cohort } from "../../../src/core/cohort";
 import type { Defaulted, Period, Plan } from "../../../src/core/strategy";
 
 /**
@@ -28,4 +29,10 @@ export interface DataSource {
    * is not the run's. `signal` stops the work when the run is no longer shown.
    */
   whatIf(result: RunResult, sentence: string, signal: AbortSignal): Promise<WhatIf | null>;
+
+  /**
+   * The survivorship check for a finished run: its plan on a cohort of other Solana tokens, dead ones included where
+   * the data has them. Null when the plan cannot move to other tokens. `signal` stops the work when the run is no longer shown.
+   */
+  cohort(result: RunResult, signal: AbortSignal): Promise<Cohort | null>;
 }

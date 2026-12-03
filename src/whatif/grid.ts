@@ -198,16 +198,20 @@ export interface OnHours {
   readonly zoomed: number;
 }
 
-export function runOnHours(decide: (market: Market) => Timeline, base: Omit<Market, "zoom">, size: Size, quote: QuoteFn, solUsd: (ts: number) => number): OnHours {
+/**
+ * The plan on hourly candles alone: every hour the engine wants finer candles for is answered empty, so its trigger
+ * keeps the hour's timing. A script's pass through the bars is asynchronous, so this always answers a promise.
+ */
+export async function runOnHours(decide: (market: Market) => Timeline | Promise<Timeline>, base: Omit<Market, "zoom">, size: Size, quote: QuoteFn, solUsd: (ts: number) => number): Promise<OnHours> {
   const zoom = new Map<number, Zoom>();
   const market: Market = { ...base, zoom };
-  let answer = decide(market);
+  let answer = await decide(market);
   while (answer.kind === "zoom") {
     const fresh = answer.requests.filter((r) => !zoom.has(r.hour));
     // An hour answered once with no candles is decided on the hour, so asking again would never end.
     if (fresh.length === 0) throw new Error("The engine asked again for hours it was told have no finer candles.");
     for (const r of fresh) zoom.set(r.hour, { minute: [], second: [] });
-    answer = decide(market);
+    answer = await decide(market);
   }
   const books = ledger(size, answer.intents, market, quote, solUsd);
   return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };

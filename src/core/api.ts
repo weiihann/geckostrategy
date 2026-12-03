@@ -1,3 +1,4 @@
+import type { Cohort } from "./cohort";
 import type { Candle, RunOutcome, TokenCandidate } from "./result";
 
 /**
@@ -17,7 +18,10 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
  * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
  *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
  *                    run slot, counts toward the client's hourly credits, and spends at most WHATIF_BUDGET credits.
- *
+ * GET  /api/cohort?run=<run id>                               -> CohortResponse, 404 when the run is unknown. The run's plan
+ *                    on a cohort of other Solana tokens, dead ones included where CoinGecko lists them. It takes a run slot,
+ *                    counts toward the client's hourly credits, and spends at most COHORT_BUDGET credits. The cohort is
+ *                    null when the plan cannot move to other tokens (cohortRefusal in cohort.ts).
  * Each stream event is the default `message` event, with one JSON object as its data.
  * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
  */
@@ -57,6 +61,9 @@ export type RunEvent = Progress | { readonly type: "outcome"; readonly outcome: 
 /** Credits one what-if grid may spend on the live server. The run it varies has already cached what it reads. */
 export const WHATIF_BUDGET = 40;
 
+/** Credits one survivorship check may spend on the live server. A default 90-day period costs about 100 on a cold cache. */
+export const COHORT_BUDGET = 120;
+
 /**
  * One setting the what-if grid varies: its JSON pointer into the sentence's draft, and the values tried, the trader's
  * own at `own`.
@@ -95,4 +102,9 @@ export interface WhatIf {
 /** `grid` is null when the sentence has no two settings to vary, or is not the run's, such as a script a model wrote. */
 export interface WhatIfResponse {
   readonly grid: WhatIf | null;
+}
+
+/** `cohort` is null when the plan cannot move to other tokens. */
+export interface CohortResponse {
+  readonly cohort: Cohort | null;
 }
