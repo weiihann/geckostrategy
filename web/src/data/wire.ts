@@ -130,6 +130,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
     feesUsd: num,
     impactUsd: num,
     maxDrawdownPct: num,
+    maxDrawdownTs: nullableNum.exactOptional(),
     maxUnderwaterHours: num.exactOptional(),
     worstTradePct: nullableNum.exactOptional(),
     topTradeSharePct: nullableNum.exactOptional(),

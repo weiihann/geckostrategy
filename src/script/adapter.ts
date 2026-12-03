@@ -88,6 +88,7 @@ interface Buy extends Hit {
   readonly text: string;
   /** Whether the candle's high came before its low decides this fill. Finer candles settle it. */
   readonly undecided: boolean;
+  ambiguous: boolean;
 }
 
 interface Plan {
@@ -179,7 +180,7 @@ function sellHits(pos: Position, live: readonly Live[], v: View): Sell[] {
 function buyHit(st: State, live: readonly Live[], v: View, held: boolean): Buy | null {
   const open = v.candle[1];
   for (const l of live) {
-    if (!l.spent && l.fresh && l.order.type === "buy") return { live: l, price: open, gap: false, atOpen: true, reason: "signal", text: marketText("bought", l.order, v), undecided: false };
+    if (!l.spent && l.fresh && l.order.type === "buy") return { live: l, price: open, gap: false, atOpen: true, reason: "signal", text: marketText("bought", l.order, v), undecided: false, ambiguous: false };
   }
   if (held || v.quiet) return null;
   const avg = st.pos === null ? null : entryOf(st.pos);
@@ -193,7 +194,7 @@ function buyHit(st: State, live: readonly Live[], v: View, held: boolean): Buy |
       const text = hit.gap
         ? `The price opened at ${usd(open)}, more than ${o.pct}% below the high of ${usd(hit.extreme)}${tagged(o)}`
         : `The price fell ${o.pct}% from the high of ${usd(hit.extreme)} to ${usd(hit.price)}${tagged(o)}`;
-      return { live: l, ...hit, reason: "entry", text, undecided: !hit.gap && v.candle[2] > l.high };
+      return { live: l, ...hit, reason: "entry", text, undecided: !hit.gap && v.candle[2] > l.high, ambiguous: false };
     }
     if (o.type !== "buy_limit" && o.type !== "buy_stop") continue;
     const level = priceOf(o.price, avg);
@@ -203,7 +204,7 @@ function buyHit(st: State, live: readonly Live[], v: View, held: boolean): Buy |
     const text = hit.gap
       ? `The price opened at ${usd(open)}, ${dir === "down" ? "below" : "above"} the script's buy at ${usd(level)}${tagged(o)}`
       : `The price ${dir === "down" ? "fell" : "rose"} to the script's buy at ${usd(level)}${tagged(o)}`;
-    return { live: l, ...hit, reason: "entry", text, undecided: false };
+    return { live: l, ...hit, reason: "entry", text, undecided: false, ambiguous: false };
   }
   return null;
 }
@@ -276,13 +277,19 @@ function evaluate(st: State, live: readonly Live[], v: View): Plan {
 
   // A resting buy waits for a later candle than one that sold, as an entry does in the engine.
   const buy = buyHit(st, live, v, sells.length > 0 || hadInner || v.candle[0] <= st.closedAt);
-  if (buy?.undecided) critical = true;
+  if (buy?.undecided) {
+    critical = true;
+    buy.ambiguous = true;
+  }
+  // A buy that shares an unzoomed bar with one of its own exits is a guess: finer candles settle it, and the walk on them does not flag it.
   if (buy !== null && buy.atOpen && hadInner) {
     // The buy at the open comes first; a sell later in the candle waits for the next one.
     inner = [];
     critical = true;
+    buy.ambiguous ||= v.bar;
   } else if (buy !== null && (!buy.atOpen || v.bar) && sellsAfterBuy(heldAfter(st.pos, sells), sells, live, buy.price, spendOf(st, buy.live.order, v.candle[0]), v)) {
     critical = true;
+    buy.ambiguous ||= v.bar;
   }
 
   sells.push(...inner);
@@ -338,7 +345,7 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
     pos.buys += 1;
     pos.high = Math.max(pos.high, buy.price);
     if (buy.live.order.tag !== undefined) pos.filled.push(buy.live.order.tag);
-    const ambiguous = buy.undecided;
+    const ambiguous = buy.ambiguous;
     record(st, {
       position: pos.n,
       side: "buy",

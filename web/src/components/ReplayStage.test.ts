@@ -95,3 +95,34 @@ describe("chartFraction", () => {
     expect(chartFraction(157, 0, 300, 600)).toBeCloseTo(0.5, 5);
   });
 });
+
+describe("runFacts drawdown", () => {
+  test("fallback uses running peak account equity instead of dividing by constant maxInvestedUsd", () => {
+    // Trade 1: 1000 -> 700 (-30% DD at h2). Trade 2: 700 -> 3000. Trade 3: 3000 -> 2500 (-16.67% DD at h4).
+    const r = manyTrades(PLANS[0]![1]);
+    const synthetic: RunResult = {
+      ...r,
+      period: { from: FROM, to: FROM + 4 * HOUR },
+      equity: [
+        [FROM, 0],
+        [FROM + HOUR, 0],
+        [FROM + 2 * HOUR, -300],
+        [FROM + 3 * HOUR, 2000],
+        [FROM + 4 * HOUR, 1500],
+      ],
+      metrics: { ...r.metrics, maxInvestedUsd: 1000, maxDrawdownPct: -30 },
+    };
+    const facts = runFacts(synthetic);
+    expect(facts.drawdown).toEqual({ ts: FROM + 2 * HOUR, pct: -30 });
+  });
+
+  test("reads metrics.maxDrawdownTs directly when the ledger supplies it", () => {
+    const r = manyTrades(PLANS[0]![1]);
+    const ts = FROM + 5 * HOUR;
+    const facts = runFacts({
+      ...r,
+      metrics: { ...r.metrics, maxDrawdownPct: -21.98, maxDrawdownTs: ts },
+    });
+    expect(facts.drawdown).toEqual({ ts, pct: -21.98 });
+  });
+});

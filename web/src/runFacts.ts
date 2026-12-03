@@ -5,11 +5,32 @@ export interface RunFacts {
   readonly candles: Series;
   readonly equity: { readonly ts: Float64Array; readonly v: Float64Array };
   readonly grossEquity: { readonly ts: Float64Array; readonly v: Float64Array };
-  /** The worst fall of equity from its running peak, in percent of the most invested. */
+  /** The worst fall of account equity from its running peak, in percent. */
   readonly drawdown: { readonly ts: number; readonly pct: number } | null;
   /** Equity of holding from the first candle to the last, ending on the engine's `holdPct`. */
   readonly hold: Float64Array;
   readonly days: number;
+}
+
+function fallbackDrawdown(
+  equity: { readonly ts: Float64Array; readonly v: Float64Array },
+  invested: number,
+  fallbackTs: number,
+): { readonly ts: number; readonly pct: number } | null {
+  if (!(invested > 0)) return null;
+  let peak = invested;
+  let worst = 0;
+  let worstTs = fallbackTs;
+  for (let i = 0; i < equity.v.length; i++) {
+    const eq = Math.max(0, invested + equity.v[i]!);
+    if (eq > peak) peak = eq;
+    const dd = ((eq - peak) / peak) * 100;
+    if (dd < worst) {
+      worst = dd;
+      worstTs = equity.ts[i]!;
+    }
+  }
+  return worst < 0 ? { ts: worstTs, pct: worst } : null;
 }
 
 export function runFacts(result: RunResult): RunFacts {
@@ -17,15 +38,12 @@ export function runFacts(result: RunResult): RunFacts {
   const equity = pairSeries(result.equity);
   const grossEquity = pairSeries(result.grossEquity ?? grossEquityOf(result.equity, result.trades));
   const invested = result.metrics.maxInvestedUsd || 1;
-  let peak = -Infinity;
-  let worst = 0;
-  let worstTs = result.period.from;
-  for (let i = 0; i < equity.v.length; i++) {
-    const v = equity.v[i]!;
-    if (v > peak) peak = v;
-    const dd = (v - peak) / invested;
-    if (dd < worst) { worst = dd; worstTs = equity.ts[i]!; }
-  }
+  const drawdown =
+    result.metrics.maxDrawdownTs !== undefined
+      ? result.metrics.maxDrawdownTs !== null && result.metrics.maxDrawdownPct < 0
+        ? { ts: result.metrics.maxDrawdownTs, pct: result.metrics.maxDrawdownPct }
+        : null
+      : fallbackDrawdown(equity, invested, result.period.from);
   const first = candles.close[0] ?? 1;
   const last = candles.close[candles.close.length - 1] ?? 1;
   const factor = last > 0 && first > 0 ? (1 + result.metrics.holdPct / 100) / (last / first) : 1;
@@ -35,7 +53,7 @@ export function runFacts(result: RunResult): RunFacts {
     candles,
     equity,
     grossEquity,
-    drawdown: worst < 0 ? { ts: worstTs, pct: worst * 100 } : null,
+    drawdown,
     hold,
     days: Math.round((result.period.to - result.period.from) / 86_400_000),
   };

@@ -52,9 +52,9 @@ interface Sell extends Hit {
 
 type Entry = Extract<Buy, { kind: "entry" }>;
 type Buy =
-  | { readonly kind: "schedule"; readonly price: number; readonly gap: false; readonly atOpen: boolean; readonly text: string }
+  | { readonly kind: "schedule"; readonly price: number; readonly gap: false; readonly atOpen: boolean; readonly text: string; readonly ambiguous: boolean }
   /** `at_start`: the close of the period's first finest candle, because a new pool's first print is a seed trade. */
-  | { readonly kind: "start"; readonly price: number; readonly gap: false; readonly atOpen: false; readonly text: string }
+  | { readonly kind: "start"; readonly price: number; readonly gap: false; readonly atOpen: false; readonly text: string; readonly ambiguous: boolean }
   | {
       readonly kind: "entry";
       readonly price: number;
@@ -63,6 +63,7 @@ type Buy =
       readonly text: string;
       /** Whether the candle's extreme came before the move decides this fill. Finer candles settle it. */
       readonly undecided: boolean;
+      readonly ambiguous: boolean;
     };
 
 interface Plan {
@@ -288,7 +289,7 @@ function entryHit(ctx: Context, v: View): Entry | null {
           : hit.gap
             ? `${subject} opened at ${at(open)}, below the ${at(level)} level`
             : `${subject} fell to ${at(level)}`;
-      return { kind: "entry", ...hit, text, undecided: false };
+      return { kind: "entry", ...hit, text, undecided: false, ambiguous: false };
     }
     case "drop_from_high": {
       const before = v.beforeHigh(e.lookback_hours);
@@ -297,7 +298,7 @@ function entryHit(ctx: Context, v: View): Entry | null {
       const text = hit.gap
         ? `The price opened at ${usd(open)}, more than ${e.pct}% below the ${e.lookback_hours}-hour high of ${usd(hit.extreme)}`
         : `The price fell ${e.pct}% from the ${e.lookback_hours}-hour high of ${usd(hit.extreme)} to ${usd(hit.price)}`;
-      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[2] > before) };
+      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[2] > before), ambiguous: false };
     }
     case "rise_within": {
       const before = v.beforeLow(e.within_hours);
@@ -306,7 +307,7 @@ function entryHit(ctx: Context, v: View): Entry | null {
       const text = hit.gap
         ? `The price opened at ${usd(open)}, more than ${e.pct}% above the ${e.within_hours}-hour low of ${usd(hit.extreme)}`
         : `The price rose ${e.pct}% from the ${e.within_hours}-hour low of ${usd(hit.extreme)} to ${usd(hit.price)}`;
-      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[3] < before) };
+      return { kind: "entry", ...hit, text, undecided: !hit.gap && (before === null || candle[3] < before), ambiguous: false };
     }
     case "schedule":
       return null;
@@ -357,6 +358,8 @@ function soldAfter(sold: number, sells: readonly Sell[]): number {
 
 function evaluate(ctx: Context, st: State, v: View): Plan {
   const [ts, open] = v.candle;
+  // Finer candles settle a buy that shares its candle with an exit. Without them the exit waits for the next candle, a guess the fill must own.
+  const unzoomed = v.timing === "hour";
   let critical = false;
 
   // Sells at the open are certain, so they fire first. Inside the candle one class wins, the stop before the take profit before the time exit.
@@ -401,25 +404,26 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
       // A buy at the open comes first, and the exit that lands later in the candle waits for the next one. A buy due
       // inside the candle waits for the next one after the exit.
       if (st.scheduleAt <= ts) {
-        buy = { kind: "schedule", price: open, gap: false, atOpen: true, text };
+        buy = { kind: "schedule", price: open, gap: false, atOpen: true, text, ambiguous: unzoomed };
         inner = [];
       }
     } else {
-      buy = { kind: "schedule", price: open, gap: false, atOpen: st.scheduleAt <= ts, text };
-      // The buy moves the average, which may bring an exit into reach later in the candle.
-      if (exitsInside(ctx, held, sells, open, ctx.spend(ts * 1000), v)) critical = true;
+      const exitSame = exitsInside(ctx, held, sells, open, ctx.spend(ts * 1000), v);
+      if (exitSame) critical = true;
+      buy = { kind: "schedule", price: open, gap: false, atOpen: st.scheduleAt <= ts, text, ambiguous: unzoomed && exitSame };
     }
   } else if (e.type === "at_start") {
     if (v.first) {
-      buy = { kind: "start", price: v.candle[4], gap: false, atOpen: false, text: "The close of the first candle of the period" };
+      buy = { kind: "start", price: v.candle[4], gap: false, atOpen: false, text: "The close of the first candle of the period", ambiguous: false };
       // Exits may fire in the hour's later minutes, after a buy at the first minute's close.
       if (v.timing === "hour") critical = true;
     }
   } else if (e.type !== "schedule" && st.pos === null && st.armed && ts > st.closedAt) {
     const hit = entryHit(ctx, v);
     if (hit !== null) {
-      if (hit.undecided || exitsInside(ctx, null, [], hit.price, ctx.spend(ts * 1000), v)) critical = true;
-      buy = hit;
+      const exitSame = exitsInside(ctx, null, [], hit.price, ctx.spend(ts * 1000), v);
+      if (hit.undecided || exitSame) critical = true;
+      buy = { ...hit, ambiguous: hit.undecided || (unzoomed && exitSame) };
     }
   }
 
@@ -464,7 +468,7 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
   pos.usd += usd;
   pos.tokens += usd / buy.price;
   pos.high = Math.max(pos.high, buy.price);
-  const ambiguous = buy.kind === "entry" && buy.undecided;
+  const ambiguous = buy.ambiguous;
   record(st, {
     position: pos.n,
     side: "buy",
@@ -551,7 +555,7 @@ function clock(ctx: Context, st: State, from: number, until: number, close: numb
     } else if (e.type === "schedule" && buyAt < until) {
       const ts = Math.max(buyAt, from);
       const text = `The scheduled buy, every ${e.every_hours} hours. No trade in that ${timing}, so it bought at the last traded price.`;
-      fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text }, ts, timing);
+      fireBuy(ctx, st, { kind: "schedule", price: close, gap: false, atOpen: true, text, ambiguous: false }, ts, timing);
       nextSchedule(ctx, st, e.every_hours, ts);
     } else return;
   }

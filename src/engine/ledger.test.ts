@@ -324,4 +324,107 @@ describe("ledger", () => {
     expect(small.metrics.topTradeSharePct).toBeNull();
     expect(small.notes.find((n) => n.code === "small_sample")?.level).toBe("warn");
   });
+
+  test("breakout buy inside an hour does not inherit the hour's earlier low (zoomed and unzoomed)", () => {
+    const s = strategy({ type: "price", op: ">=", usd: 2.0 }, [{ type: "loss_pct", pct: 10 }]);
+    const cs = hours([
+      candle(1.0, 1.1, 0.9, 1.0),
+      candle(1.0, 2.1, 0.5, 2.05),
+      candle(2.05, 2.2, 2.0, 2.2),
+    ]);
+    const zoomed = market(
+      cs,
+      new Map([
+        [
+          T0 + HOUR,
+          {
+            minute: [
+              [T0 + HOUR, 1.0, 1.0, 0.5, 0.8, 100],
+              [T0 + HOUR + 50 * 60, 1.9, 2.1, 1.9, 2.05, 100],
+            ],
+            second: null,
+          },
+        ],
+      ]),
+    );
+    // Hour 1 closes at $2.05 with the new position, and hour 2 dips to $2.00: -2.44%, never the $0.50 printed before the breakout.
+    for (const l of [books(s, zoomed), books(s, market(cs))]) {
+      expect(l.metrics.pnlPct).toBeCloseTo(10, 9);
+      expect(l.metrics.maxDrawdownPct).toBeCloseTo((2 / 2.05 - 1) * 100, 9);
+    }
+  });
+
+  test("records intra-hour drawdown on an exit hour before take profit fills (zoomed and unzoomed)", () => {
+    const s = strategy({ type: "at_start" }, [{ type: "gain_pct", pct: 50, portion: "rest" }]);
+    const cs = hours([
+      candle(1.0, 1.0, 1.0, 1.0),
+      candle(1.0, 1.5, 0.5, 1.5),
+    ]);
+    const zoomed = market(
+      cs,
+      new Map([
+        [
+          T0 + HOUR,
+          {
+            minute: [
+              [T0 + HOUR + 10 * 60, 1.0, 1.0, 0.5, 0.5, 100],
+              [T0 + HOUR + 50 * 60, 0.5, 1.5, 0.5, 1.5, 100],
+            ],
+            second: null,
+          },
+        ],
+      ]),
+    );
+    const lz = books(s, zoomed);
+    expect(lz.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+    expect(lz.metrics.maxDrawdownTs).toBe((T0 + HOUR + 11 * 60) * 1000);
+
+    const lu = books(s, market(cs));
+    expect(lu.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+    expect(lu.metrics.maxDrawdownTs).toBe((T0 + 2 * HOUR) * 1000);
+  });
+
+  test("updates peak equity on realized profits inside an hour", () => {
+    const s = strategy({ type: "price", op: "touch", usd: 1.0 }, [{ type: "gain_pct", pct: 100, portion: "rest" }], { repeat: "every_time" });
+    const cs = hours([
+      candle(1.0, 1.0, 1.0, 1.0),
+      candle(1.0, 2.0, 0.5, 0.5),
+    ]);
+    const zoomed = market(
+      cs,
+      new Map([
+        [
+          T0 + HOUR,
+          {
+            minute: [
+              [T0 + HOUR + 10 * 60, 1.0, 2.0, 1.0, 2.0, 100],
+              [T0 + HOUR + 30 * 60, 1.1, 1.1, 0.9, 1.0, 100],
+              [T0 + HOUR + 50 * 60, 1.0, 1.0, 0.5, 0.5, 100],
+            ],
+            second: null,
+          },
+        ],
+      ]),
+    );
+    const l = books(s, zoomed);
+    expect(l.trades).toHaveLength(2);
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-25, 9);
+  });
+
+  test("candle gaps in cash before the first trade do not count as underwater", () => {
+    const s = strategy({ type: "price", op: "<=", usd: 1 }, []);
+    const m: Market = {
+      from: T0,
+      to: T0 + 11 * HOUR,
+      hourly: [
+        [T0, 2, 2, 2, 2, 100],
+        [T0 + 10 * HOUR, 1, 1, 0.8, 0.8, 100],
+      ],
+      supply: null,
+      zoom: new Map(),
+    };
+    const l = books(s, m);
+    expect(l.trades).toHaveLength(1);
+    expect(l.metrics.maxUnderwaterHours).toBe(1);
+  });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { Intent, Quote, QuoteFn } from "./api";
-import { fitPoolDepth, makeQuote, type PoolTrade } from "./costs";
+import { fitPoolDepth, makeQuote, zeroCostQuote, type PoolTrade } from "./costs";
+import { candle, hours, market, run, solAt20, strategy } from "./fixtures";
+import { ledger } from "./ledger";
 
 const intent = (side: "buy" | "sell", marketPrice: number, ts = 1_700_000_000_000): Intent => ({
   position: 1,
@@ -212,5 +214,42 @@ describe("refusal causes", () => {
     },
   ])("$name", ({ quote, order, amount, refusal }) => {
     expect(quote(order, amount)).toEqual(refusal);
+  });
+});
+
+describe("zeroCostQuote", () => {
+  test("keeps a sell refused as too_big in the net run refused in the gross run", () => {
+    const quote = makeQuote({ feeBps: 25, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [{ type: "gain_pct", pct: 900, portion: "rest" }]);
+
+    const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
+    const rCrash = run(s, mCrash);
+    const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.trades), solAt20);
+    expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.equity.at(-1)![1]).toBeCloseTo(-500, 6);
+
+    const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
+    const rMoon = run(s, mMoon);
+    const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.trades), solAt20);
+    expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
+  });
+
+  test("lets a sell through in gross when the net run filled it right below the 5% cap", () => {
+    // Depth = $100,000 ($200k liquidity), 5% cap = $5,000.
+    // Buy $1,000 @ $1 with 100 bps fee + 1% impact -> ~980.3 tokens.
+    // Sell at $5.05: net sells ~980.3 * $5.05 = $4,950.5 (< $5,000 -> fills); gross holds 1,000 tokens = $5,050 (> $5,000).
+    const quote = makeQuote({ feeBps: 100, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [{ type: "gain_pct", pct: 405, portion: "rest" }]);
+    const m = market(hours([candle(1, 1, 1, 1), candle(5.05, 5.05, 5.05, 5.05), candle(1, 1, 1, 1)]));
+    const r = run(s, m);
+    const net = ledger(s.size, r.intents, m, quote, solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.trades), solAt20);
+    expect(net.skips).toEqual([]);
+    expect(gross.skips).toEqual([]);
+    expect(gross.equity.at(-1)![1]).toBeCloseTo(4050, 6);
   });
 });

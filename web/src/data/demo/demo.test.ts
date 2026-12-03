@@ -41,6 +41,13 @@ describe("examples", () => {
   test("the first example is WIF", () => {
     expect(EXAMPLES[0]).toContain("WIF");
   });
+
+  test("re-running the same plan, pool, and period produces the same deterministic baseline", async () => {
+    const a = await runSentence(EXAMPLES[0] ?? "");
+    const b = await runSentence(EXAMPLES[0] ?? "");
+    expect(a.result.baseline).not.toBeUndefined();
+    expect(a.result.baseline).toEqual(b.result.baseline);
+  });
 });
 
 describe("example scripts", () => {

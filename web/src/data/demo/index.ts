@@ -286,8 +286,9 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         ...(token.depth ? [{ endpoint: "/onchain/networks/solana/pools/{pool}/trades/range", calls: 1, cached: 0, credits: 0, bundled: true }] : []),
       ];
       const id = newId();
+      const baselineSeed = JSON.stringify({ plan, pool, period: { from: span.from, to: span.to } });
       const baseline = randomBaseline({
-        seed: id,
+        seed: baselineSeed,
         candles,
         trades: sim.books.trades,
         pnlPct: sim.books.metrics.pnlPct,
@@ -311,7 +312,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         period: { from: span.from * 1000, to: span.to * 1000 },
         candles,
         equity: sim.books.equity,
-        grossEquity: ledger(size, sim.intents, fullMarket, zeroCostQuote(pricing.quote), sol).equity,
+        grossEquity: ledger(size, sim.intents, fullMarket, zeroCostQuote(pricing.quote, sim.books.trades), sol).equity,
         trades: sim.books.trades,
         skips: sim.books.skips,
         metrics: sim.books.metrics,

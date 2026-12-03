@@ -104,6 +104,8 @@ export interface Metrics {
   readonly impactUsd: number;
   /** Largest percentage fall of account equity from its running peak, using hourly lows while held, bounded to [-100, 0]. */
   readonly maxDrawdownPct: number;
+  /** Unix milliseconds of the worst drawdown point, or null when drawdown is 0. Absent on older stored runs. */
+  readonly maxDrawdownTs?: number | null;
   /** Longest stretch, in hours, that account equity stayed below its prior peak. */
   readonly maxUnderwaterHours?: number;
   /** Return of the worst trade, in percent. Null when there are no trades. */

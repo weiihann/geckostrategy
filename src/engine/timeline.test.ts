@@ -419,13 +419,13 @@ describe("timeline", () => {
   test("three re-entries under every_time, on hourly candles alone", () => {
     const r = run(reentry, market(reentryMarket));
     expect(brief(r.intents)).toEqual([
-      ["buy", 0, 1, "entry", false, false],
+      ["buy", 0, 1, "entry", false, true],
       ["sell", 1, 1.2, "take_profit", false, false],
       ["buy", 2, 1, "entry", false, false],
       ["sell", 3, 1.2, "take_profit", false, false],
       ["buy", 4, 1, "entry", false, false],
       ["sell", 5, 1.2, "take_profit", false, false],
-      ["buy", 6, 1, "entry", false, false],
+      ["buy", 6, 1, "entry", false, true],
       ["sell", 7, 1.2, "take_profit", false, false],
     ]);
     expect(r.intents.map((i) => i.position)).toEqual([1, 1, 2, 2, 3, 3, 4, 4]);
@@ -436,7 +436,7 @@ describe("timeline", () => {
   test("once stops the run at the first full exit", () => {
     const r = run(strategy({ type: "price", op: "touch", usd: 1 }, [{ type: "price", op: "touch", usd: 1.2, portion: "rest" }]), market(reentryMarket));
     expect(brief(r.intents)).toEqual([
-      ["buy", 0, 1, "entry", false, false],
+      ["buy", 0, 1, "entry", false, true],
       ["sell", 1, 1.2, "take_profit", false, false],
     ]);
   });
@@ -446,7 +446,7 @@ describe("timeline", () => {
     const m = market(hours([candle(1.2, 1.25, 0.8, 1.0), candle(1.0, 1.1, 0.95, 1.05), candle(1.05, 1.1, 0.85, 1.0)]));
     const r = run(s, m);
     expect(brief(r.intents)).toEqual([
-      ["buy", 0, 1, "entry", false, false],
+      ["buy", 0, 1, "entry", false, true],
       ["sell", 2, 0.9, "stop", false, false],
     ]);
   });
@@ -481,11 +481,12 @@ describe("timeline", () => {
     const m = market(hours([candle(0.2, 0.2, 0.2, 0.2), candle(0.2, 0.2, 0.09, 0.15), candle(0.15, 0.22, 0.14, 0.2)]), new Map(), { tokens: 10_000_000, kind: "circulating" });
     const r = run(s, m);
     expect(brief(r.intents)).toEqual([
-      ["buy", 1, 0.1, "entry", false, false],
+      ["buy", 1, 0.1, "entry", false, true],
       ["sell", 2, 0.2, "take_profit", false, false],
     ]);
     expect(r.intents[0]?.text).toBe("The market cap fell to $1M");
-    expect(r.notes).toEqual([]);
+    // The take profit at $0.20 is inside the entry hour too, and only finer candles could say whether it came after the dip.
+    expect(r.notes.map((n) => n.code)).toEqual(["ambiguous_candle"]);
   });
 
   test("market cap levels note total supply, and refuse without any", () => {
@@ -537,7 +538,7 @@ describe("timeline", () => {
     const r = run(s, m);
     expect(brief(r.intents)).toEqual([
       ["buy", 0, 1, "schedule", false, false],
-      ["buy", 1, 1, "schedule", false, false],
+      ["buy", 1, 1, "schedule", false, true],
       ["sell", 2, 0.8, "stop", true, false],
       ["buy", 2, 0.8, "schedule", false, false],
     ]);
@@ -607,5 +608,17 @@ describe("timeline", () => {
     const hourly = hours([candle(1.4, 1.5, 1.3, 1.35), candle(1.35, 1.25, 1.1, 1.15), candle(1.15, 1.2, 1.05, 1.1)]);
     const r = run(s, { ...market(hourly), from: T0 + HOUR, to: T0 + 3 * HOUR });
     expect(brief(r.intents)).toEqual([["buy", 1, 1.2, "entry", false, false]]);
+  });
+
+  test("unzoomed buy and exit in the same candle marks the buy ambiguous and emits ambiguous_candle", () => {
+    const s = strategy({ type: "price", op: "touch", usd: 1.0 }, [{ type: "loss_pct", pct: 10 }]);
+    const m = market(hours([
+      candle(1.2, 1.2, 1.1, 1.2),
+      candle(1.1, 1.15, 0.85, 1.05),
+      candle(1.05, 1.5, 1.05, 1.5),
+    ]));
+    const r = run(s, m);
+    expect(brief(r.intents)).toEqual([["buy", 1, 1, "entry", false, true]]);
+    expect(r.notes.map((n) => n.code)).toContain("ambiguous_candle");
   });
 });

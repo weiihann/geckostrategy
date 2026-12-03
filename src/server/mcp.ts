@@ -8,10 +8,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { RunResult } from "../core/result";
-import { pct } from "../core/format";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, type Cohort } from "../core/cohort";
 import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
-import { formatSingleWinnerNote, SPLIT_BOUNDARY_NOTE } from "../engine";
+import { formatSingleWinnerNote, presentBaseline, SPLIT_BOUNDARY_NOTE } from "../engine";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
 import type { ServerDeps } from "./deps";
@@ -95,6 +94,7 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
   const fills = result.trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
   const pool = result.token.pool;
   const size = result.plan.kind === "script" ? result.plan.script.size : result.plan.strategy.size;
+  const baselineView = presentBaseline(result.baseline, result.trades.filter((t) => !t.open).length);
   return {
     run_id: result.id,
     link: link(result, publicUrl),
@@ -122,13 +122,13 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
       impact_usd: cents(m.impactUsd),
     },
     baseline:
-      result.baseline === undefined
+      result.baseline === undefined || baselineView === null
         ? null
         : {
             trials: result.baseline.trials,
             median_pct: cents(result.baseline.medianPct),
             beat_pct: cents(result.baseline.beatPct),
-            summary: `${result.baseline.trials} random entries with the same time in the market made a median of ${pct(result.baseline.medianPct)}. This plan beat ${Math.round(result.baseline.beatPct)}% of them.`,
+            summary: baselineView.text,
           },
     splits:
       result.splits === undefined || result.splits.length === 0

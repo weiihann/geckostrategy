@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { AlertTriangle, Check, Link2, Orbit } from "lucide-react";
 import type { Note, RunResult } from "../../../src/core/result";
 import { pct, usdAmount, usdWholeAmount } from "../../../src/core/format";
+import { presentBaseline } from "../../../src/engine";
 import { shareUrlOf } from "../labUrl";
 import { EventTimeline } from "./EventTimeline";
 import { DataUsed } from "./DataUsed";
@@ -116,7 +117,7 @@ async function copyText(text: string): Promise<boolean> {
 
 const VISIBLE_WARNINGS = 2;
 
-/** Severity order for the amber callout: unreliable fills and small samples first, legacy liquidity fallbacks last. */
+/** Severity order for the amber callout: unreliable fills and small samples first. */
 const WARN_PRIORITY: Readonly<Record<string, number>> = {
   ambiguous_candle: 0,
   small_sample: 1,
@@ -126,19 +127,8 @@ const WARN_PRIORITY: Readonly<Record<string, number>> = {
   supply_total: 5,
   schedule_capped: 6,
   intents_capped: 7,
-  impact_fallback: 10,
-  impact_liquidity: 11,
-  impact_cap: 12,
 };
 const DEFAULT_WARN_PRIORITY = 9;
-
-type BaselineTone = "muted" | "normal" | "positive";
-
-function baselineTone(beatPct: number): BaselineTone {
-  if (beatPct > 80) return "positive";
-  if (beatPct >= 50) return "normal";
-  return "muted";
-}
 
 function underwaterText(hours: number | undefined): string {
   if (hours === undefined) return "No data";
@@ -162,6 +152,7 @@ function Verdict({ r }: { r: RunResult }) {
   const days = Math.round((r.period.to - r.period.from) / 86_400_000);
   const tone = m.pnlUsd < 0 ? "loss" : "gain";
   const peakCash = Math.abs(m.maxInvestedUsd - Math.round(m.maxInvestedUsd)) < 0.005 ? usdWholeAmount(m.maxInvestedUsd) : usdAmount(m.maxInvestedUsd);
+  const baseline = presentBaseline(r.baseline, r.trades.filter((t) => !t.open).length);
   return (
     <div className="verdict">
       <div className="verdict-main">
@@ -176,10 +167,8 @@ function Verdict({ r }: { r: RunResult }) {
           )}
         </div>
       </div>
-      {r.baseline !== undefined && (
-        <p className={`verdict-baseline ${baselineTone(r.baseline.beatPct)}`}>
-          {int(r.baseline.trials)} random entries with the same time in the market made a median of {pct(r.baseline.medianPct)}. This plan beat {int(r.baseline.beatPct)}% of them.
-        </p>
+      {baseline !== null && (
+        <p className={`verdict-baseline ${baseline.tone}`}>{baseline.text}</p>
       )}
     </div>
   );

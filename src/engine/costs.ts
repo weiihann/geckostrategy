@@ -21,7 +21,7 @@
  * pool's depth moved the price by, feeUsd is the pool's fee, and nothing else is inside avgPrice.
  */
 import { compactUsd } from "../core/format";
-import type { ImpactMethod } from "../core/result";
+import type { ImpactMethod, Trade } from "../core/result";
 import type { Intent, Quote, QuoteFn } from "./api";
 
 /** What the depth fit reads from one pool trade. A CoinGecko trade row fits as it is. */
@@ -211,14 +211,22 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
   };
 }
 
+const sellKey = (x: { readonly ts: number; readonly reason: string; readonly marketPrice: number }): string =>
+  `${x.ts}:${x.reason}:${x.marketPrice}`;
+
 /**
  * Wraps a quote function so fillable swaps execute at market price with zero fee and zero impact, while still
- * refusing orders the pool could not execute (drained, stopped, unpriced, or an entry buy over 5% of depth).
+ * refusing orders the pool could not execute. When `netTrades` is given, a sell refused only as `too_big` (for
+ * example because zero-cost buys held slightly more tokens) is allowed through only if that sell filled in the net run.
  */
-export function zeroCostQuote(quote: QuoteFn): QuoteFn {
+export function zeroCostQuote(quote: QuoteFn, netTrades?: readonly Trade[]): QuoteFn {
+  const filledSells = netTrades === undefined ? null : new Set(netTrades.flatMap((t) => t.sells.map(sellKey)));
   return (intent, amount) => {
     const q = quote(intent, amount);
-    if (q.kind === "refused" && (intent.side === "buy" || q.cause !== "too_big")) return q;
+    if (q.kind === "refused") {
+      const allowNetSell = intent.side === "sell" && q.cause === "too_big" && filledSells !== null && filledSells.has(sellKey(intent));
+      if (!allowNetSell) return q;
+    }
     return {
       kind: "filled",
       avgPrice: intent.marketPrice,

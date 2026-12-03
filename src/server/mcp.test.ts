@@ -62,7 +62,7 @@ const Summary = z.object({
     worst_trade_pct: z.number().nullable(),
     top_trade_share_pct: z.number().nullable(),
   }),
-  baseline: z.object({ trials: z.number(), median_pct: z.number(), beat_pct: z.number() }).nullable(),
+  baseline: z.object({ trials: z.number(), median_pct: z.number(), beat_pct: z.number(), summary: z.string() }).nullable(),
   splits: z
     .object({
       boundary: z.string(),
@@ -125,10 +125,8 @@ describe("the MCP connector", () => {
     expect(summary.result.max_underwater_hours).toBeGreaterThanOrEqual(0);
     expect(summary.result.worst_trade_pct).toBeGreaterThan(0);
     expect(summary.result.top_trade_share_pct).toBe(100);
-    expect(summary.baseline).not.toBeNull();
-    expect(summary.baseline?.trials).toBe(200);
-    expect(summary.baseline?.beat_pct).toBeGreaterThanOrEqual(0);
-    expect(summary.baseline?.beat_pct).toBeLessThanOrEqual(100);
+    // One closed trade is below the 2-trade baseline floor, so MCP hides it.
+    expect(summary.baseline).toBeNull();
     expect(summary.splits).not.toBeNull();
     expect(summary.splits?.windows).toHaveLength(3);
     expect(summary.splits?.boundary).toContain("starts flat");
@@ -144,6 +142,29 @@ describe("the MCP connector", () => {
 
     const stored = Summary.parse((await call("get_run", { run_id: summary.run_id })).structuredContent);
     expect(stored.result).toEqual(summary.result);
+  });
+
+  test("run_program qualifies baseline under 5 closed trades and reports unqualified at 5+", async () => {
+    const { call } = await connect();
+    const threeTrades = `export default function onBar(t) {
+  const i = t.bars.length;
+  if (t.position === null && (i === 1 || i === 5 || i === 9)) t.buy({ tag: "b" });
+  if (t.position !== null && (i === 3 || i === 7 || i === 11)) t.sell({ tag: "s" });
+}`;
+    const fiveTrades = `export default function onBar(t) {
+  const i = t.bars.length;
+  if (t.position === null && (i === 1 || i === 4 || i === 7 || i === 10 || i === 13)) t.buy({ tag: "b" });
+  if (t.position !== null && (i === 2 || i === 5 || i === 8 || i === 11 || i === 14)) t.sell({ tag: "s" });
+}`;
+    const small = Summary.parse((await call("run_program", program(threeTrades))).structuredContent);
+    expect(small.result.trades).toBe(3);
+    expect(small.baseline).not.toBeNull();
+    expect(small.baseline?.summary).toContain("too small to mean much");
+
+    const enough = Summary.parse((await call("run_program", program(fiveTrades))).structuredContent);
+    expect(enough.result.trades).toBe(5);
+    expect(enough.baseline).not.toBeNull();
+    expect(enough.baseline?.summary).not.toContain("too small to mean much");
   });
 
   test("a program that throws comes back as a tool error naming the bar and the error", async () => {

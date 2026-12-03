@@ -112,4 +112,19 @@ describe("a script's walk", () => {
     ]);
     expect(notes.map((n) => n.code)).toContain("ambiguous_candle");
   });
+
+  test("unzoomed buy and exit in the same candle marks the buy ambiguous and emits ambiguous_candle", async () => {
+    const source = `export default function onBar(t) {
+  if (t.positions === 0) t.buyLimit(1.0, { tag: "entry" });
+  t.sellStop({ fromEntry: -10 }, { tag: "stop" });
+}`;
+    const market = marketOf(hours([
+      candle(1.2, 1.2, 1.1, 1.2),
+      candle(1.1, 1.15, 0.85, 1.05),
+      candle(1.05, 1.5, 1.05, 1.5),
+    ]));
+    const { intents, notes } = settle(scriptTimelineFn(await loadQuickJS(), source, hourly), market);
+    expect(intents.map((i) => [i.side, i.tag, i.ambiguous])).toEqual([["buy", "entry", true]]);
+    expect(notes.map((n) => n.code)).toContain("ambiguous_candle");
+  });
 });

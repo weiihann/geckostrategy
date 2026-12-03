@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle, Trade } from "../core/result";
-import { DEFAULT_BASELINE_TRIALS, effectiveDepthUsd, randomBaseline } from "./baseline";
+import { DEFAULT_BASELINE_TRIALS, effectiveDepthUsd, presentBaseline, randomBaseline } from "./baseline";
 import { makeQuote } from "./costs";
 import { candle, HOUR, hours, market, run, solAt20, strategy, T0 } from "./fixtures";
 import { ledger } from "./ledger";
@@ -104,5 +104,146 @@ describe("randomBaseline", () => {
     const elapsedMs = performance.now() - start;
     expect(base?.trials).toBe(200);
     expect(elapsedMs).toBeLessThan(50);
+  });
+
+  test("returns null when slack is zero (at_start hold-to-end)", () => {
+    const cs = hours(Array.from({ length: 100 }, (_, i) => {
+      const p = 1 + 0.3 * Math.sin(i / 20) + i * 0.001;
+      return candle(p, p * 1.01, p * 0.99, p);
+    }));
+    const s = strategy({ type: "at_start" }, []);
+    const m = market(cs);
+    const q = makeQuote({ feeBps: 25, liquidityUsd: 200_000 });
+    const l = ledger(s.size, run(s, m).intents, m, q, solAt20);
+    expect(
+      randomBaseline({
+        seed: "hold-test",
+        candles: cs,
+        trades: l.trades,
+        pnlPct: l.metrics.pnlPct,
+        feeBps: 25,
+        depthUsd: effectiveDepthUsd(l.trades, 200_000),
+      }),
+    ).toBeNull();
+  });
+
+  test("returns null for a single DCA position holding the whole period", () => {
+    const cs = hours(Array.from({ length: 60 * 24 }, (_, i) => {
+      const p = 1 + 0.3 * Math.sin(i / 200) + i * 0.0001;
+      return candle(p, p * 1.01, p * 0.99, p);
+    }));
+    const s = strategy({ type: "schedule", every_hours: 168 }, [], { size: { amount: 250, currency: "USD" } });
+    const m = market(cs);
+    const q = makeQuote({ feeBps: 25, liquidityUsd: 40_000 });
+    const l = ledger(s.size, run(s, m).intents, m, q, solAt20);
+    expect(
+      randomBaseline({
+        seed: "dca-test",
+        candles: cs,
+        trades: l.trades,
+        pnlPct: l.metrics.pnlPct,
+        feeBps: 25,
+        depthUsd: effectiveDepthUsd(l.trades, 40_000),
+      }),
+    ).toBeNull();
+  });
+
+  test("counts exact ties as half (50% on flat prices)", () => {
+    const cs = hours(Array.from({ length: 50 }, () => candle(1, 1, 1, 1)));
+    const s = strategy({ type: "price", op: "<=", usd: 1 }, [{ type: "after_hours", hours: 5 }]);
+    const m = market(cs);
+    const q = makeQuote({ feeBps: 25, liquidityUsd: 200_000 });
+    const l = ledger(s.size, run(s, m).intents, m, q, solAt20);
+    const b = randomBaseline({
+      seed: "flat-tie",
+      candles: cs,
+      trades: l.trades,
+      pnlPct: l.metrics.pnlPct,
+      feeBps: 25,
+      depthUsd: effectiveDepthUsd(l.trades, 200_000),
+    });
+    expect(b).not.toBeNull();
+    expect(b!.beatPct).toBe(50);
+  });
+
+  test("randomizes a scale-in trade per buy fill instead of lumping it into one swap", () => {
+    const cs = hours(Array.from({ length: 50 }, () => candle(1, 1, 1, 1)));
+    const s = strategy({ type: "schedule", every_hours: 1 }, [{ type: "after_hours", hours: 5 }], { size: { amount: 200, currency: "USD" } });
+    const m = market(cs);
+    // $20k one-side depth: each $200 buy moves the price about 1%, and the $980 sell fills under the 5% cap.
+    const q = makeQuote({ feeBps: 25, liquidityUsd: 40_000 });
+    const l = ledger(s.size, run(s, m).intents.slice(0, 6), m, q, solAt20);
+    expect(l.trades).toHaveLength(1);
+    expect(l.trades[0]!.buys).toHaveLength(5);
+    const b = randomBaseline({
+      seed: "scale-in",
+      candles: cs,
+      trades: l.trades,
+      pnlPct: l.metrics.pnlPct,
+      feeBps: 25,
+      depthUsd: effectiveDepthUsd(l.trades, 40_000),
+    });
+    expect(b).not.toBeNull();
+    expect(b!.medianPct).toBeCloseTo(l.metrics.pnlPct, 6);
+    expect(b!.beatPct).toBe(50);
+  });
+
+  test("exits trials at $0 when they reach a drained pool", () => {
+    const cs = hours([
+      candle(1, 1, 1, 1),
+      candle(2, 2, 2, 2),
+      candle(2, 2, 2, 2),
+      candle(2, 2, 2, 2),
+      candle(2, 2, 2, 2), // closes at T0 + 5h: drained at T0 + 5h
+    ]);
+    const drainedAtMs = (T0 + 5 * HOUR) * 1000;
+    // Hold 3 bars in a 5-bar window (maxHold = 4, slack = 1): entryIdx is 0 (exit 3, survives) or 1 (exit 4, drained -> -100%).
+    const b = randomBaseline({
+      seed: "rug-test",
+      candles: cs,
+      trades: [dummyTrade(3, 1000)],
+      pnlPct: -100,
+      feeBps: 0,
+      depthUsd: 100_000,
+      drainedAtMs,
+    });
+    expect(b).not.toBeNull();
+    // Roughly half the trials exit at bar 4 (-100%), so beatPct reflects ~50% ties (~25%), not 0%, and median is dragged down.
+    expect(b!.beatPct).toBeGreaterThan(15);
+    expect(b!.beatPct).toBeLessThan(35);
+  });
+
+  test("returns null when hourly rounding inflates sub-hour trades", () => {
+    const cs = hours(Array.from({ length: 10 }, (_, i) => candle(1 + i * 0.1, 1 + i * 0.1, 1 + i * 0.1, 1 + i * 0.1)));
+    const shortTrades: Trade[] = Array.from({ length: 15 }, (_, n) => ({
+      n: n + 1,
+      buys: [],
+      sells: [],
+      open: false,
+      costUsd: 1000,
+      valueUsd: 1010,
+      pnlUsd: 10,
+      pnlPct: 1,
+      heldMs: 10 * 60_000,
+    }));
+    expect(randomBaseline({ seed: "short-test", candles: cs, trades: shortTrades, pnlPct: 15, feeBps: 0, depthUsd: null })).toBeNull();
+  });
+
+  test("presentBaseline hides under 2 closed trades, mutes and qualifies 2-4, and colors 5+", () => {
+    const b = { trials: 200, medianPct: -2.5, beatPct: 92 };
+    expect(presentBaseline(undefined, 10)).toBeNull();
+    expect(presentBaseline(b, 0)).toBeNull();
+    expect(presentBaseline(b, 1)).toBeNull();
+
+    const small = presentBaseline(b, 3);
+    expect(small?.tone).toBe("muted");
+    expect(small?.text).toContain("too small to mean much");
+
+    const strong = presentBaseline(b, 5);
+    expect(strong?.tone).toBe("positive");
+    expect(strong?.text).not.toContain("too small to mean much");
+
+    expect(presentBaseline({ ...b, beatPct: 60 }, 5)?.tone).toBe("normal");
+    expect(presentBaseline({ ...b, beatPct: 40 }, 5)?.tone).toBe("muted");
   });
 });

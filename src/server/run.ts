@@ -307,14 +307,18 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     const lastTo = Math.max(...fetched.map((f) => f.window.to));
     api.cover("/onchain/networks/solana/pools/{pool}/trades/range", firstTs, lastTo);
   }
-  const baseline = randomBaseline({
-    seed: id,
-    candles,
-    trades: books.trades,
-    pnlPct: books.metrics.pnlPct,
-    feeBps: poolInfo.feeBps,
-    depthUsd: effectiveDepthUsd(books.trades, liquidity),
-  });
+  const drainedAtMs = endsOnReserve && liquidity !== null && liquidity < 2 ? stoppedMs : null;
+  const baseline = byMinute
+    ? null
+    : randomBaseline({
+        seed: id,
+        candles,
+        trades: books.trades,
+        pnlPct: books.metrics.pnlPct,
+        feeBps: poolInfo.feeBps,
+        depthUsd: effectiveDepthUsd(books.trades, liquidity),
+        drainedAtMs,
+      });
   let splits = null;
   try {
     splits = await periodSplits({ decide, market: sim.market, size, quote, solUsd });
@@ -331,7 +335,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     period: { from: span.from * 1000, to: span.to * 1000 },
     candles,
     equity: books.equity,
-    grossEquity: ledger(size, intents, sim.market, zeroCostQuote(quote), solUsd).equity,
+    grossEquity: ledger(size, intents, sim.market, zeroCostQuote(quote, books.trades), solUsd).equity,
     trades: books.trades,
     skips: books.skips,
     metrics: books.metrics,

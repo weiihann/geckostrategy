@@ -14,12 +14,27 @@ import type { Candle, Fill, Metrics, Note, Skip, Trade } from "../core/result";
 import type { Size } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
-import { periodCandles } from "./timeline";
+import { fineCandles, periodCandles } from "./timeline";
 
 const HOUR = 3600;
+const MINUTE = 60;
+const SECOND = 15;
 /** Tokens are floats, so a position is empty below this share of what it bought. */
 const EMPTY = 1e-9;
 
+/** Whether a fill executed at (or before) a bar's open, so the bar's low applies to the post-open position. */
+function isAtOpen(f: Fill, barOpenMs: number, barOpen: number): boolean {
+  if (f.ts < barOpenMs) return true;
+  if (f.ts > barOpenMs) return false;
+  return (
+    f.gap ||
+    f.reason === "signal" ||
+    f.reason === "schedule" ||
+    f.reason === "time" ||
+    f.text === "The close of the first candle of the period" ||
+    Math.abs(f.marketPrice - barOpen) <= 1e-12 * Math.max(1, Math.abs(barOpen))
+  );
+}
 interface Book {
   readonly buys: Fill[];
   readonly sells: Fill[];
@@ -197,34 +212,100 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   let peakTs = candles[0] === undefined ? 0 : candles[0][0] * 1000;
   let maxUnderwaterMs = 0;
   let maxDrawdownPct = 0;
-  const recordDd = (eq: number): void => {
+  let maxDrawdownTs: number | null = null;
+  const updatePeak = (eq: number, ts: number): void => {
+    const clamped = Math.max(0, eq);
+    if (clamped > peakEquity) {
+      peakEquity = clamped;
+      peakTs = ts;
+    }
+  };
+  const recordDd = (eq: number, ts: number): void => {
     if (peakEquity <= 0) return;
     const dd = ((Math.max(0, eq) - peakEquity) / peakEquity) * 100;
-    if (dd < maxDrawdownPct) maxDrawdownPct = dd;
+    if (dd < maxDrawdownPct) {
+      maxDrawdownPct = dd;
+      maxDrawdownTs = ts;
+    }
+  };
+  const applyFill = (f: Fill): void => {
+    if (f.side === "buy") {
+      cash -= f.tokens * f.avgPrice + f.feeUsd;
+      held += f.tokens;
+    } else {
+      cash += f.usd - f.feeUsd;
+      held = Math.max(0, held - f.tokens);
+      if (held <= EMPTY) held = 0;
+      const sellEq = Math.max(0, peakCapitalUsd + cash + held * f.marketPrice);
+      updatePeak(sellEq, f.ts);
+      recordDd(sellEq, f.ts);
+    }
   };
   let k = 0;
-  for (const [i, c] of candles.entries()) {
-    const closeMs = (c[0] + HOUR) * 1000;
-    const isLast = i === candles.length - 1;
-    if (equity.length === 0) equity.push([c[0] * 1000, 0]);
-    while (k < fills.length && (fills[k]!.ts < closeMs || isLast)) {
-      const f = fills[k]!;
-      if (f.side === "buy") {
-        cash -= f.tokens * f.avgPrice + f.feeUsd;
-        held += f.tokens;
-      } else {
-        cash += f.usd - f.feeUsd;
-        held = Math.max(0, held - f.tokens);
-        if (held <= EMPTY) held = 0;
-        recordDd(peakCapitalUsd + cash + held * f.marketPrice);
-      }
+  const processBar = (bar: Candle, barCloseMs: number, nextBarOpenMs: number, flushAll: boolean): void => {
+    const barOpenMs = bar[0] * 1000;
+    const barOpen = bar[1];
+    const barFills: Fill[] = [];
+    while (k < fills.length && (fills[k]!.ts < nextBarOpenMs || flushAll)) {
+      barFills.push(fills[k]!);
       k++;
     }
-    if (held > EMPTY) recordDd(peakCapitalUsd + cash + held * c[3]);
+    let idx = 0;
+    while (idx < barFills.length && isAtOpen(barFills[idx]!, barOpenMs, barOpen)) {
+      applyFill(barFills[idx]!);
+      idx++;
+    }
+    if (held > EMPTY) {
+      let lowPrice = bar[3];
+      let rem = held;
+      let stopFloor: number | null = null;
+      for (let j = idx; j < barFills.length; j++) {
+        const f = barFills[j]!;
+        if (f.ts >= barCloseMs || f.side === "buy") break;
+        rem = Math.max(0, rem - f.tokens);
+        if (f.reason === "stop" || f.reason === "trailing_stop") {
+          stopFloor = stopFloor === null ? f.marketPrice : Math.min(stopFloor, f.marketPrice);
+        }
+      }
+      if (rem <= EMPTY && stopFloor !== null) lowPrice = Math.max(lowPrice, stopFloor);
+      recordDd(peakCapitalUsd + cash + held * lowPrice, barCloseMs);
+    }
+    while (idx < barFills.length) {
+      applyFill(barFills[idx]!);
+      idx++;
+    }
+  };
+  for (const [i, c] of candles.entries()) {
+    const openMs = c[0] * 1000;
+    const closeMs = (c[0] + HOUR) * 1000;
+    const isLast = i === candles.length - 1;
+    if (equity.length === 0) equity.push([openMs, 0]);
+    if (held <= EMPTY && Math.max(0, peakCapitalUsd + cash) + EMPTY >= peakEquity) {
+      peakTs = Math.max(peakTs, openMs);
+    }
+    const zoom = market.zoom.get(c[0]);
+    const fine = zoom === undefined ? null : fineCandles(zoom, c);
+    if (fine !== null) {
+      const fineWidth = fine.timing === "minute" ? MINUTE : SECOND;
+      for (let j = 0; j < fine.candles.length; j++) {
+        const fc = fine.candles[j]!;
+        const nextStartMs = j + 1 < fine.candles.length ? fine.candles[j + 1]![0] * 1000 : closeMs;
+        const fcCloseMs = Math.min((fc[0] + fineWidth) * 1000, nextStartMs);
+        const isLastFine = isLast && j === fine.candles.length - 1;
+        processBar(fc, fcCloseMs, nextStartMs, isLastFine);
+        if (!isLastFine) {
+          const fineEq = Math.max(0, peakCapitalUsd + cash + held * fc[4]);
+          updatePeak(fineEq, fcCloseMs);
+          recordDd(fineEq, fcCloseMs);
+        }
+      }
+    } else {
+      processBar(c, closeMs, closeMs, isLast);
+    }
     const value = cash + (isLast ? markedUsd : held * c[4]);
     equity.push([closeMs, value]);
     const closeEquity = Math.max(0, peakCapitalUsd + value);
-    recordDd(closeEquity);
+    recordDd(closeEquity, closeMs);
     if (closeEquity + EMPTY >= peakEquity) {
       peakEquity = Math.max(peakEquity, closeEquity);
       peakTs = closeMs;
@@ -274,6 +355,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     feesUsd: fills.reduce((s, f) => s + f.feeUsd, 0),
     impactUsd: fills.reduce((s, f) => s + f.impactUsd, 0),
     maxDrawdownPct,
+    maxDrawdownTs,
     maxUnderwaterHours,
     worstTradePct,
     topTradeSharePct,
