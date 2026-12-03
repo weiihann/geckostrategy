@@ -134,6 +134,20 @@ export interface Skip {
   readonly text: string;
 }
 
+/** One CoinGecko API endpoint used to produce a run. */
+export interface EndpointUsage {
+  /** CoinGecko path template, such as "/onchain/networks/solana/pools/{pool}/ohlcv/minute". */
+  readonly endpoint: string;
+  readonly calls: number;
+  readonly cached: number;
+  readonly credits: number;
+  /** Unix milliseconds of the first and last data time covered, where natural. */
+  readonly from?: number;
+  readonly to?: number;
+  /** True when the data was bundled at build time instead of fetched live. */
+  readonly bundled?: boolean;
+}
+
 export interface RunResult {
   readonly id: string;
   /** Hash of the engine source, so a result names the code that made it. */
@@ -148,12 +162,37 @@ export interface RunResult {
   readonly candles: readonly Candle[];
   /** `[unix ms, USD]`: cash plus the marked position, starting at 0. */
   readonly equity: readonly (readonly [number, number])[];
+  /** `[unix ms, USD]`: equity before fees and price impact, derived from `equity` and the fills. */
+  readonly grossEquity?: readonly (readonly [number, number])[];
   readonly trades: readonly Trade[];
   readonly skips: readonly Skip[];
   readonly metrics: Metrics;
   readonly notes: readonly Note[];
   /** CoinGecko credits this run spent. Cached pages cost nothing. */
   readonly credits: number;
+  /** CoinGecko endpoints used to build this run. */
+  readonly provenance?: readonly EndpointUsage[];
+}
+
+/**
+ * Equity before fees and price impact, derived from net equity by adding back cumulative fill fees and impact.
+ * Uses the same fill-to-bar boundary as the ledger (`fill.ts < ts`, plus any remaining fills on the last point).
+ */
+export function grossEquityOf(
+  equity: readonly (readonly [number, number])[],
+  trades: readonly Trade[],
+): readonly (readonly [number, number])[] {
+  const fills = trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
+  let k = 0;
+  let cost = 0;
+  const last = equity.length - 1;
+  return equity.map(([ts, net], i) => {
+    while (k < fills.length && (fills[k]!.ts < ts || i === last)) {
+      cost += fills[k]!.feeUsd + fills[k]!.impactUsd;
+      k++;
+    }
+    return [ts, net + cost] as const;
+  });
 }
 
 /**

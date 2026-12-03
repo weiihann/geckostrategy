@@ -6,7 +6,7 @@
  */
 import type { Progress, WhatIf } from "../../../../src/core/api";
 import { compactUsd } from "../../../../src/core/format";
-import type { Candle, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
+import { grossEquityOf, type Candle, type EndpointUsage, type Note, type RunOutcome, type RunResult, type TokenCandidate, type TokenInfo } from "../../../../src/core/result";
 import type { Period, Plan } from "../../../../src/core/strategy";
 import { makeQuote, sizeUsd, timeline } from "../../../../src/engine";
 import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
@@ -268,6 +268,12 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           text: `Demo: bundled CoinGecko candles fetched on ${dayFormat.format(Date.parse(manifest.fetchedAt))}. Fills are timed on hourly candles and price impact comes from ${pricing.impact}; the live app times on minute candles and prices from the pool's trades near each fill.`,
         },
       ];
+      const provenance: EndpointUsage[] = [
+        { endpoint: "/onchain/networks/solana/pools/{pool}", calls: 1, cached: 0, credits: 0, bundled: true },
+        { endpoint: "/onchain/networks/solana/tokens/{token}", calls: 1, cached: 0, credits: 0, bundled: true },
+        { endpoint: "/onchain/networks/solana/pools/{pool}/ohlcv/hour", calls: 1, cached: 0, credits: 0, from: span.from * 1000, to: span.to * 1000, bundled: true },
+        ...(token.depth ? [{ endpoint: "/onchain/networks/solana/pools/{pool}/trades/range", calls: 1, cached: 0, credits: 0, bundled: true }] : []),
+      ];
       const result: RunResult = {
         id: newId(),
         engine: ENGINE,
@@ -278,11 +284,13 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         period: { from: span.from * 1000, to: span.to * 1000 },
         candles,
         equity: sim.books.equity,
+        grossEquity: grossEquityOf(sim.books.equity, sim.books.trades),
         trades: sim.books.trades,
         skips: sim.books.skips,
         metrics: sim.books.metrics,
         notes,
         credits: 0,
+        provenance,
       };
       store.put(result);
       return { ok: true, result };

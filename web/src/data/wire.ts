@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import type { PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
-import type { Candle, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { PlanSchema } from "../../../src/core/strategy";
 
 const num = z.number();
@@ -81,6 +81,16 @@ const TradeSchema: z.ZodType<Trade> = z.object({
 
 const NoteSchema: z.ZodType<Note> = z.object({ level: z.enum(["info", "warn"]), code: z.string(), text: z.string() });
 
+const EndpointUsageSchema: z.ZodType<EndpointUsage> = z.object({
+  endpoint: z.string(),
+  calls: num,
+  cached: num,
+  credits: num,
+  from: num.exactOptional(),
+  to: num.exactOptional(),
+  bundled: z.boolean().exactOptional(),
+});
+
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
@@ -91,6 +101,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   period: z.object({ from: num, to: num }),
   candles: z.array(CandleSchema),
   equity: z.array(z.tuple([num, num])),
+  grossEquity: z.array(z.tuple([num, num])).exactOptional(),
   trades: z.array(TradeSchema),
   skips: z.array(z.object({ ts: num, side: z.enum(["buy", "sell"]), cause: z.enum(["stopped", "too_big", "no_depth", "unpriced"]), text: z.string() })),
   metrics: z.object({
@@ -111,6 +122,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   }),
   notes: z.array(NoteSchema),
   credits: num,
+  provenance: z.array(EndpointUsageSchema).exactOptional(),
 });
 
 const ProgressSchema: z.ZodType<Progress> = z.object({

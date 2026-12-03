@@ -6,7 +6,7 @@
  */
 import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
-import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
+import { grossEquityOf, type Candle, type Fill, type Note, type RunErrorCode, type RunOutcome, type RunResult, type TokenInfo } from "../core/result";
 import { MINUTE_MAX_DAYS, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
 import { fitPoolDepth, ledger, makeQuote, mergeNotes, sizeUsd, timeline, type PoolTrade } from "../engine";
 import type { Intent, Market, Timeline } from "../engine/api";
@@ -301,6 +301,21 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
       sim.unzoomed > 0,
     ),
   ];
+  if (hourly.length > 0) {
+    api.cover("/onchain/networks/solana/pools/{pool}/ohlcv/hour", hourly[0]![0] * 1000, (hourly.at(-1)![0] + HOUR) * 1000);
+  }
+  if (minutes !== null && minutes.length > 0) {
+    api.cover("/onchain/networks/solana/pools/{pool}/ohlcv/minute", minutes[0]![0] * 1000, (minutes.at(-1)![0] + 60) * 1000);
+  }
+  for (const [h, z] of sim.market.zoom) {
+    if (z.minute !== null && z.minute.length > 0) api.cover("/onchain/networks/solana/pools/{pool}/ohlcv/minute", h * 1000, (h + HOUR) * 1000);
+    if (z.second !== null && z.second.length > 0) api.cover("/onchain/networks/solana/pools/{pool}/ohlcv/second", h * 1000, (h + HOUR) * 1000);
+  }
+  if (fetched.length > 0) {
+    const firstTs = fetched[0]!.ts - (fetched[0]!.span === "quarter_hour" ? TRADES_WINDOW_MS : WIDE_WINDOW_MS);
+    const lastTo = Math.max(...fetched.map((f) => f.window.to));
+    api.cover("/onchain/networks/solana/pools/{pool}/trades/range", firstTs, lastTo);
+  }
   const result: RunResult = {
     id,
     engine: ENGINE,
@@ -311,11 +326,13 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     period: { from: span.from * 1000, to: span.to * 1000 },
     candles,
     equity: books.equity,
+    grossEquity: grossEquityOf(books.equity, books.trades),
     trades: books.trades,
     skips: books.skips,
     metrics: books.metrics,
     notes,
     credits: api.spent,
+    provenance: api.provenance(),
   };
   deps.store.put(id, result);
   return { ok: true, result };

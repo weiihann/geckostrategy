@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { log } from "./log";
+import type { EndpointUsage } from "../core/result";
 
 /** Query parameters. Undefined and empty values are dropped. Keys are sorted, so one request maps to one URL. */
 export type Query = Record<string, string | number | boolean | undefined>;
@@ -227,6 +228,10 @@ export interface Meter extends CoinGeckoGet {
   readonly spent: number;
   /** Stops the work: calls not yet made throw instead. */
   abort(reason: Error): void;
+  /** Records the time span (unix ms) covered by an endpoint, expanding any span already recorded. */
+  cover(endpoint: string, from: number, to: number): void;
+  /** CoinGecko endpoints called through this view, in first-seen order. */
+  provenance(): readonly EndpointUsage[];
 }
 
 export interface MeterOptions {
@@ -238,6 +243,14 @@ export interface MeterOptions {
   readonly rateLimit?: boolean;
 }
 
+
+/** Replaces pool and token addresses in a CoinGecko path with `{pool}` / `{token}` placeholders. */
+export function endpointTemplate(path: string): string {
+  return path
+    .replace(/\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/pools/{pool}")
+    .replace(/\/tokens\/multi\/[^/]+/g, "/tokens/multi/{tokens}")
+    .replace(/\/tokens\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/tokens/{token}");
+}
 /**
  * A view of the client that counts the credits one piece of work spends and refuses calls past `budget`. The process
  * cap protects the plan; this keeps one run from eating what every other request needs. A credit is
@@ -249,6 +262,7 @@ export function meter(client: CoinGeckoGet, budget: number, options: MeterOption
   const stop = new AbortController();
   const signals = options.signal === undefined ? [stop.signal] : [stop.signal, options.signal];
   const signal = AbortSignal.any(signals);
+  const usage = new Map<string, { calls: number; cached: number; credits: number; from?: number; to?: number }>();
   return {
     async get(path, params, request = {}) {
       if (signal.aborted) throw cancelled(signal);
@@ -267,6 +281,12 @@ export function meter(client: CoinGeckoGet, budget: number, options: MeterOption
         throw error;
       }
       spent += page.credits - 1;
+      const ep = endpointTemplate(path);
+      const entry = usage.get(ep) ?? { calls: 0, cached: 0, credits: 0 };
+      entry.calls++;
+      if (page.cached) entry.cached++;
+      entry.credits += page.credits;
+      usage.set(ep, entry);
       return page;
     },
     get spent() {
@@ -274,6 +294,22 @@ export function meter(client: CoinGeckoGet, budget: number, options: MeterOption
     },
     abort(reason) {
       stop.abort(reason);
+    },
+    cover(endpoint, from, to) {
+      const entry = usage.get(endpoint);
+      if (entry === undefined) return;
+      entry.from = entry.from === undefined ? from : Math.min(entry.from, from);
+      entry.to = entry.to === undefined ? to : Math.max(entry.to, to);
+    },
+    provenance() {
+      return [...usage.entries()].map(([endpoint, u]) => ({
+        endpoint,
+        calls: u.calls,
+        cached: u.cached,
+        credits: u.credits,
+        ...(u.from === undefined ? {} : { from: u.from }),
+        ...(u.to === undefined ? {} : { to: u.to }),
+      }));
     },
   };
 }

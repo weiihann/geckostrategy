@@ -4,7 +4,7 @@ import type { Candle } from "../core/result";
 import type { Plan, Strategy } from "../core/strategy";
 import { poolAddress } from "../ingest/coingecko";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData, tradesFrom } from "./fixture";
-import { runPlan } from "./run";
+import { runPlan, storedRun } from "./run";
 
 const POOL = "P".repeat(43);
 const TOKEN = "T".repeat(43);
@@ -240,5 +240,73 @@ describe("the trades a fill's impact is fitted from", () => {
     const outcome = await runPlan(deps, { plan: rule(hold), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
     expect(outcome.result.metrics.pnlPct).toBeGreaterThan(-5);
+  });
+});
+
+describe("gross equity and provenance", () => {
+  test("gross minus net equals cumulative fees plus impact at each point", async () => {
+    const { deps } = fixture();
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { equity, grossEquity, trades, metrics } = outcome.result;
+    expect(grossEquity).toBeDefined();
+    expect(grossEquity).toHaveLength(equity.length);
+
+    const fills = trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
+    const last = equity.length - 1;
+    for (let i = 0; i < equity.length; i++) {
+      const [ts, net] = equity[i]!;
+      const [gts, gross] = grossEquity![i]!;
+      expect(gts).toBe(ts);
+      const cum = fills
+        .filter((f) => f.ts < ts || i === last)
+        .reduce((s, f) => s + f.feeUsd + f.impactUsd, 0);
+      expect(gross - net).toBeCloseTo(cum, 10);
+    }
+    expect(grossEquity!.at(-1)![1] - equity.at(-1)![1]).toBeCloseTo(metrics.feesUsd + metrics.impactUsd, 10);
+  });
+
+  test("provenance counts calls, cached, and credits on a fixture run, and a reopened run keeps its provenance", async () => {
+    const { deps, minuteQueries } = fixture();
+    const pool = poolAddress.parse(POOL);
+    const first = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool }, () => {});
+    if (!first.ok) throw new Error(first.error.message);
+    const prov = first.result.provenance;
+    expect(prov).toBeDefined();
+
+    const byEndpoint = new Map(prov!.map((p) => [p.endpoint, p]));
+    // poolDetail is called twice (once for period resolution, once with LIVE_MS), so the second hits the cache.
+    expect(byEndpoint.get("/onchain/networks/solana/pools/{pool}")).toEqual({
+      endpoint: "/onchain/networks/solana/pools/{pool}",
+      calls: 2,
+      cached: 1,
+      credits: 1,
+    });
+    expect(byEndpoint.get("/onchain/networks/solana/tokens/{token}")).toEqual({
+      endpoint: "/onchain/networks/solana/tokens/{token}",
+      calls: 1,
+      cached: 0,
+      credits: 1,
+    });
+    const hourly = byEndpoint.get("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
+    expect(hourly).toMatchObject({ calls: 1, cached: 0, credits: 1 });
+    expect(hourly?.from).toBe(T0);
+    expect(hourly?.to).toBe(T0 + 10 * 3_600_000);
+
+    const minute = byEndpoint.get("/onchain/networks/solana/pools/{pool}/ohlcv/minute");
+    expect(minute).toMatchObject({ calls: minuteQueries.length, cached: 0, credits: minuteQueries.length, from: hour(3) * 1000, to: (hour(3) + 3_600) * 1000 });
+
+    const trades = byEndpoint.get("/onchain/networks/solana/pools/{pool}/trades/range");
+    expect(trades?.calls).toBeGreaterThanOrEqual(2);
+    expect(trades?.credits).toBe(trades!.calls - trades!.cached);
+
+    const totalCredits = prov!.reduce((s, p) => s + p.credits, 0);
+    expect(totalCredits).toBe(first.result.credits);
+
+    // Reopening from the store preserves the exact provenance.
+    const reopened = storedRun(deps, first.result.id);
+    expect(reopened).not.toBeNull();
+    expect(reopened!.provenance).toEqual(prov);
+    expect(reopened!.grossEquity).toEqual(first.result.grossEquity);
   });
 });

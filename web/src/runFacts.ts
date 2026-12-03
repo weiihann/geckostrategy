@@ -1,9 +1,10 @@
-import type { RunResult } from "../../src/core/result";
+import { grossEquityOf, type RunResult } from "../../src/core/result";
 import { candleSeries, pairSeries, type Series } from "./chart";
 
 export interface RunFacts {
   readonly candles: Series;
   readonly equity: { readonly ts: Float64Array; readonly v: Float64Array };
+  readonly grossEquity: { readonly ts: Float64Array; readonly v: Float64Array };
   /** The worst fall of equity from its running peak, in percent of the most invested. */
   readonly drawdown: { readonly ts: number; readonly pct: number } | null;
   /** Equity of holding from the first candle to the last, ending on the engine's `holdPct`. */
@@ -14,6 +15,7 @@ export interface RunFacts {
 export function runFacts(result: RunResult): RunFacts {
   const candles = candleSeries(result.candles);
   const equity = pairSeries(result.equity);
+  const grossEquity = pairSeries(result.grossEquity ?? grossEquityOf(result.equity, result.trades));
   const invested = result.metrics.maxInvestedUsd || 1;
   let peak = -Infinity;
   let worst = 0;
@@ -32,6 +34,7 @@ export function runFacts(result: RunResult): RunFacts {
   return {
     candles,
     equity,
+    grossEquity,
     drawdown: worst < 0 ? { ts: worstTs, pct: worst * 100 } : null,
     hold,
     days: Math.round((result.period.to - result.period.from) / 86_400_000),

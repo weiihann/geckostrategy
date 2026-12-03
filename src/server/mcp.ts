@@ -133,6 +133,13 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
     more_skips: Math.max(0, result.skips.length - FIRST_SKIPS),
     notes: result.notes.map((n) => n.text),
     credits_spent: creditsSpent,
+    data_used: (result.provenance ?? []).map((p) => ({
+      endpoint: p.endpoint,
+      calls: p.calls,
+      cached: p.cached,
+      credits: p.credits,
+      ...(p.from === undefined || p.to === undefined ? {} : { from: iso(p.from), to: iso(p.to) }),
+    })),
     attribution: ATTRIBUTION,
   };
 }

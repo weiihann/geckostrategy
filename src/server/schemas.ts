@@ -3,7 +3,7 @@
  * engine, so it is parsed like any other input before anything trusts its shape.
  */
 import { z } from "zod";
-import type { Candle, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
+import type { Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
 import { PlanSchema, type Defaulted } from "../core/strategy";
 
 const num = z.number();
@@ -95,6 +95,16 @@ const SkipSchema: z.ZodType<Skip> = z.object({
   text: z.string(),
 });
 
+const EndpointUsageSchema: z.ZodType<EndpointUsage> = z.object({
+  endpoint: z.string(),
+  calls: num,
+  cached: num,
+  credits: num,
+  from: num.exactOptional(),
+  to: num.exactOptional(),
+  bundled: z.boolean().exactOptional(),
+});
+
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
@@ -105,9 +115,11 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   period: z.object({ from: num, to: num }),
   candles: z.array(CandleSchema),
   equity: z.array(z.tuple([num, num])),
+  grossEquity: z.array(z.tuple([num, num])).exactOptional(),
   trades: z.array(TradeSchema),
   skips: z.array(SkipSchema),
   metrics: MetricsSchema,
   notes: z.array(NoteSchema),
   credits: num,
+  provenance: z.array(EndpointUsageSchema).exactOptional(),
 });

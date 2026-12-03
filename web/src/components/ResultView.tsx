@@ -3,6 +3,7 @@ import { Orbit } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { pct, usdAmount } from "../../../src/core/format";
 import { EventTimeline } from "./EventTimeline";
+import { DataUsed } from "./DataUsed";
 import { Notes } from "./Notes";
 import { ReplayStage } from "./ReplayStage";
 import { int, usd } from "../text";
@@ -66,7 +67,11 @@ function RiskStrip({ r }: { r: RunResult }) {
       <div className="stat"><div className="l">Worst drawdown</div><div className={`v ${m.maxDrawdownPct < 0 ? "loss" : ""}`}>{pct(m.maxDrawdownPct)}</div></div>
       <div className="stat"><div className="l">Time in the market</div><div className="v">{Math.round((days * m.timeInMarketPct) / 100)} of {int(days)} days</div></div>
       <div className="stat"><div className="l">Stops hit</div><div className="v">{int(m.stopsHit)} of {int(m.trades)} trade{m.trades === 1 ? "" : "s"}</div></div>
-      <div className="stat"><div className="l">Fees and impact</div><div className="v">{usd(m.feesUsd + m.impactUsd)}</div></div>
+      <div className="stat" title={`Fees ${usd(m.feesUsd)}, impact ${usd(m.impactUsd)}`}>
+        <div className="l">Fees and impact</div>
+        <div className="v">{usd(m.feesUsd + m.impactUsd)}</div>
+        <div className="sub">{usd(m.feesUsd)} fees · {usd(m.impactUsd)} impact</div>
+      </div>
     </div>
   );
 }
@@ -95,7 +100,10 @@ export function ResultView({ result, playKey, whatIf, onJupiter }: Props) {
       {whatIf}
       <EventTimeline result={result} t={t} />
       <RiskStrip r={result} />
-      <Notes result={result} />
+      <div className="rdisclosures">
+        <Notes result={result} />
+        <DataUsed provenance={result.provenance ?? []} />
+      </div>
       <p className="fine dim">Run {result.id.slice(0, 8)} · engine {result.engine.slice(0, 8)}{credits}</p>
     </div>
   );

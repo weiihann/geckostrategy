@@ -193,6 +193,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
   let ehi = 0;
   for (let i = 0; i < facts.equity.v.length; i += stride) { elo = Math.min(elo, facts.equity.v[i]!); ehi = Math.max(ehi, facts.equity.v[i]!); }
   for (let i = 0; i < facts.hold.length; i += stride) { elo = Math.min(elo, facts.hold[i]!); ehi = Math.max(ehi, facts.hold[i]!); }
+  for (let i = 0; i < facts.grossEquity.v.length; i += stride) { elo = Math.min(elo, facts.grossEquity.v[i]!); ehi = Math.max(ehi, facts.grossEquity.v[i]!); }
   const epad = (ehi - elo) * 0.12 || 1;
   elo -= epad;
   ehi += epad;
@@ -200,6 +201,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
 
   const pricePath = slicePath(s.ts, s.close, cut, stride, x, py);
   const eqPath = slicePath(facts.equity.ts, facts.equity.v, cut, stride, x, ey);
+  const grossPath = slicePath(facts.grossEquity.ts, facts.grossEquity.v, cut, stride, x, ey);
   const holdPath = slicePath(s.ts, facts.hold, cut, stride, x, ey);
   const priceNow = valueAt(s.ts, s.close, showTs);
   const eqNow = valueAt(facts.equity.ts, facts.equity.v, showTs);
@@ -235,6 +237,7 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
           <path d={`${eqPath}L${x(Math.min(cut, to)).toFixed(1)} ${ey(0).toFixed(1)}Z`} className="eq-area" />
           <line x1={PADL} x2={w - PADR} y1={ey(0)} y2={ey(0)} className="zero" />
           <path d={holdPath} className="hold" />
+          <path d={grossPath} className="eq-gross" />
           <path d={eqPath} className="eq" />
           <path d={pricePath} className="price" />
           {!narrow && inRange.map((l, i) => (<text key={l.label} x={PADL + 6} y={labelYs[i]} className={`lvt ${l.kind}`}>{l.label}</text>))}
@@ -260,6 +263,12 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
           <text x={PADL} y={14} className="lt">PRICE, USD</text>
           <text x={w - PADR} y={14} textAnchor="end" className="lt price-lt">{dollars(priceNow)}</text>
           <text x={PADL} y={EQ_TOP - 10} className="lt">EQUITY, {compactUsd(inv)} IN</text>
+          {!narrow && (
+            <g className="gross-legend" transform={`translate(${(PADL + plotW * 0.44).toFixed(1)} ${EQ_TOP - 14})`}>
+              <line x1={0} x2={16} y1={0} y2={0} className="eq-gross" />
+              <text x={22} y={4} className="lt gross-lt">Before costs</text>
+            </g>
+          )}
           <text x={w - PADR} y={EQ_TOP - 10} textAnchor="end" className="lt hold-lt">HOLDING {result.token.symbol}, {signedUsd(holdNow)}</text>
           {ticks(elo + epad, ehi - epad, 2).map((v) => (
             <text key={v} x={PADL - 8} y={ey(v) + 4} textAnchor="end" className="ax">{v === 0 ? "$0" : `${v < 0 ? "\u2212" : "+"}${usdWholeAmount(Math.abs(v))}`}</text>
