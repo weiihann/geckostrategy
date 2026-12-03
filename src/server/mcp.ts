@@ -8,6 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { RunResult } from "../core/result";
+import { pct } from "../core/format";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, type Cohort } from "../core/cohort";
 import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
 import { meter } from "../ingest/client";
@@ -104,6 +105,7 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
     result: {
       pnl_usd: cents(m.pnlUsd),
       pnl_pct: cents(m.pnlPct),
+      peak_cash_usd: cents(m.maxInvestedUsd),
       buy_and_hold_pct: cents(m.holdPct),
       versus_hold_pct: cents(m.pnlPct - m.holdPct),
       trades: m.trades,
@@ -125,6 +127,7 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
             trials: result.baseline.trials,
             median_pct: cents(result.baseline.medianPct),
             beat_pct: cents(result.baseline.beatPct),
+            summary: `${result.baseline.trials} random entries with the same time in the market made a median of ${pct(result.baseline.medianPct)}. This plan beat ${Math.round(result.baseline.beatPct)}% of them.`,
           },
     fills: fills.slice(0, FIRST_FILLS).map((f) => ({
       side: f.side,
@@ -261,7 +264,7 @@ export async function handleMcp(request: Request, client: McpClient): Promise<Re
   server.registerTool(
     "run_program",
     {
-      description: "Runs a strategy program on one pool's real CoinGecko history, with the fee and price impact the pool would have charged. Write the program as describe_toolkit says, and take the pool from search_tokens. Returns the result against holding, the first fills with their tags, and a link that opens the full replay. A program that throws comes back as an error naming the bar, so fix it and call again. An identical program on the same pool and period returns the stored result at no cost.",
+      description: "Runs a strategy program on one pool's real CoinGecko history, with the fee and price impact the pool would have charged. Write the program as describe_toolkit says, and take the pool from search_tokens. Returns the return on peak cash needed, buy-and-hold and random-entry baselines, drawdown and underwater time, the first fills with their tags, and a link that opens the full replay. A program that throws comes back as an error naming the bar, so fix it and call again. An identical program on the same pool and period returns the stored result at no cost.",
       inputSchema: {
         token: ScriptSchema.shape.token.describe("The one Solana token, as the trader named it: a symbol, a name or a mint."),
         pool: poolAddress.describe("The pool address of the candidate picked from search_tokens."),

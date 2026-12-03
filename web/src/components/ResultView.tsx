@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Link2, Orbit } from "lucide-react";
 import type { Note, RunResult } from "../../../src/core/result";
-import { pct, usdAmount } from "../../../src/core/format";
+import { pct, usdAmount, usdWholeAmount } from "../../../src/core/format";
 import { shareUrlOf } from "../labUrl";
 import { EventTimeline } from "./EventTimeline";
 import { DataUsed } from "./DataUsed";
@@ -113,37 +113,107 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+const VISIBLE_WARNINGS = 2;
+
+/** Severity order for the amber callout: unreliable fills and small samples first, legacy liquidity fallbacks last. */
+const WARN_PRIORITY: Readonly<Record<string, number>> = {
+  ambiguous_candle: 0,
+  small_sample: 1,
+  concentrated_gains: 2,
+  no_supply: 3,
+  chart_levels: 4,
+  supply_total: 5,
+  schedule_capped: 6,
+  intents_capped: 7,
+  impact_fallback: 10,
+  impact_liquidity: 11,
+  impact_cap: 12,
+};
+const DEFAULT_WARN_PRIORITY = 9;
+
+type BaselineTone = "muted" | "normal" | "positive";
+
+function baselineTone(beatPct: number): BaselineTone {
+  if (beatPct > 80) return "positive";
+  if (beatPct >= 50) return "normal";
+  return "muted";
+}
+
+function underwaterText(hours: number | undefined): string {
+  if (hours === undefined) return "No data";
+  if (hours <= 0) return "0 hours";
+  const total = Math.max(1, Math.round(hours));
+  const d = Math.floor(total / 24);
+  const h = total % 24;
+  if (d === 0) return `${total} hour${total === 1 ? "" : "s"}`;
+  const dayPart = `${int(d)} day${d === 1 ? "" : "s"}`;
+  return h === 0 ? dayPart : `${dayPart} ${h} hour${h === 1 ? "" : "s"}`;
+}
+
+function sortWarnings(notes: readonly Note[]): readonly Note[] {
+  return notes
+    .filter((n) => n.level === "warn")
+    .sort((a, b) => (WARN_PRIORITY[a.code] ?? DEFAULT_WARN_PRIORITY) - (WARN_PRIORITY[b.code] ?? DEFAULT_WARN_PRIORITY));
+}
+
 function Verdict({ r }: { r: RunResult }) {
   const m = r.metrics;
   const days = Math.round((r.period.to - r.period.from) / 86_400_000);
   const tone = m.pnlUsd < 0 ? "loss" : "gain";
+  const peakCash = Math.abs(m.maxInvestedUsd - Math.round(m.maxInvestedUsd)) < 0.005 ? usdWholeAmount(m.maxInvestedUsd) : usdAmount(m.maxInvestedUsd);
   return (
     <div className="verdict">
-      <div className={`pnl ${tone}`}>
-        <span className="usd">{m.pnlUsd < 0 ? `\u2212${usdAmount(-m.pnlUsd)}` : `+${usdAmount(m.pnlUsd)}`}</span>
-        <span className="pcts">{pct(m.pnlPct)}</span>
+      <div className="verdict-main">
+        <div className={`pnl ${tone}`}>
+          <span className="usd">{m.pnlUsd < 0 ? `\u2212${usdAmount(-m.pnlUsd)}` : `+${usdAmount(m.pnlUsd)}`}</span>
+          <span className="pcts">{pct(m.pnlPct)}</span>
+        </div>
+        <div className="vs">
+          <span>Holding <b>{r.token.symbol}</b> over the same {int(days)} day{days === 1 ? "" : "s"} <b className={m.holdPct < 0 ? "loss" : "gain"}>{pct(m.holdPct)}</b></span>
+          {m.maxInvestedUsd > 0 && (
+            <span className="verdict-cap">Returns are on the peak cash the plan needed, {peakCash}.</span>
+          )}
+        </div>
       </div>
-      <div className="vs">
-        <span>Holding <b>{r.token.symbol}</b> over the same {int(days)} days <b className={m.holdPct < 0 ? "loss" : "gain"}>{pct(m.holdPct)}</b></span>
-      </div>
+      {r.baseline !== undefined && (
+        <p className={`verdict-baseline ${baselineTone(r.baseline.beatPct)}`}>
+          {int(r.baseline.trials)} random entries with the same time in the market made a median of {pct(r.baseline.medianPct)}. This plan beat {int(r.baseline.beatPct)}% of them.
+        </p>
+      )}
     </div>
   );
 }
 
-function WarnCallout({ warnings }: { readonly warnings: readonly Note[] }) {
+function WarnCallout({ runId, warnings }: { readonly runId: string; readonly warnings: readonly Note[] }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
   if (warnings.length === 0) return null;
+  const expanded = expandedFor === runId;
+  const hiddenCount = Math.max(0, warnings.length - VISIBLE_WARNINGS);
+  const shown = expanded ? warnings : warnings.slice(0, VISIBLE_WARNINGS);
   return (
     <aside className="warn-callout" role="note" aria-label="Warnings">
       <AlertTriangle size={16} aria-hidden="true" />
-      {warnings.length === 1 ? (
-        <p>{warnings[0]!.text}</p>
-      ) : (
-        <ul>
-          {warnings.map((w) => (
-            <li key={w.code}>{w.text}</li>
-          ))}
-        </ul>
-      )}
+      <div className="warn-body">
+        {shown.length === 1 ? (
+          <p>{shown[0]!.text}</p>
+        ) : (
+          <ul>
+            {shown.map((w) => (
+              <li key={w.code}>{w.text}</li>
+            ))}
+          </ul>
+        )}
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="warn-more"
+            aria-expanded={expanded}
+            onClick={() => setExpandedFor(expanded ? null : runId)}
+          >
+            {expanded ? "Show fewer" : `${hiddenCount} more`}
+          </button>
+        )}
+      </div>
     </aside>
   );
 }
@@ -151,11 +221,36 @@ function WarnCallout({ warnings }: { readonly warnings: readonly Note[] }) {
 function RiskStrip({ r }: { r: RunResult }) {
   const m = r.metrics;
   const days = Math.round((r.period.to - r.period.from) / 86_400_000);
+  const marketDays = Math.round((days * m.timeInMarketPct) / 100);
+  const marketSub =
+    days > 0
+      ? `In the market ${int(marketDays)} of ${int(days)} day${days === 1 ? "" : "s"}`
+      : `In the market ${int(m.timeInMarketPct)}% of the period`;
+  const worstTrade =
+    m.worstTradePct === undefined
+      ? { text: "No data", cls: "dim" }
+      : m.worstTradePct === null
+        ? { text: "No trades", cls: "dim" }
+        : { text: pct(m.worstTradePct), cls: m.worstTradePct < 0 ? "loss" : "" };
   return (
     <div className="risk">
-      <div className="stat"><div className="l">Worst drawdown</div><div className={`v ${m.maxDrawdownPct < 0 ? "loss" : ""}`}>{pct(m.maxDrawdownPct)}</div></div>
-      <div className="stat"><div className="l">Time in the market</div><div className="v">{Math.round((days * m.timeInMarketPct) / 100)} of {int(days)} days</div></div>
-      <div className="stat"><div className="l">Stops hit</div><div className="v">{int(m.stopsHit)} of {int(m.trades)} trade{m.trades === 1 ? "" : "s"}</div></div>
+      <div className="stat">
+        <div className="l">Worst drawdown</div>
+        <div className={`v ${m.maxDrawdownPct < 0 ? "loss" : ""}`}>{pct(m.maxDrawdownPct)}</div>
+      </div>
+      <div className="stat">
+        <div className="l">Longest underwater</div>
+        <div className={`v ${m.maxUnderwaterHours === undefined ? "dim" : ""}`}>{underwaterText(m.maxUnderwaterHours)}</div>
+        <div className="sub">{marketSub}</div>
+      </div>
+      <div className="stat">
+        <div className="l">Worst trade</div>
+        <div className={`v ${worstTrade.cls}`}>{worstTrade.text}</div>
+      </div>
+      <div className="stat">
+        <div className="l">Stops hit</div>
+        <div className="v">{int(m.stopsHit)} of {int(m.trades)} trade{m.trades === 1 ? "" : "s"}</div>
+      </div>
       <div className="stat">
         <div className="l">Fees and impact</div>
         <div className="v">{usd(m.feesUsd + m.impactUsd)}</div>
@@ -195,8 +290,10 @@ export function ResultSkeleton() {
         <div className="skel-bar" style={{ width: "96px", height: "32px", borderRadius: "999px" }} />
       </div>
       <div className="verdict">
-        <div className="skel-bar" style={{ width: "210px", height: "42px", borderRadius: "10px" }} />
-        <div className="skel-bar" style={{ width: "240px", height: "16px" }} />
+        <div className="verdict-main">
+          <div className="skel-bar" style={{ width: "210px", height: "42px", borderRadius: "10px" }} />
+          <div className="skel-bar" style={{ width: "240px", height: "16px" }} />
+        </div>
       </div>
       <div className="stage rskel-stage">
         <span className="spinner" aria-hidden="true" />
@@ -207,7 +304,7 @@ export function ResultSkeleton() {
         <div className="skel-bar" style={{ width: "190px", height: "16px" }} />
       </div>
       <div className="risk">
-        {[62, 74, 56, 68].map((w, i) => (
+        {[62, 74, 56, 64, 68].map((w, i) => (
           <div key={i} className="stat">
             <div className="skel-bar" style={{ width: `${w}%`, height: "11px" }} />
             <div className="skel-bar" style={{ width: `${Math.min(92, w + 16)}%`, height: "20px", marginTop: "8px" }} />
@@ -240,7 +337,7 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
 
   const activeTab: AnalysisTab = tabState.runId === result.id && cohortNote === null ? tabState.tab : "whatif";
   const copied = copiedId === result.id;
-  const warnings = result.notes.filter((n) => n.level === "warn");
+  const warnings = sortWarnings(result.notes);
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
 
   useEffect(() => {
@@ -282,7 +379,7 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
         </span>
       </div>
       <Verdict r={result} />
-      <WarnCallout warnings={warnings} />
+      <WarnCallout runId={result.id} warnings={warnings} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onTogglePlay={toggle} />
       <RiskStrip r={result} />
       <section className="analysis" aria-label="Analysis">
