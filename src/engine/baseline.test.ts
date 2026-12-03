@@ -74,15 +74,11 @@ describe("randomBaseline", () => {
     expect(base!.medianPct).toBeCloseTo((Math.pow(0.99, 10) - 1) * 100, 3);
   });
 
-  test("handles overlapping total hold lengths cleanly", () => {
+  test("returns null when total hold bars fill or exceed the available window", () => {
     const cs = hours(Array.from({ length: 20 }, (_, i) => candle(1 + i * 0.05, 1 + i * 0.05, 1 + i * 0.05, 1 + i * 0.05)));
-    // Three 15-hour trades sum to 45 hours > 19 available bars.
+    // Three 15-hour trades sum to 45 hours > 19 available bars: cannot be placed non-overlapping without inflating peak capital.
     const base = randomBaseline({ seed: "overlap", candles: cs, trades: [dummyTrade(15), dummyTrade(15), dummyTrade(15)], pnlPct: 50, feeBps: 25, depthUsd: 100_000 });
-    expect(base).not.toBeNull();
-    expect(base!.trials).toBe(200);
-    expect(Number.isFinite(base!.medianPct)).toBe(true);
-    expect(base!.beatPct).toBeGreaterThanOrEqual(0);
-    expect(base!.beatPct).toBeLessThanOrEqual(100);
+    expect(base).toBeNull();
   });
 
   test("effectiveDepthUsd recovers the pool's fitted one-side depth from realized fills", () => {
@@ -245,5 +241,59 @@ describe("randomBaseline", () => {
 
     expect(presentBaseline({ ...b, beatPct: 60 }, 5)?.tone).toBe("normal");
     expect(presentBaseline({ ...b, beatPct: 40 }, 5)?.tone).toBe("muted");
+  });
+
+  test("trims zero-volume candles after drainedAtMs so trials never skip buying on dead tail bars", () => {
+    const cs: Candle[] = Array.from({ length: 20 }, (_, i) =>
+      i < 10
+        ? [T0 + i * HOUR, 1 + i * 0.05, 1 + i * 0.05, 1 + i * 0.05, 1 + i * 0.05, 1000]
+        : [T0 + i * HOUR, 1.45, 1.45, 1.45, 1.45, 0],
+    );
+    const drainedAtMs = (T0 + 10 * HOUR) * 1000;
+    // A single 9h hold spans the entire alive window h0..h9 (slack = 0), so dead tail candles must not create phantom slack.
+    expect(
+      randomBaseline({
+        seed: "dead-tail-full",
+        candles: cs,
+        trades: [dummyTrade(9, 1000)],
+        pnlPct: -100,
+        feeBps: 0,
+        depthUsd: 100_000,
+        drainedAtMs,
+      }),
+    ).toBeNull();
+    // Shorter holds place strictly within h0..h9: every trial executes both trades on the rising window or exits into the drain.
+    const b = randomBaseline({
+      seed: "dead-tail",
+      candles: cs,
+      trades: [dummyTrade(2, 1000), dummyTrade(2, 1000)],
+      pnlPct: 2,
+      feeBps: 0,
+      depthUsd: 100_000,
+      drainedAtMs,
+    });
+    expect(b).not.toBeNull();
+    // Two 2-bar holds on a steady +$0.05/hr climb earn > +15% whenever neither hits the drain at bar 9 (about 4/9 of trials).
+    expect(b!.medianPct).toBeGreaterThan(10);
+  });
+
+  test("returns null for continuously-invested repeating plans instead of running concurrent overlapping trials", () => {
+    for (const nBars of [100, 105]) {
+      const cs = hours(Array.from({ length: nBars }, () => candle(1, 1, 1, 1)));
+      const s = strategy({ type: "schedule", every_hours: 2 }, [{ type: "after_hours", hours: 10 }], { size: { amount: 200, currency: "USD" } });
+      const m = market(cs);
+      const q = makeQuote({ feeBps: 25, liquidityUsd: 40_000 });
+      const l = ledger(s.size, run(s, m).intents, m, q, solAt20);
+      expect(
+        randomBaseline({
+          seed: "dca-continuous",
+          candles: cs,
+          trades: l.trades,
+          pnlPct: l.metrics.pnlPct,
+          feeBps: 25,
+          depthUsd: effectiveDepthUsd(l.trades, 40_000),
+        }),
+      ).toBeNull();
+    }
   });
 });

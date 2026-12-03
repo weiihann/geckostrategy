@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Metrics, Skip, SkipCause } from "../core/result";
+import type { Candle, Metrics, Skip, SkipCause } from "../core/result";
 import type { Exit, Strategy } from "../core/strategy";
 import type { Market, QuoteFn } from "./api";
-import { makeQuote } from "./costs";
-import { HOUR, T0, candle, free, hours, market, noCandles, run, solAt20, sparse, strategy } from "./fixtures";
+import { makeQuote, zeroCostQuote } from "./costs";
+import { HOUR, T0, candle, free, hourOf, hours, market, noCandles, run, solAt20, sparse, strategy } from "./fixtures";
 import { ledger } from "./ledger";
 import { mergeNotes } from "./notes";
 
@@ -426,5 +426,242 @@ describe("ledger", () => {
     const l = books(s, m);
     expect(l.trades).toHaveLength(1);
     expect(l.metrics.maxUnderwaterHours).toBe(1);
+  });
+
+  test("unzoomed stop with costs and gap-down stop stamp maxDrawdownTs at bar close, matching post-stop equity", () => {
+    const s = strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]);
+    const mCost = market(hours([candle(1, 1, 1, 1), candle(1, 1, 0.5, 0.5), candle(0.5, 0.5, 0.5, 0.5)]));
+    const lCost = books(s, mCost, makeQuote({ feeBps: 25, liquidityUsd: 200_000 }));
+    expect(lCost.metrics.maxDrawdownTs).toBe((T0 + 2 * HOUR) * 1000);
+    expect(lCost.equity.find(([ts]) => ts === lCost.metrics.maxDrawdownTs)?.[1]).toBeCloseTo(lCost.metrics.pnlUsd, 9);
+
+    const mGap = market(hours([candle(1, 1, 1, 1), candle(0.5, 0.5, 0.4, 0.4)]));
+    const lGap = books(s, mGap, free);
+    expect(lGap.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+    expect(lGap.metrics.maxDrawdownTs).toBe((T0 + 2 * HOUR) * 1000);
+    expect(lGap.equity.find(([ts]) => ts === lGap.metrics.maxDrawdownTs)?.[1]).toBeCloseTo(-500, 9);
+  });
+
+  test("zoomed hours do not latch unrealized minute-close peaks, keeping parity with unzoomed hours", () => {
+    const cs = hours([
+      candle(1.0, 1.0, 1.0, 1.0),
+      candle(1.0, 2.0, 0.95, 1.1),
+      ...Array.from({ length: 10 }, (_, k) => {
+        const p = 1.1 + (k + 1) * 0.08;
+        return candle(p, p, p, p);
+      }),
+    ]);
+    const s = strategy({ type: "at_start" }, []);
+    const mU = market(cs);
+    const mZ = market(
+      cs,
+      new Map([
+        [
+          T0 + HOUR,
+          {
+            minute: [
+              [T0 + HOUR + 10 * 60, 1.0, 2.0, 1.0, 2.0, 100],
+              [T0 + HOUR + 30 * 60, 2.0, 2.0, 0.95, 0.95, 100],
+              [T0 + HOUR + 59 * 60, 0.95, 1.1, 0.95, 1.1, 100],
+            ],
+            second: null,
+          },
+        ],
+      ]),
+    );
+    const intents = run(s, mU).intents;
+    const lU = ledger(s.size, intents, mU, free, solAt20);
+    const lZ = ledger(s.size, intents, mZ, free, solAt20);
+    expect(lU.metrics.maxDrawdownPct).toBeCloseTo(-5, 9);
+    expect(lZ.metrics.maxDrawdownPct).toBeCloseTo(-5, 9);
+    expect(lU.metrics.maxUnderwaterHours).toBe(0);
+    expect(lZ.metrics.maxUnderwaterHours).toBe(0);
+
+    // Launch hour zoomed by at_start: min-5 wick to $3, settles to $1.10, then monotonic climb.
+    const csLaunch = hours([
+      candle(1.0, 3.0, 1.0, 1.1),
+      ...Array.from({ length: 20 }, (_, k) => {
+        const p = 1.1 + (k + 1) * 0.05;
+        return candle(p, p, p, p);
+      }),
+    ]);
+    const mLaunch = market(
+      csLaunch,
+      new Map([
+        [
+          T0,
+          {
+            minute: [
+              [T0, 1.0, 1.0, 1.0, 1.0, 100],
+              [T0 + 5 * 60, 1.0, 3.0, 1.0, 3.0, 100],
+              [T0 + 59 * 60, 3.0, 3.0, 1.1, 1.1, 100],
+            ],
+            second: null,
+          },
+        ],
+      ]),
+    );
+    const lLaunch = books(s, mLaunch, free);
+    expect(lLaunch.metrics.maxDrawdownPct).toBe(0);
+    expect(lLaunch.metrics.maxDrawdownTs).toBeNull();
+    expect(lLaunch.metrics.maxUnderwaterHours).toBe(0);
+  });
+
+  test("partial intra-bar stop applies its stopped proceeds before marking remaining tokens at the bar low", () => {
+    const s = strategy({ type: "at_start" }, [{ type: "price", op: "<=", usd: 0.9, portion: 0.5 }]);
+    const m = market(hours([candle(1.0, 1.0, 1.0, 1.0), candle(1.0, 1.0, 0.5, 1.0)]));
+    const l = books(s, m, free);
+    // 500 tokens stopped at $0.90 ($450 cash) + 500 remaining marked at $0.50 ($250) = $700 -> -30% DD.
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-30, 9);
+  });
+
+  test("intra-bar rise_within fill at a price equal to bar open does not inherit the bar's pre-entry low", () => {
+    const s = strategy({ type: "rise_within", pct: 25, within_hours: 1 }, []);
+    const m = market(hours([candle(1.0, 1.0, 1.0, 1.0), candle(1.0, 1.05, 0.8, 1.05), candle(1.05, 1.1, 1.05, 1.1)]));
+    const l = books(s, m, free);
+    expect(l.trades).toHaveLength(1);
+    expect(l.metrics.maxDrawdownPct).toBe(0);
+    expect(l.metrics.maxDrawdownTs).toBeNull();
+  });
+
+  test("buying again after a partial sell keeps realizedUsd + unrealizedUsd equal to pnlUsd", () => {
+    const s = strategy({ type: "schedule", every_hours: 2 }, [
+      { type: "gain_pct", pct: 50, portion: 0.5 },
+      { type: "loss_pct", pct: 20 },
+    ]);
+    const m = market(
+      hours([
+        candle(1.0, 1.0, 1.0, 1.0), // h0: buy #1 @ $1
+        candle(1.5, 1.6, 1.5, 1.5), // h1: sell 50% @ $1.50
+        candle(2.0, 2.0, 2.0, 2.0), // h2: buy #2 @ $2.00
+        candle(1.0, 1.0, 1.0, 1.0), // h3: stop remaining @ $1.00
+      ]),
+    );
+    const l = books(s, m, makeQuote({ feeBps: 25, liquidityUsd: 200_000 }));
+    expect(l.metrics.realizedUsd + l.metrics.unrealizedUsd).toBeCloseTo(l.metrics.pnlUsd, 9);
+  });
+
+  test("property: zoomed and unzoomed parity over seeded random paths and core ledger invariants", () => {
+    let seed = 424242;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    // Part A: Zoomed vs unzoomed parity with identical hourly candles and fills.
+    for (let trial = 0; trial < 80; trial++) {
+      const nHours = 4 + Math.floor(rnd() * 12);
+      const hourly: Candle[] = [];
+      const zoom = new Map<number, { readonly minute: readonly Candle[]; readonly second: null }>();
+      let price = 1.0;
+      for (let h = 0; h < nHours; h++) {
+        const mins: Candle[] = [];
+        for (let m = 0; m < 12; m++) {
+          const o = price;
+          const c = Math.max(0.05, o * Math.exp((rnd() - 0.5) * 0.12));
+          const hi = Math.max(o, c) * (1 + rnd() * 0.08);
+          const lo = Math.max(0.01, Math.min(o, c) * (1 - rnd() * 0.08));
+          mins.push([T0 + h * HOUR + m * 5 * 60, o, hi, lo, c, 100]);
+          price = c;
+        }
+        hourly.push(hourOf(mins));
+        if (rnd() < 0.6) zoom.set(T0 + h * HOUR, { minute: mins, second: null });
+      }
+      const mU = market(hourly);
+      const mZ = market(hourly, zoom);
+      const q = makeQuote({ feeBps: Math.floor(rnd() * 50), liquidityUsd: 50_000 + rnd() * 300_000 });
+
+      // Case 1: Position held across hours (at_start from unzoomed intents -> fills only at h0 close) => exact parity!
+      const sHold = strategy({ type: "at_start" }, []);
+      const holdIntents = run(sHold, mU).intents;
+      const lHoldU = ledger(sHold.size, holdIntents, mU, q, solAt20);
+      const lHoldZ = ledger(sHold.size, holdIntents, mZ, q, solAt20);
+      expect(lHoldZ.metrics.maxDrawdownPct).toBeCloseTo(lHoldU.metrics.maxDrawdownPct, 6);
+      expect(lHoldZ.metrics.maxUnderwaterHours).toBeCloseTo(lHoldU.metrics.maxUnderwaterHours ?? 0, 6);
+
+      // Case 2: Intra-bar entry (unzoomed breakout) applied to zoomed market => zoomed DD can only be <= unzoomed (deeper if real lower low while held).
+      const target = hourly[Math.min(2, nHours - 1)]![2] * 0.99;
+      const sEntry = strategy({ type: "price", op: ">=", usd: target }, []);
+      const entryIntents = run(sEntry, mU).intents;
+      const lEntryU = ledger(sEntry.size, entryIntents, mU, q, solAt20);
+      const lEntryZ = ledger(sEntry.size, entryIntents, mZ, q, solAt20);
+      expect(lEntryZ.metrics.maxDrawdownPct).toBeLessThanOrEqual(lEntryU.metrics.maxDrawdownPct + 1e-6);
+    }
+
+    // Part B: 200-run seeded fuzzer checking every accounting, drawdown, and gross-vs-net invariant.
+    for (let trial = 0; trial < 200; trial++) {
+      const n = 5 + Math.floor(rnd() * 25);
+      let p = 1.0;
+      const cs: Candle[] = [];
+      for (let i = 0; i < n; i++) {
+        const o = p;
+        const c = Math.max(0.05, o * Math.exp((rnd() - 0.5) * 0.4));
+        const h = Math.max(o, c) * (1 + rnd() * 0.2);
+        const l = Math.max(0.01, Math.min(o, c) * (1 - rnd() * 0.2));
+        cs.push([T0 + i * HOUR, o, h, l, c, 1000]);
+        p = c;
+      }
+      const m = market(cs);
+      const q = makeQuote({ feeBps: Math.floor(rnd() * 100), liquidityUsd: 10_000 + rnd() * 500_000 });
+      const entries = [
+        { type: "at_start" as const },
+        { type: "price" as const, op: "touch" as const, usd: cs[Math.floor(rnd() * n)]![4] },
+        { type: "drop_from_high" as const, pct: 5 + Math.floor(rnd() * 25), lookback_hours: 1 + Math.floor(rnd() * 10) },
+        { type: "schedule" as const, every_hours: 2 + Math.floor(rnd() * 8) },
+      ];
+      const exits: Exit[] = [];
+      if (rnd() < 0.7) exits.push({ type: "loss_pct", pct: 5 + Math.floor(rnd() * 25) });
+      if (rnd() < 0.5) exits.push({ type: "trailing_pct", pct: 5 + Math.floor(rnd() * 25) });
+      if (rnd() < 0.6) exits.push({ type: "gain_pct", pct: 10 + Math.floor(rnd() * 200), portion: rnd() < 0.5 ? 0.5 : "rest" });
+      if (rnd() < 0.4) exits.push({ type: "gain_pct", pct: 50 + Math.floor(rnd() * 300), portion: "rest" });
+      if (rnd() < 0.3) exits.push({ type: "after_hours", hours: 2 + Math.floor(rnd() * 10) });
+      const s = strategy(entries[Math.floor(rnd() * entries.length)]!, exits, {
+        repeat: rnd() < 0.5 ? "every_time" : "once",
+        size: { amount: 100 + Math.floor(rnd() * 1500), currency: "USD" },
+      });
+      const r = run(s, m);
+      const net = ledger(s.size, r.intents, m, q, solAt20);
+      const gross = ledger(s.size, r.intents, m, zeroCostQuote(q, net.trades), solAt20);
+
+      expect(net.equity.at(-1)![1]).toBeCloseTo(net.metrics.pnlUsd, 6);
+      expect(net.metrics.realizedUsd + net.metrics.unrealizedUsd).toBeCloseTo(net.metrics.pnlUsd, 6);
+      expect(net.metrics.maxDrawdownPct).toBeGreaterThanOrEqual(-100 - 1e-9);
+      expect(net.metrics.maxDrawdownPct).toBeLessThanOrEqual(1e-9);
+      expect(net.metrics.maxDrawdownPct === 0).toBe(net.metrics.maxDrawdownTs === null);
+      const fromMs = cs[0]![0] * 1000;
+      const toMs = (cs.at(-1)![0] + HOUR) * 1000;
+      if (net.metrics.maxDrawdownTs !== null) {
+        expect(net.metrics.maxDrawdownTs).toBeGreaterThanOrEqual(fromMs);
+        expect(net.metrics.maxDrawdownTs).toBeLessThanOrEqual(toMs);
+      }
+      const inv = net.metrics.maxInvestedUsd;
+      if (inv > 0) {
+        let peak = inv;
+        let worstClose = 0;
+        for (const [, v] of net.equity) {
+          const eq = Math.max(0, inv + v);
+          if (eq > peak) peak = eq;
+          const dd = ((eq - peak) / peak) * 100;
+          if (dd < worstClose) worstClose = dd;
+        }
+        expect(net.metrics.maxDrawdownPct).toBeLessThanOrEqual(worstClose + 1e-6);
+      }
+      for (let i = 0; i < net.equity.length; i++) {
+        expect(gross.equity[i]![1]).toBeGreaterThanOrEqual(net.equity[i]![1] - 1e-4);
+      }
+      if (net.metrics.maxDrawdownTs !== null && inv > 0) {
+        const idx = net.equity.findIndex(([ts]) => ts === net.metrics.maxDrawdownTs);
+        if (idx >= 0 && idx + 1 < net.equity.length) {
+          const isSellTs = net.trades.some((t) => t.sells.some((f) => f.ts === net.metrics.maxDrawdownTs));
+          if (isSellTs && net.equity[idx + 1]![1] < net.equity[idx]![1] - 1e-3) {
+            let peak = inv;
+            for (let j = 0; j <= idx; j++) peak = Math.max(peak, Math.max(0, inv + net.equity[j]![1]));
+            const nextDd = ((Math.max(0, inv + net.equity[idx + 1]![1]) - peak) / peak) * 100;
+            // If maxDrawdownTs lands on bar idx's open (bar idx-1's close), it must be because bar idx-1 dipped strictly deeper than bar idx's close.
+            expect(net.metrics.maxDrawdownPct).toBeLessThan(nextDd - 1e-4);
+          }
+        }
+      }
+    }
   });
 });

@@ -450,6 +450,7 @@ function fireSell(ctx: Context, st: State, pos: Position, sell: Sell, ts: number
     timing,
     gap: sell.gap,
     ambiguous: sell.ambiguous,
+    atOpen: sell.atOpen,
   });
   if (sell.ambiguous) st.ambiguous = true;
   pos.sold = sell.portion === "rest" ? 1 : pos.sold + sell.portion;
@@ -480,6 +481,7 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
     timing,
     gap: buy.gap,
     ambiguous,
+    atOpen: buy.kind === "start" ? true : buy.atOpen,
   });
   if (ambiguous) st.ambiguous = true;
 }

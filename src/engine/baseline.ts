@@ -120,13 +120,6 @@ interface HoldSpec {
   readonly legs: readonly BuyLeg[];
 }
 
-interface SimEvent {
-  readonly idx: number;
-  readonly side: 0 | 1; // 0 = sell first at same bar, 1 = buy
-  readonly costUsd: number;
-  readonly slot: number;
-}
-
 /**
  * Runs `trials` (default 200) deterministic random-entry trials on `candles` matching `trades`' count, hold lengths,
  * and per-buy spend sizes, priced with the same constant-product impact and fee arithmetic as `costs.ts` and
@@ -140,7 +133,35 @@ export function randomBaseline(input: BaselineInput): Baseline | null {
   const m = trades.length;
   if (m === 0 || n < 2 || trials <= 0) return null;
 
-  const maxHold = n - 1;
+  // Extract closes and bar close timestamps once into dense Float64Arrays for cache-friendly inner loops.
+  const closes = new Float64Array(n);
+  const closeMs = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = candles[i]!;
+    closes[i] = c[4];
+    closeMs[i] = (c[0] + HOUR) * 1000;
+  }
+  const inferredDrain =
+    input.drainedAtMs === undefined && trades.some((t) => t.open && t.costUsd > 0 && t.valueUsd <= 0) && closes[n - 1]! > 0
+      ? closeMs[n - 1]!
+      : null;
+  const drainedAtMs = input.drainedAtMs === undefined ? inferredDrain : input.drainedAtMs;
+  if (drainedAtMs !== null && closeMs[0]! >= drainedAtMs) return null;
+
+  // Trim dead tail candles past the drain moment so trials never skip buying on untradable tail bars, while keeping
+  // the first drained close as a reachable exit boundary.
+  let effN = n;
+  if (drainedAtMs !== null) {
+    for (let i = 0; i < n; i++) {
+      if (closeMs[i]! >= drainedAtMs) {
+        effN = i + 1;
+        break;
+      }
+    }
+  }
+  if (effN < 2) return null;
+
+  const maxHold = effN - 1;
   const specs: HoldSpec[] = trades.map((t) => {
     const bars = Math.max(1, Math.min(maxHold, Math.round(t.heldMs / HOUR_MS)));
     const legs: BuyLeg[] =
@@ -160,30 +181,13 @@ export function randomBaseline(input: BaselineInput): Baseline | null {
   // Hourly closes cannot represent sub-hour holds without inflating exposure and distorting overlap/capital.
   if (actualTotalMs <= 0 || sumBars * HOUR_MS > actualTotalMs * 1.5) return null;
 
-  const nonOverlapping = sumBars <= maxHold;
   const slack = maxHold - sumBars;
-  // Zero degrees of freedom: every trial would execute the exact same placement.
-  if (nonOverlapping && slack <= 0) return null;
-  if (!nonOverlapping && specs.every((s) => s.bars >= maxHold)) return null;
+  // Zero placement slack (or holds filling the whole window): no non-overlapping timing freedom exists.
+  if (slack <= 0) return null;
 
   const feeRate = (feeBps ?? DEFAULT_FEE_BPS) / 10_000;
   const hasDepth = depthUsd !== null && depthUsd >= 1;
   const rand = mulberry32(hashSeed(input.seed));
-
-  // Extract closes and bar close timestamps once into dense Float64Arrays for cache-friendly inner loops.
-  const closes = new Float64Array(n);
-  const closeMs = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const c = candles[i]!;
-    closes[i] = c[4];
-    closeMs[i] = (c[0] + HOUR) * 1000;
-  }
-  const inferredDrain =
-    input.drainedAtMs === undefined && trades.some((t) => t.open && t.costUsd > 0 && t.valueUsd <= 0) && closes[n - 1]! > 0
-      ? closeMs[n - 1]!
-      : null;
-  const drainedAtMs = input.drainedAtMs === undefined ? inferredDrain : input.drainedAtMs;
-  if (drainedAtMs !== null && closeMs[0]! >= drainedAtMs) return null;
 
   const returns: number[] = new Array(trials);
   const order: HoldSpec[] = [...specs];
@@ -202,71 +206,34 @@ export function randomBaseline(input: BaselineInput): Baseline | null {
     let cash = 0;
     let peakCapital = 0;
 
-    if (nonOverlapping) {
-      // Stars-and-bars: m sorted draws in [0, slack] place all m intervals without overlap inside [0, n - 1].
-      for (let i = 0; i < m; i++) gaps[i] = Math.floor(rand() * (slack + 1));
-      gaps.sort((a, b) => a - b);
-      let used = 0;
-      for (let i = 0; i < m; i++) {
-        const spec = order[i]!;
-        const entryIdx = gaps[i]! + used;
-        const exitIdx = entryIdx + spec.bars;
-        used += spec.bars;
+    // Stars-and-bars: m sorted draws in [0, slack] place all m intervals without overlap inside [0, effN - 1].
+    for (let i = 0; i < m; i++) gaps[i] = Math.floor(rand() * (slack + 1));
+    gaps.sort((a, b) => a - b);
+    let used = 0;
+    for (let i = 0; i < m; i++) {
+      const spec = order[i]!;
+      const entryIdx = gaps[i]! + used;
+      const exitIdx = entryIdx + spec.bars;
+      used += spec.bars;
 
-        let tokens = 0;
-        for (const leg of spec.legs) {
-          const buyIdx = entryIdx + leg.offset;
-          if (drainedAtMs !== null && closeMs[buyIdx]! >= drainedAtMs) continue;
-          const entryPrice = closes[buyIdx]!;
-          if (entryPrice <= 0) continue;
-          const net = leg.costUsd * (1 - feeRate);
-          const avgBuy = hasDepth ? entryPrice * (1 + net / depthUsd) : entryPrice;
-          tokens += net / avgBuy;
-          cash -= leg.costUsd;
-          if (-cash > peakCapital) peakCapital = -cash;
-        }
-        if (tokens <= 0) continue;
-        if (drainedAtMs !== null && closeMs[exitIdx]! >= drainedAtMs) continue;
-        const exitPrice = closes[exitIdx]!;
-        const avgSell = hasDepth ? exitPrice / (1 + (tokens * exitPrice) / depthUsd) : exitPrice;
-        cash += tokens * avgSell * (1 - feeRate);
+      let tokens = 0;
+      for (const leg of spec.legs) {
+        const buyIdx = entryIdx + leg.offset;
+        if (drainedAtMs !== null && closeMs[buyIdx]! >= drainedAtMs) continue;
+        const entryPrice = closes[buyIdx]!;
+        if (entryPrice <= 0) continue;
+        const net = leg.costUsd * (1 - feeRate);
+        const avgBuy = hasDepth ? entryPrice * (1 + net / depthUsd) : entryPrice;
+        tokens += net / avgBuy;
+        cash -= leg.costUsd;
+        if (-cash > peakCapital) peakCapital = -cash;
       }
-    } else {
-      // Overlapping fallback when total hold bars exceed the window: sample each start independently and replay in bar order.
-      const events: SimEvent[] = [];
-      const tokensBySlot = new Float64Array(m);
-      for (let i = 0; i < m; i++) {
-        const spec = order[i]!;
-        const entryIdx = Math.floor(rand() * (maxHold - spec.bars + 1));
-        const exitIdx = entryIdx + spec.bars;
-        for (const leg of spec.legs) {
-          events.push({ idx: entryIdx + leg.offset, side: 1, costUsd: leg.costUsd, slot: i });
-        }
-        events.push({ idx: exitIdx, side: 0, costUsd: 0, slot: i });
-      }
-      events.sort((a, b) => a.idx - b.idx || a.side - b.side);
-      for (const ev of events) {
-        if (ev.side === 1) {
-          if (drainedAtMs !== null && closeMs[ev.idx]! >= drainedAtMs) continue;
-          const price = closes[ev.idx]!;
-          if (price <= 0) continue;
-          const net = ev.costUsd * (1 - feeRate);
-          const avgBuy = hasDepth ? price * (1 + net / depthUsd) : price;
-          tokensBySlot[ev.slot] = tokensBySlot[ev.slot]! + net / avgBuy;
-          cash -= ev.costUsd;
-          if (-cash > peakCapital) peakCapital = -cash;
-        } else {
-          const tokens = tokensBySlot[ev.slot]!;
-          if (tokens <= 0) continue;
-          tokensBySlot[ev.slot] = 0;
-          if (drainedAtMs !== null && closeMs[ev.idx]! >= drainedAtMs) continue;
-          const price = closes[ev.idx]!;
-          const avgSell = hasDepth ? price / (1 + (tokens * price) / depthUsd) : price;
-          cash += tokens * avgSell * (1 - feeRate);
-        }
-      }
+      if (tokens <= 0) continue;
+      if (drainedAtMs !== null && closeMs[exitIdx]! >= drainedAtMs) continue;
+      const exitPrice = closes[exitIdx]!;
+      const avgSell = hasDepth ? exitPrice / (1 + (tokens * exitPrice) / depthUsd) : exitPrice;
+      cash += tokens * avgSell * (1 - feeRate);
     }
-
     const trialPct = peakCapital > 0 ? (cash / peakCapital) * 100 : 0;
     returns[trial] = trialPct;
     if (pnlPct > trialPct + TIE_EPS) beat += 1;

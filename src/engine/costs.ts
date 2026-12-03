@@ -220,12 +220,28 @@ const sellKey = (x: { readonly ts: number; readonly reason: string; readonly mar
  * example because zero-cost buys held slightly more tokens) is allowed through only if that sell filled in the net run.
  */
 export function zeroCostQuote(quote: QuoteFn, netTrades?: readonly Trade[]): QuoteFn {
-  const filledSells = netTrades === undefined ? null : new Set(netTrades.flatMap((t) => t.sells.map(sellKey)));
+  const filledSells = netTrades === undefined ? null : new Map<string, number>();
+  if (filledSells !== null && netTrades !== undefined) {
+    for (const t of netTrades) {
+      for (const s of t.sells) {
+        const key = sellKey(s);
+        filledSells.set(key, (filledSells.get(key) ?? 0) + 1);
+      }
+    }
+  }
   return (intent, amount) => {
     const q = quote(intent, amount);
-    if (q.kind === "refused") {
-      const allowNetSell = intent.side === "sell" && q.cause === "too_big" && filledSells !== null && filledSells.has(sellKey(intent));
-      if (!allowNetSell) return q;
+    if (intent.side === "sell" && filledSells !== null) {
+      const key = sellKey(intent);
+      const left = filledSells.get(key) ?? 0;
+      if (q.kind === "refused") {
+        if (q.cause !== "too_big" || left <= 0) return q;
+        filledSells.set(key, left - 1);
+      } else if (left > 0) {
+        filledSells.set(key, left - 1);
+      }
+    } else if (q.kind === "refused") {
+      return q;
     }
     return {
       kind: "filled",

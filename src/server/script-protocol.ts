@@ -108,6 +108,7 @@ const IntentSchema: z.ZodType<Intent> = z.object({
   timing: z.enum(["hour", "minute", "second"]),
   gap: z.boolean(),
   ambiguous: z.boolean(),
+  atOpen: z.boolean().exactOptional(),
 });
 
 const TimelineSchema: z.ZodType<Timeline> = z.discriminatedUnion("kind", [

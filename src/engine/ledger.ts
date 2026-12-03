@@ -14,7 +14,7 @@ import type { Candle, Fill, Metrics, Note, Skip, Trade } from "../core/result";
 import type { Size } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
-import { fineCandles, periodCandles } from "./timeline";
+import { fineCandles, minuteSeconds, periodCandles } from "./timeline";
 
 const HOUR = 3600;
 const MINUTE = 60;
@@ -22,10 +22,17 @@ const SECOND = 15;
 /** Tokens are floats, so a position is empty below this share of what it bought. */
 const EMPTY = 1e-9;
 
-/** Whether a fill executed at (or before) a bar's open, so the bar's low applies to the post-open position. */
-function isAtOpen(f: Fill, barOpenMs: number, barOpen: number): boolean {
+interface LedgerFill {
+  readonly fill: Fill;
+  readonly atOpen: boolean | undefined;
+}
+
+/** Whether a fill executed at or before a bar's open, so the bar's low applies to the post-open position. */
+function isAtOpen(entry: LedgerFill, barOpenMs: number, barOpen: number): boolean {
+  const { fill: f, atOpen } = entry;
   if (f.ts < barOpenMs) return true;
   if (f.ts > barOpenMs) return false;
+  if (atOpen !== undefined) return atOpen;
   return (
     f.gap ||
     f.reason === "signal" ||
@@ -111,7 +118,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
 
   const books = new Map<number, Book>();
   const skips: Skip[] = [];
-  const fills: Fill[] = [];
+  const fills: LedgerFill[] = [];
   /** Cumulative net cash flow from fills, and the peak cash ever required to fund buys without margin. */
   let netCash = 0;
   let peakCapitalUsd = 0;
@@ -142,7 +149,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       const tokens = (usd - q.feeUsd) / q.avgPrice;
       const fill: Fill = { ...shared, side: "buy", avgPrice: q.avgPrice, tokens, usd: tokens * q.avgPrice, feeUsd: q.feeUsd, impactUsd: q.impactUsd, impact: q.impact };
       book.buys.push(fill);
-      fills.push(fill);
+      fills.push({ fill, atOpen: intent.atOpen });
       book.tokens += tokens;
       book.bought += tokens;
       book.costUsd += usd;
@@ -163,9 +170,10 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     const usd = tokens * q.avgPrice;
     const fill: Fill = { ...shared, side: "sell", avgPrice: q.avgPrice, tokens, usd, feeUsd: q.feeUsd, impactUsd: q.impactUsd, impact: q.impact };
     book.sells.push(fill);
-    fills.push(fill);
-    book.tokens -= tokens;
-    const basisOut = (book.costUsd / book.bought) * tokens;
+    fills.push({ fill, atOpen: intent.atOpen });
+    const prevTokens = book.tokens;
+    const basisOut = tokens >= prevTokens - EMPTY ? book.heldBasis : (book.heldBasis / prevTokens) * tokens;
+    book.tokens = Math.max(0, prevTokens - tokens);
     book.heldBasis -= basisOut;
     book.valueUsd += usd - q.feeUsd;
     book.realizedUsd += usd - q.feeUsd - basisOut;
@@ -228,7 +236,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       maxDrawdownTs = ts;
     }
   };
-  const applyFill = (f: Fill): void => {
+  const applyFill = (f: Fill, barCloseMs: number): void => {
     if (f.side === "buy") {
       cash -= f.tokens * f.avgPrice + f.feeUsd;
       held += f.tokens;
@@ -237,44 +245,62 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       held = Math.max(0, held - f.tokens);
       if (held <= EMPTY) held = 0;
       const sellEq = Math.max(0, peakCapitalUsd + cash + held * f.marketPrice);
-      updatePeak(sellEq, f.ts);
-      recordDd(sellEq, f.ts);
+      updatePeak(sellEq, barCloseMs);
+      recordDd(sellEq, barCloseMs);
     }
   };
   let k = 0;
   const processBar = (bar: Candle, barCloseMs: number, nextBarOpenMs: number, flushAll: boolean): void => {
     const barOpenMs = bar[0] * 1000;
     const barOpen = bar[1];
-    const barFills: Fill[] = [];
-    while (k < fills.length && (fills[k]!.ts < nextBarOpenMs || flushAll)) {
+    const barFills: LedgerFill[] = [];
+    while (k < fills.length && (fills[k]!.fill.ts < nextBarOpenMs || flushAll)) {
       barFills.push(fills[k]!);
       k++;
     }
     let idx = 0;
     while (idx < barFills.length && isAtOpen(barFills[idx]!, barOpenMs, barOpen)) {
-      applyFill(barFills[idx]!);
+      applyFill(barFills[idx]!.fill, barCloseMs);
       idx++;
     }
     if (held > EMPTY) {
-      let lowPrice = bar[3];
       let rem = held;
-      let stopFloor: number | null = null;
+      let stoppedCash = 0;
       for (let j = idx; j < barFills.length; j++) {
-        const f = barFills[j]!;
+        const f = barFills[j]!.fill;
         if (f.ts >= barCloseMs || f.side === "buy") break;
-        rem = Math.max(0, rem - f.tokens);
-        if (f.reason === "stop" || f.reason === "trailing_stop") {
-          stopFloor = stopFloor === null ? f.marketPrice : Math.min(stopFloor, f.marketPrice);
+        if ((f.reason === "stop" || f.reason === "trailing_stop") && f.marketPrice >= bar[3] && f.tokens > 0) {
+          const take = Math.min(rem, f.tokens);
+          if (take > 0) {
+            stoppedCash += (f.usd - f.feeUsd) * (take / f.tokens);
+            rem -= take;
+          }
         }
       }
-      if (rem <= EMPTY && stopFloor !== null) lowPrice = Math.max(lowPrice, stopFloor);
-      recordDd(peakCapitalUsd + cash + held * lowPrice, barCloseMs);
+      if (rem <= EMPTY) rem = 0;
+      recordDd(peakCapitalUsd + cash + stoppedCash + rem * bar[3], barCloseMs);
     }
     while (idx < barFills.length) {
-      applyFill(barFills[idx]!);
+      applyFill(barFills[idx]!.fill, barCloseMs);
       idx++;
     }
   };
+  let minutesByHour: Map<number, Candle[]> | null = null;
+  if (market.minutes !== undefined && market.minutes !== null && market.minutes.length > 0 && candles.length > 0) {
+    const startSec = candles[0]![0];
+    const endSec = candles.at(-1)![0] + HOUR;
+    minutesByHour = new Map();
+    for (const mc of market.minutes) {
+      if (mc[0] < startSec || mc[0] >= endSec) continue;
+      const hour = mc[0] - (mc[0] % HOUR);
+      let bucket = minutesByHour.get(hour);
+      if (bucket === undefined) {
+        bucket = [];
+        minutesByHour.set(hour, bucket);
+      }
+      bucket.push(mc);
+    }
+  }
   for (const [i, c] of candles.entries()) {
     const openMs = c[0] * 1000;
     const closeMs = (c[0] + HOUR) * 1000;
@@ -283,24 +309,51 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     if (held <= EMPTY && Math.max(0, peakCapitalUsd + cash) + EMPTY >= peakEquity) {
       peakTs = Math.max(peakTs, openMs);
     }
-    const zoom = market.zoom.get(c[0]);
-    const fine = zoom === undefined ? null : fineCandles(zoom, c);
-    if (fine !== null) {
-      const fineWidth = fine.timing === "minute" ? MINUTE : SECOND;
-      for (let j = 0; j < fine.candles.length; j++) {
-        const fc = fine.candles[j]!;
-        const nextStartMs = j + 1 < fine.candles.length ? fine.candles[j + 1]![0] * 1000 : closeMs;
-        const fcCloseMs = Math.min((fc[0] + fineWidth) * 1000, nextStartMs);
-        const isLastFine = isLast && j === fine.candles.length - 1;
-        processBar(fc, fcCloseMs, nextStartMs, isLastFine);
-        if (!isLastFine) {
-          const fineEq = Math.max(0, peakCapitalUsd + cash + held * fc[4]);
-          updatePeak(fineEq, fcCloseMs);
-          recordDd(fineEq, fcCloseMs);
+    const hourMinutes = minutesByHour?.get(c[0]);
+    if (hourMinutes !== undefined && hourMinutes.length > 0) {
+      const zoom = market.zoom.get(c[0]);
+      for (let j = 0; j < hourMinutes.length; j++) {
+        const mc = hourMinutes[j]!;
+        const nextMinStartMs = j + 1 < hourMinutes.length ? hourMinutes[j + 1]![0] * 1000 : closeMs;
+        const mcCloseMs = Math.min((mc[0] + MINUTE) * 1000, nextMinStartMs);
+        const isLastMin = isLast && j === hourMinutes.length - 1;
+        const sec = zoom === undefined ? null : minuteSeconds(zoom, mc);
+        if (sec !== null) {
+          for (let s = 0; s < sec.candles.length; s++) {
+            const sc = sec.candles[s]!;
+            const nextSecStartMs = s + 1 < sec.candles.length ? sec.candles[s + 1]![0] * 1000 : nextMinStartMs;
+            const scCloseMs = Math.min((sc[0] + SECOND) * 1000, nextSecStartMs);
+            const isLastSec = isLastMin && s === sec.candles.length - 1;
+            processBar(sc, scCloseMs, nextSecStartMs, isLastSec);
+            if (!isLastSec) {
+              recordDd(peakCapitalUsd + cash + held * sc[4], scCloseMs);
+            }
+          }
+        } else {
+          processBar(mc, mcCloseMs, nextMinStartMs, isLastMin);
+          if (!isLastMin) {
+            recordDd(peakCapitalUsd + cash + held * mc[4], mcCloseMs);
+          }
         }
       }
     } else {
-      processBar(c, closeMs, closeMs, isLast);
+      const zoom = market.zoom.get(c[0]);
+      const fine = zoom === undefined ? null : fineCandles(zoom, c);
+      if (fine !== null) {
+        const fineWidth = fine.timing === "minute" ? MINUTE : SECOND;
+        for (let j = 0; j < fine.candles.length; j++) {
+          const fc = fine.candles[j]!;
+          const nextStartMs = j + 1 < fine.candles.length ? fine.candles[j + 1]![0] * 1000 : closeMs;
+          const fcCloseMs = Math.min((fc[0] + fineWidth) * 1000, nextStartMs);
+          const isLastFine = isLast && j === fine.candles.length - 1;
+          processBar(fc, fcCloseMs, nextStartMs, isLastFine);
+          if (!isLastFine) {
+            recordDd(peakCapitalUsd + cash + held * fc[4], fcCloseMs);
+          }
+        }
+      } else {
+        processBar(c, closeMs, closeMs, isLast);
+      }
     }
     const value = cash + (isLast ? markedUsd : held * c[4]);
     equity.push([closeMs, value]);
@@ -352,8 +405,8 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     unrealizedUsd,
     maxInvestedUsd: peakCapitalUsd,
     holdPct: hold(size, candles, quote, solUsd),
-    feesUsd: fills.reduce((s, f) => s + f.feeUsd, 0),
-    impactUsd: fills.reduce((s, f) => s + f.impactUsd, 0),
+    feesUsd: fills.reduce((s, e) => s + e.fill.feeUsd, 0),
+    impactUsd: fills.reduce((s, e) => s + e.fill.impactUsd, 0),
     maxDrawdownPct,
     maxDrawdownTs,
     maxUnderwaterHours,

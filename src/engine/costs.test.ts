@@ -252,4 +252,50 @@ describe("zeroCostQuote", () => {
     expect(gross.skips).toEqual([]);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(4050, 6);
   });
+
+  test("does not let a refused partial sell execute in gross when an earlier partial sell shared the same open", () => {
+    // Depth = $100,000 ($200k liq), 5% cap = $5,000.
+    // Buy $1,000 @ $1 -> ~980.3 tokens (net), 1000 tokens (gross).
+    // Bar 1 gaps to $10: 25% fills ($2,450 <= $5,000); 75% is refused too_big ($7,350 > $5,000).
+    // Both share (ts, reason="take_profit", marketPrice=10).
+    const quote = makeQuote({ feeBps: 100, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [
+      { type: "gain_pct", pct: 100, portion: 0.25 },
+      { type: "gain_pct", pct: 200, portion: "rest" },
+    ]);
+
+    const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
+    const rMoon = run(s, mMoon);
+    const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.trades), solAt20);
+    expect(netMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
+
+    const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
+    const rCrash = run(s, mCrash);
+    const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.trades), solAt20);
+    expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.equity.at(-1)![1]).toBeGreaterThan(netCrash.equity.at(-1)![1]);
+  });
+
+  test("allows both colliding partial sells in gross when both filled in net", () => {
+    // Depth = $100,000 ($200k liq), 5% cap = $5,000.
+    // Net holds ~980.3 tokens; at $10.10, two 50% partial TPs each sell ~490.15 tokens = $4,950.5 (< $5,000 -> both fill).
+    // Gross holds 1,000 tokens; each 50% sell is $5,050 (> $5,000 -> refused too_big by base quote), but both filled in net.
+    const quote = makeQuote({ feeBps: 100, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [
+      { type: "gain_pct", pct: 100, portion: 0.5 },
+      { type: "gain_pct", pct: 200, portion: "rest" },
+    ]);
+    const m = market(hours([candle(1, 1, 1, 1), candle(10.1, 10.1, 10.1, 10.1), candle(1, 1, 1, 1)]));
+    const r = run(s, m);
+    const net = ledger(s.size, r.intents, m, quote, solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.trades), solAt20);
+    expect(net.skips).toEqual([]);
+    expect(gross.skips).toEqual([]);
+    expect(gross.equity.at(-1)![1]).toBeCloseTo(9100, 6);
+  });
 });

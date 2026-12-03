@@ -127,4 +127,75 @@ describe("a script's walk", () => {
     expect(intents.map((i) => [i.side, i.tag, i.ambiguous])).toEqual([["buy", "entry", true]]);
     expect(notes.map((n) => n.code)).toContain("ambiguous_candle");
   });
+
+  test("minute-timeframe runs walk minute candles in the ledger for accurate intra-hour drawdown", async () => {
+    const qjs = await loadQuickJS();
+
+    // M1: buy min 0 @ $1, sell min 10 @ $1.20 (in cash), crash to $0.50 at min 50 -> 0% DD.
+    const mins1: Candle[] = Array.from({ length: 60 }, (_, m) => {
+      const ts = T0 + m * 60;
+      if (m < 10) return [ts, 1.0, 1.1, 1.0, 1.1, 100];
+      if (m === 10) return [ts, 1.2, 1.2, 1.2, 1.2, 100];
+      if (m === 50) return [ts, 1.2, 1.2, 0.5, 0.5, 100];
+      return [ts, 1.2, 1.2, 1.2, 1.2, 100];
+    });
+    const m1: Market = { ...marketOf([hourOf(mins1)]), minutes: mins1 };
+    const r1 = settle(
+      scriptTimelineFn(qjs, `export default function onBar(t) { if (t.bars.length === 0) t.buy(); if (t.bars.length === 10) t.sell(); }`, { minutes: mins1, sizeUsd: () => 1000 }),
+      m1,
+    );
+    const l1 = ledger(SIZE, r1.intents, r1.market, free, () => Number.NaN);
+    expect(l1.metrics.pnlUsd).toBeCloseTo(200, 9);
+    expect(l1.metrics.maxDrawdownPct).toBe(0);
+
+    // M2: hold $1000 from h0; h1 min 10 sells 90% @ $2 (equity $2000), min 20 stops 10% @ $0.90 (equity $1890 -> -5.5% DD), min 50 crashes to $0.50.
+    const mins2: Candle[] = Array.from({ length: 120 }, (_, m) => {
+      const ts = T0 + m * 60;
+      if (m < 60) return [ts, 1.0, 1.0, 1.0, 1.0, 100];
+      if (m === 70) return [ts, 2.0, 2.0, 2.0, 2.0, 100];
+      if (m === 80) return [ts, 1.0, 1.0, 0.9, 0.9, 100];
+      if (m === 110) return [ts, 0.9, 0.9, 0.5, 0.5, 100];
+      return [ts, 1.0, 1.0, 1.0, 1.0, 100];
+    });
+    const m2: Market = { ...marketOf([hourOf(mins2.slice(0, 60)), hourOf(mins2.slice(60))]), minutes: mins2 };
+    const r2 = settle(
+      scriptTimelineFn(qjs, `export default function onBar(t) { if (t.bars.length === 0) t.buy(); if (t.bars.length === 70) t.sell({ portion: 0.9 }); if (t.bars.length === 80) t.sellStop(0.9); }`, { minutes: mins2, sizeUsd: () => 1000 }),
+      m2,
+    );
+    const l2 = ledger(SIZE, r2.intents, r2.market, free, () => Number.NaN);
+    expect(l2.metrics.pnlUsd).toBeCloseTo(890, 9);
+    expect(l2.metrics.maxDrawdownPct).toBeCloseTo(-5.5, 9);
+
+    // M3: hold $500 from h0, scale-in $500 at min 70, stop all @ $0.90 at min 80, crash to $0.50 at min 110 -> -10% DD.
+    const mins3: Candle[] = Array.from({ length: 120 }, (_, m) => {
+      const ts = T0 + m * 60;
+      if (m < 60) return [ts, 1.0, 1.0, 1.0, 1.0, 100];
+      if (m === 80) return [ts, 1.0, 1.0, 0.9, 0.9, 100];
+      if (m === 110) return [ts, 0.9, 0.9, 0.5, 0.5, 100];
+      return [ts, 1.0, 1.0, 1.0, 1.0, 100];
+    });
+    const m3: Market = { ...marketOf([hourOf(mins3.slice(0, 60)), hourOf(mins3.slice(60))]), minutes: mins3 };
+    const r3 = settle(
+      scriptTimelineFn(qjs, `export default function onBar(t) { if (t.bars.length === 0) t.buy({ usd: 500 }); if (t.bars.length === 70) t.buy({ usd: 500 }); if (t.bars.length === 80) t.sellStop(0.9); }`, { minutes: mins3, sizeUsd: () => 500 }),
+      m3,
+    );
+    const l3 = ledger({ amount: 500, currency: "USD" }, r3.intents, r3.market, free, () => Number.NaN);
+    expect(l3.metrics.pnlUsd).toBeCloseTo(-100, 9);
+    expect(l3.metrics.maxDrawdownPct).toBeCloseTo(-10, 9);
+
+    // M4: buy min 10 @ $1, dip to $0.50 at min 20 while held, sell min 30 @ $1 -> -50% DD.
+    const mins4: Candle[] = Array.from({ length: 60 }, (_, m) => {
+      const ts = T0 + m * 60;
+      if (m === 20) return [ts, 1.0, 1.0, 0.5, 0.5, 100];
+      return [ts, 1.0, 1.0, 1.0, 1.0, 100];
+    });
+    const m4: Market = { ...marketOf([hourOf(mins4)]), minutes: mins4 };
+    const r4 = settle(
+      scriptTimelineFn(qjs, `export default function onBar(t) { if (t.bars.length === 10) t.buy(); if (t.bars.length === 30) t.sell(); }`, { minutes: mins4, sizeUsd: () => 1000 }),
+      m4,
+    );
+    const l4 = ledger(SIZE, r4.intents, r4.market, free, () => Number.NaN);
+    expect(l4.metrics.pnlUsd).toBeCloseTo(0, 9);
+    expect(l4.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+  });
 });

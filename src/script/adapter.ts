@@ -324,6 +324,7 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
       timing: v.timing,
       gap: sell.gap,
       ambiguous: sell.ambiguous,
+      atOpen: sell.atOpen,
     });
     if (sell.ambiguous) st.ambiguous = true;
     pos.sold = sell.portion === "rest" ? 1 : pos.sold + sell.portion;
@@ -359,6 +360,7 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
       timing: v.timing,
       gap: buy.gap,
       ambiguous,
+      atOpen: buy.atOpen,
     });
     if (ambiguous) st.ambiguous = true;
   }

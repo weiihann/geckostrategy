@@ -32,6 +32,8 @@ export interface Market {
   readonly zoom: ReadonlyMap<number, Zoom>;
   /** Tokens counted by market cap rules. Null when CoinGecko has no supply, and market cap rules then refuse. */
   readonly supply: { readonly tokens: number; readonly kind: "circulating" | "total" } | null;
+  /** Minute candles for minute-timeframe runs, oldest first. When present, the ledger walks them instead of hourly candles. */
+  readonly minutes?: readonly Candle[] | null;
 }
 
 export interface ZoomRequest {
@@ -60,6 +62,8 @@ export interface Intent {
   readonly timing: "hour" | "minute" | "second";
   readonly gap: boolean;
   readonly ambiguous: boolean;
+  /** True when the swap filled at or before its bar's open, so the bar's low applies to the post-open position. */
+  readonly atOpen?: boolean;
 }
 
 export type Timeline =

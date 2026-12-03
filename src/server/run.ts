@@ -203,7 +203,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
           { minutes, spend: spendSpec, template: plan.script.template !== undefined },
           signal === undefined ? {} : { signal },
         );
-  const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply });
+  const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply, ...(minutes === null ? {} : { minutes }) });
   const zoomed = minutes === null ? sim.zoomed.minute : sim.zoomed.second;
   emit({
     step: "zoom",
