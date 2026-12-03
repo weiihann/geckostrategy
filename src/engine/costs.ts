@@ -21,8 +21,8 @@
  * pool's depth moved the price by, feeUsd is the pool's fee, and nothing else is inside avgPrice.
  */
 import { compactUsd } from "../core/format";
-import type { ImpactMethod, Trade } from "../core/result";
-import type { Intent, Quote, QuoteFn } from "./api";
+import type { ImpactMethod } from "../core/result";
+import type { FilledSellIntents, Intent, Quote, QuoteFn } from "./api";
 
 /** What the depth fit reads from one pool trade. A CoinGecko trade row fits as it is. */
 export interface PoolTrade {
@@ -211,37 +211,18 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
   };
 }
 
-const sellKey = (x: { readonly ts: number; readonly reason: string; readonly marketPrice: number }): string =>
-  `${x.ts}:${x.reason}:${x.marketPrice}`;
-
 /**
  * Wraps a quote function so fillable swaps execute at market price with zero fee and zero impact, while still
- * refusing orders the pool could not execute. When `netTrades` is given, a sell refused only as `too_big` (for
- * example because zero-cost buys held slightly more tokens) is allowed through only if that sell filled in the net run.
+ * refusing orders the pool could not execute. When `filledSells` from a net `ledger` run is given, a sell refused
+ * only as `too_big` (for example because zero-cost buys held slightly more tokens) is allowed through only when
+ * that exact `Intent` object reference filled in the net run. Both `ledger` calls must receive the same `intents`
+ * array so `Intent` references match by object identity.
  */
-export function zeroCostQuote(quote: QuoteFn, netTrades?: readonly Trade[]): QuoteFn {
-  const filledSells = netTrades === undefined ? null : new Map<string, number>();
-  if (filledSells !== null && netTrades !== undefined) {
-    for (const t of netTrades) {
-      for (const s of t.sells) {
-        const key = sellKey(s);
-        filledSells.set(key, (filledSells.get(key) ?? 0) + 1);
-      }
-    }
-  }
+export function zeroCostQuote(quote: QuoteFn, filledSells?: FilledSellIntents): QuoteFn {
   return (intent, amount) => {
     const q = quote(intent, amount);
-    if (intent.side === "sell" && filledSells !== null) {
-      const key = sellKey(intent);
-      const left = filledSells.get(key) ?? 0;
-      if (q.kind === "refused") {
-        if (q.cause !== "too_big" || left <= 0) return q;
-        filledSells.set(key, left - 1);
-      } else if (left > 0) {
-        filledSells.set(key, left - 1);
-      }
-    } else if (q.kind === "refused") {
-      return q;
+    if (q.kind === "refused") {
+      if (intent.side !== "sell" || q.cause !== "too_big" || !filledSells?.has(intent)) return q;
     }
     return {
       kind: "filled",

@@ -91,6 +91,16 @@ export type Quote =
 /** Prices one swap: USD to spend for a buy, tokens to sell for a sell. Built by the server from data it fetched. */
 export type QuoteFn = (intent: Intent, amount: { readonly usd: number } | { readonly tokens: number }) => Quote;
 
+declare const filledSellIntentsBrand: unique symbol;
+
+/**
+ * Exact sell `Intent` object references from a net `ledger` run that filled, keyed by object identity.
+ *
+ * Produced only by `ledger`. Passing this to `zeroCostQuote` requires the gross `ledger` call to receive the exact
+ * same `intents` array (the same `Intent` object references, never cloned or re-parsed) as the net run.
+ */
+export type FilledSellIntents = ReadonlySet<Intent> & { readonly [filledSellIntentsBrand]: true };
+
 export interface Ledger {
   readonly trades: readonly Trade[];
   readonly skips: readonly Skip[];
@@ -99,6 +109,8 @@ export interface Ledger {
   readonly metrics: Metrics;
   /** What the ledger did that the timeline could not know, such as a refused sell that left a position open to the end. */
   readonly notes: readonly Note[];
+  /** Sell `Intent` references from the input `intents` that filled in this run, by object identity. */
+  readonly filledSells: FilledSellIntents;
 }
 
 /**

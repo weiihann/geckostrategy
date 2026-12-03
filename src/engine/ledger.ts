@@ -12,7 +12,7 @@
 import { utc } from "../core/format";
 import type { Candle, Fill, Metrics, Note, Skip, Trade } from "../core/result";
 import type { Size } from "../core/strategy";
-import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
+import type { FilledSellIntents, Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 import { fineCandles, minuteSeconds, periodCandles } from "./timeline";
 
@@ -119,6 +119,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   const books = new Map<number, Book>();
   const skips: Skip[] = [];
   const fills: LedgerFill[] = [];
+  const filledSells = new Set<Intent>();
   /** Cumulative net cash flow from fills, and the peak cash ever required to fund buys without margin. */
   let netCash = 0;
   let peakCapitalUsd = 0;
@@ -167,6 +168,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       book.stuck = true;
       continue;
     }
+    filledSells.add(intent);
     const usd = tokens * q.avgPrice;
     const fill: Fill = { ...shared, side: "sell", avgPrice: q.avgPrice, tokens, usd, feeUsd: q.feeUsd, impactUsd: q.impactUsd, impact: q.impact };
     book.sells.push(fill);
@@ -437,5 +439,5 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       text: `One trade made ${Math.round(topTradeSharePct)}% of the gains, so the result leans heavily on a single fill.`,
     });
   }
-  return { trades, skips, equity, metrics, notes };
+  return { trades, skips, equity, metrics, notes, filledSells: filledSells as unknown as FilledSellIntents };
 };

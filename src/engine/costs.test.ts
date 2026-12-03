@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Intent, Quote, QuoteFn } from "./api";
 import { fitPoolDepth, makeQuote, zeroCostQuote, type PoolTrade } from "./costs";
-import { candle, hours, market, run, solAt20, strategy } from "./fixtures";
+import { candle, HOUR, hours, market, run, solAt20, strategy, T0 } from "./fixtures";
 import { ledger } from "./ledger";
 
 const intent = (side: "buy" | "sell", marketPrice: number, ts = 1_700_000_000_000): Intent => ({
@@ -225,7 +225,7 @@ describe("zeroCostQuote", () => {
     const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
     const rCrash = run(s, mCrash);
     const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
-    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.trades), solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
     expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.equity.at(-1)![1]).toBeCloseTo(-500, 6);
@@ -233,7 +233,7 @@ describe("zeroCostQuote", () => {
     const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
     const rMoon = run(s, mMoon);
     const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
-    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.trades), solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
     expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
   });
@@ -247,7 +247,7 @@ describe("zeroCostQuote", () => {
     const m = market(hours([candle(1, 1, 1, 1), candle(5.05, 5.05, 5.05, 5.05), candle(1, 1, 1, 1)]));
     const r = run(s, m);
     const net = ledger(s.size, r.intents, m, quote, solAt20);
-    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.trades), solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
     expect(net.skips).toEqual([]);
     expect(gross.skips).toEqual([]);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(4050, 6);
@@ -267,7 +267,7 @@ describe("zeroCostQuote", () => {
     const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
     const rMoon = run(s, mMoon);
     const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
-    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.trades), solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
     expect(netMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
@@ -275,7 +275,7 @@ describe("zeroCostQuote", () => {
     const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
     const rCrash = run(s, mCrash);
     const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
-    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.trades), solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
     expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.equity.at(-1)![1]).toBeGreaterThan(netCrash.equity.at(-1)![1]);
@@ -293,9 +293,76 @@ describe("zeroCostQuote", () => {
     const m = market(hours([candle(1, 1, 1, 1), candle(10.1, 10.1, 10.1, 10.1), candle(1, 1, 1, 1)]));
     const r = run(s, m);
     const net = ledger(s.size, r.intents, m, quote, solAt20);
-    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.trades), solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
     expect(net.skips).toEqual([]);
     expect(gross.skips).toEqual([]);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(9100, 6);
+  });
+
+  test("does not let a larger refused partial sell execute in gross when a smaller later partial sell filled at the same open", () => {
+    // Repro from attack_zero_cost.ts: 75% partial sell is refused too_big ($7,350 > $5,000), then 25% fills ($2,450).
+    const quote = makeQuote({ feeBps: 25, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [
+      { type: "gain_pct", pct: 100, portion: 0.75 },
+      { type: "gain_pct", pct: 200, portion: 0.25 },
+    ]);
+
+    const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
+    const rMoon = run(s, mMoon);
+    const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
+    expect(netMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossMoon.trades[0]!.sells).toHaveLength(1);
+    expect(grossMoon.trades[0]!.sells[0]!.tokens).toBeCloseTo(250, 6);
+    expect(grossMoon.equity.at(-1)![1]).toBeCloseTo(39_000, 6);
+    expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
+
+    const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
+    const rCrash = run(s, mCrash);
+    const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
+    expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(grossCrash.trades[0]!.sells).toHaveLength(1);
+    expect(grossCrash.equity.at(-1)![1]).toBeCloseTo(1875, 6);
+    expect(grossCrash.equity.at(-1)![1]).toBeGreaterThan(netCrash.equity.at(-1)![1]);
+  });
+
+  test("keeps a refused partial sell refused in gross when both untagged sells share identical metadata", () => {
+    // Repro from audit_boundaries.ts Test 3: two untagged sellLimit(2.0) orders with identical ts, reason,
+    // marketPrice, tag, and text differing only by portion (0.75 refused too_big, then 0.25 filled).
+    const quote = makeQuote({ feeBps: 25, liquidityUsd: 200_000 });
+    const m = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
+    const size = { amount: 1000, currency: "USD" as const };
+    const text = "The price opened at $10.00, above the script's take profit at $2.00";
+    const intents: readonly Intent[] = [
+      { position: 1, side: "buy", ts: T0 * 1000, reason: "signal", text: "The script bought at the open", marketPrice: 1, portion: null, timing: "hour", gap: false, ambiguous: false, atOpen: true },
+      { position: 1, side: "sell", ts: (T0 + HOUR) * 1000, reason: "take_profit", text, marketPrice: 10, portion: 0.75, timing: "hour", gap: true, ambiguous: false, atOpen: true },
+      { position: 1, side: "sell", ts: (T0 + HOUR) * 1000, reason: "take_profit", text, marketPrice: 10, portion: 0.25, timing: "hour", gap: true, ambiguous: false, atOpen: true },
+    ];
+    const net = ledger(size, intents, m, quote, solAt20);
+    const gross = ledger(size, intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    expect(net.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(gross.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+    expect(gross.trades[0]!.sells).toHaveLength(1);
+    expect(gross.trades[0]!.sells[0]!.tokens).toBeCloseTo(250, 6);
+    expect(gross.equity.at(-1)![1]).toBeCloseTo(39_000, 6);
+    expect(gross.equity.at(-1)![1]).toBeGreaterThan(net.equity.at(-1)![1]);
+    expect(net.filledSells.has(intents[0]!)).toBe(false);
+    expect(net.filledSells.has(intents[1]!)).toBe(false);
+    expect(net.filledSells.has(intents[2]!)).toBe(true);
+  });
+
+  test("matches filled sells strictly by Intent object identity", () => {
+    const quote = makeQuote({ feeBps: 100, liquidityUsd: 200_000 });
+    const s = strategy({ type: "at_start" }, [{ type: "gain_pct", pct: 405, portion: "rest" }]);
+    const m = market(hours([candle(1, 1, 1, 1), candle(5.05, 5.05, 5.05, 5.05), candle(1, 1, 1, 1)]));
+    const r = run(s, m);
+    const net = ledger(s.size, r.intents, m, quote, solAt20);
+    const cloned = r.intents.map((i) => ({ ...i }));
+    const grossCloned = ledger(s.size, cloned, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    expect(net.skips).toEqual([]);
+    expect(grossCloned.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
   });
 });

@@ -621,7 +621,7 @@ describe("ledger", () => {
       });
       const r = run(s, m);
       const net = ledger(s.size, r.intents, m, q, solAt20);
-      const gross = ledger(s.size, r.intents, m, zeroCostQuote(q, net.trades), solAt20);
+      const gross = ledger(s.size, r.intents, m, zeroCostQuote(q, net.filledSells), solAt20);
 
       expect(net.equity.at(-1)![1]).toBeCloseTo(net.metrics.pnlUsd, 6);
       expect(net.metrics.realizedUsd + net.metrics.unrealizedUsd).toBeCloseTo(net.metrics.pnlUsd, 6);
