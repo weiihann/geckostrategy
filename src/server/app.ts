@@ -106,7 +106,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   app.use(
     "/api/*",
     cors({
-      // Any page may read the CoinGecko routes. The Jupiter key is the site's, so only the site's own pages may use it.
+      // Any page may read the CoinGecko routes. Jupiter calls spend the site's key or its keyless quota, so only its own pages may make them.
       origin: (origin, c) => (c.req.path.startsWith("/api/jupiter") && options.publicOrigin !== null ? (origin === options.publicOrigin ? origin : null) : "*"),
     }),
   );
@@ -192,7 +192,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
-  // The server's Jupiter key: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
+  // The site's Jupiter access: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
   app.use(
     "/api/jupiter/*",
     async (c, next) => {

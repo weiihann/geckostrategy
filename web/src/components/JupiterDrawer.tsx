@@ -1,7 +1,7 @@
 /**
  * The "Trade on Jupiter" drawer: the Jupiter orders the tested rule becomes, with their sizes and prices, and the
- * signing flow. With a Jupiter key on the server it places the order through the server's proxy, signed in Phantom. On
- * demo data, or when the server has no key, the same flow plays on a mock Jupiter in the page and Phantom is never
+ * signing flow. With the server in live mode it places the order through the server's proxy, signed in Phantom. On
+ * demo data, or with the server in mock mode, the same flow plays on a mock Jupiter in the page and Phantom is never
  * called.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +28,8 @@ interface PlacedOrder {
   readonly family: OrderFamily;
   readonly id: string;
   readonly deposit: string;
+  /** Jupiter took the order but its deposit has not landed on chain yet. */
+  readonly confirming: boolean;
 }
 
 type Flow =
@@ -152,7 +154,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
     if (party === null || ticket === null) return;
     try {
       const done = await withSession(party, null, (s) =>
-        place(s, ticket).then((p) => ({ family: ticket.family, id: p.id, deposit: p.txSignature })),
+        place(s, ticket).then((p) => ({ family: ticket.family, id: p.id, deposit: p.txSignature, confirming: p.depositConfirmed === false })),
       );
       setFlow({ kind: "placed", placed: done });
     } catch (e) {
@@ -182,6 +184,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
           <button type="button" className="dclose" onClick={onClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
         </div>
         {mock && <p className="jnote" role="status">Mock order. Nothing is sent to Jupiter or your wallet.</p>}
+        {chosen.kind === "live" && <p className="jnote warn" role="status"><AlertTriangle size={15} />This is a real order on Solana mainnet. Signing sends real money from your wallet.</p>}
         <section className="jorder">
           <div className="eyebrow">{orderKindText(jupiter.order)}</div>
           <OrderRows order={jupiter.order} size={jupiter.size} symbol={sym} nowUsd={now ? now.tokenUsd : null} />
@@ -205,7 +208,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
               <Check size={14} />
               {mock
                 ? <span>Mock order {placed.id} signed. Nothing was sent.</span>
-                : <span>Order {shortId(placed.id)} is live on Jupiter. <a href={placed.family === "dca" ? "https://jup.ag/recurring" : "https://jup.ag/limit"} target="_blank" rel="noreferrer">See it on jup.ag</a> · <a href={solscan(placed.deposit)} target="_blank" rel="noreferrer">Deposit on Solscan</a></span>}
+                : <span>{placed.confirming ? `Order ${shortId(placed.id)} is placed. Its deposit is still confirming.` : `Order ${shortId(placed.id)} is live on Jupiter.`} <a href={placed.family === "dca" ? "https://jup.ag/recurring" : "https://jup.ag/limit"} target="_blank" rel="noreferrer">See it on jup.ag</a> · <a href={solscan(placed.deposit)} target="_blank" rel="noreferrer">Deposit on Solscan</a></span>}
             </div>
             {flow.kind === "cancelled"
               ? (
