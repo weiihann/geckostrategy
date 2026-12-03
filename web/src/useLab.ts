@@ -4,13 +4,153 @@ import type { ParseResult } from "../../src/core/parse";
 import { parseStrategy } from "../../src/parse";
 import { completePlan, type PlanCompletion } from "../../src/script/templates";
 import type { Defaulted, Plan, Script } from "../../src/core/strategy";
+import { presentBaseline } from "../../src/engine";
 import type { RunError, RunOutcome, RunResult } from "../../src/core/result";
 import type { DataSource } from "./data/source";
+import { readBaseline, writeBaseline } from "./history";
 
 /** A finished run and the sentence that made it. A run carries no sentence, so the lab keeps it alongside. */
 export interface Tested {
   readonly text: string;
   readonly result: RunResult;
+}
+
+/** A pinned run held as the reference for comparing later variants on the same pool and period. */
+export interface PinnedBaseline {
+  readonly runId: string;
+  readonly sentence: string;
+  readonly symbol: string;
+  readonly tokenAddress: string;
+  readonly poolAddress: string;
+  readonly poolName: string;
+  readonly period: { readonly from: number; readonly to: number };
+  readonly pnlPct: number;
+  readonly maxDrawdownPct: number;
+  readonly trades: number;
+  readonly costsUsd: number;
+  readonly beatPct: number | null;
+  readonly equity: readonly (readonly [number, number])[];
+}
+
+export type DeltaTone = "better" | "worse" | "neutral";
+
+export interface MetricDelta {
+  readonly baseline: number;
+  readonly candidate: number;
+  readonly delta: number;
+  readonly tone: DeltaTone;
+}
+
+export type BaselineMismatchReason = "token" | "pool" | "period" | "token_and_period" | "pool_and_period";
+
+export type BaselineComparison =
+  | {
+      readonly kind: "ready";
+      readonly baseline: PinnedBaseline;
+      readonly netReturnPct: MetricDelta;
+      readonly drawdownDepthPct: MetricDelta;
+      readonly trades: MetricDelta;
+      readonly costsUsd: MetricDelta;
+      readonly beatPct: MetricDelta | null;
+    }
+  | {
+      readonly kind: "mismatch";
+      readonly baseline: PinnedBaseline;
+      readonly reason: BaselineMismatchReason;
+    };
+
+const MAX_BASELINE_EQUITY = 2_200;
+
+function compactEquity(points: readonly (readonly [number, number])[]): readonly (readonly [number, number])[] {
+  if (points.length <= MAX_BASELINE_EQUITY) return points.map(([ts, v]) => [ts, v]);
+  const stride = Math.ceil((points.length - 1) / (MAX_BASELINE_EQUITY - 1));
+  const out: (readonly [number, number])[] = [];
+  for (let i = 0; i < points.length; i += stride) {
+    const p = points[i]!;
+    out.push([p[0], p[1]]);
+  }
+  const last = points[points.length - 1]!;
+  if (out[out.length - 1]?.[0] !== last[0]) out.push([last[0], last[1]]);
+  return out;
+}
+
+function visibleBeatPct(result: RunResult): number | null {
+  const closed = result.trades.filter((t) => !t.open).length;
+  return presentBaseline(result.baseline, closed) === null ? null : (result.baseline?.beatPct ?? null);
+}
+
+export function baselineFromTested(tested: Tested): PinnedBaseline {
+  const { result } = tested;
+  const m = result.metrics;
+  return {
+    runId: result.id,
+    sentence: tested.text,
+    symbol: result.token.symbol,
+    tokenAddress: result.token.address,
+    poolAddress: result.token.pool.address,
+    poolName: result.token.pool.name,
+    period: { from: result.period.from, to: result.period.to },
+    pnlPct: m.pnlPct,
+    maxDrawdownPct: m.maxDrawdownPct,
+    trades: m.trades,
+    costsUsd: m.feesUsd + m.impactUsd,
+    beatPct: visibleBeatPct(result),
+    equity: compactEquity(result.equity),
+  };
+}
+
+function higherIsBetter(delta: number, threshold: number): DeltaTone {
+  if (delta >= threshold) return "better";
+  if (delta <= -threshold) return "worse";
+  return "neutral";
+}
+
+function lowerIsBetter(delta: number, threshold: number): DeltaTone {
+  if (delta <= -threshold) return "better";
+  if (delta >= threshold) return "worse";
+  return "neutral";
+}
+
+/** Compares a candidate run against a pinned baseline, refusing different pools or periods. */
+export function compareToBaseline(baseline: PinnedBaseline, candidate: RunResult): BaselineComparison {
+  const sameToken = baseline.tokenAddress === candidate.token.address;
+  const samePool = baseline.poolAddress === candidate.token.pool.address;
+  const samePeriod = baseline.period.from === candidate.period.from && baseline.period.to === candidate.period.to;
+  if (!samePool || !samePeriod) {
+    const reason: BaselineMismatchReason =
+      !sameToken && !samePeriod
+        ? "token_and_period"
+        : !sameToken
+          ? "token"
+          : !samePool && !samePeriod
+            ? "pool_and_period"
+            : !samePool
+              ? "pool"
+              : "period";
+    return { kind: "mismatch", baseline, reason };
+  }
+  const m = candidate.metrics;
+  const netDelta = m.pnlPct - baseline.pnlPct;
+  const baseDepth = Math.abs(baseline.maxDrawdownPct);
+  const candDepth = Math.abs(m.maxDrawdownPct);
+  const ddDelta = candDepth - baseDepth;
+  const tradesDelta = m.trades - baseline.trades;
+  const candCosts = m.feesUsd + m.impactUsd;
+  const costsDelta = candCosts - baseline.costsUsd;
+  const candBeat = visibleBeatPct(candidate);
+  const beatDelta = baseline.beatPct !== null && candBeat !== null ? candBeat - baseline.beatPct : null;
+  return {
+    kind: "ready",
+    baseline,
+    netReturnPct: { baseline: baseline.pnlPct, candidate: m.pnlPct, delta: netDelta, tone: higherIsBetter(netDelta, 0.05) },
+    drawdownDepthPct: { baseline: baseDepth, candidate: candDepth, delta: ddDelta, tone: lowerIsBetter(ddDelta, 0.05) },
+    trades: { baseline: baseline.trades, candidate: m.trades, delta: tradesDelta, tone: "neutral" },
+    costsUsd: { baseline: baseline.costsUsd, candidate: candCosts, delta: costsDelta, tone: lowerIsBetter(costsDelta, 0.005) },
+    beatPct:
+      beatDelta === null || baseline.beatPct === null || candBeat === null
+        ? null
+        : { baseline: baseline.beatPct, candidate: candBeat, delta: beatDelta, tone: higherIsBetter(beatDelta, 0.5) },
+  };
 }
 
 /** A script and the sentence it stands for. `defaulted` names the size or period the trader never said. */
@@ -71,6 +211,7 @@ export interface Lab {
   readonly pickerOpen: boolean;
   readonly pool: string | null;
   readonly now: Date;
+  readonly baseline: PinnedBaseline | null;
   setText(text: string): void;
   setPool(pool: string | null): void;
   setPickerOpen(open: boolean): void;
@@ -83,6 +224,9 @@ export interface Lab {
   retry(): void;
   /** Runs a plan the page built, as a cohort row's plan on its token, and shows it with `text` in the composer. */
   runOn(text: string, plan: Plan, defaulted: readonly Defaulted[], pool: string): Promise<void>;
+  pinBaseline(tested: Tested): void;
+  clearBaseline(): void;
+  rerunBaseline(): Promise<void>;
 }
 
 /** `restored` is a run reopened from the lab URL: its sentence goes back in the composer and it becomes the current run. */
@@ -96,6 +240,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   const [run, setRun] = useState<RunState>({ status: "idle" });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pool, setPool] = useState<string | null>(restored?.result.token.pool.address ?? null);
+  const [baseline, setBaseline] = useState<PinnedBaseline | null>(() => readBaseline(source.kind));
   const runToken = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const lastAttempt = useRef<(() => Promise<void>) | null>(null);
@@ -141,30 +286,38 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     [source],
   );
 
-  const settle = useCallback((token: number, nextText: string, outcome: RunOutcome, shown: ShownScript | null) => {
-    if (token !== runToken.current) return;
-    abortRef.current = null;
-    if (outcome.ok) {
-      const tested: Tested = { text: nextText, result: outcome.result };
-      setCurrent(tested);
-      setPool(outcome.result.token.pool.address);
-      setRun({ status: "idle" });
-      onCompleteRef.current?.(tested);
-    } else {
-      setRun({ status: "problem", error: outcome.error, script: shown });
-    }
-  }, []);
+  const settle = useCallback(
+    (token: number, nextText: string, outcome: RunOutcome, shown: ShownScript | null, pinOnSettle: boolean) => {
+      if (token !== runToken.current) return;
+      abortRef.current = null;
+      if (outcome.ok) {
+        const tested: Tested = { text: nextText, result: outcome.result };
+        setCurrent(tested);
+        setPool(outcome.result.token.pool.address);
+        setRun({ status: "idle" });
+        if (pinOnSettle) {
+          const pinned = baselineFromTested(tested);
+          setBaseline(pinned);
+          writeBaseline(source.kind, pinned);
+        }
+        onCompleteRef.current?.(tested);
+      } else {
+        setRun({ status: "problem", error: outcome.error, script: shown });
+      }
+    },
+    [source.kind],
+  );
 
   /** Runs a plan and settles the lab on its outcome. `shown` is the program the card shows while it runs, for a script a model wrote. */
   const runAs = useCallback(
-    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null) => {
-      lastAttempt.current = () => runAs(nextText, plan, defaulted, chosenPool, shown);
+    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null, pinOnSettle = false) => {
+      lastAttempt.current = () => runAs(nextText, plan, defaulted, chosenPool, shown, pinOnSettle);
       const { token, signal } = begin(nextText, plan.kind === "rule" ? "Testing the rule" : "Testing the script", shown);
       const outcome = await runPlan(plan, defaulted, chosenPool, progressFor(token), signal).catch((e: unknown): RunOutcome => ({
         ok: false,
         error: { code: "upstream", message: e instanceof Error ? e.message : "The run failed." },
       }));
-      settle(token, nextText, outcome, shown);
+      settle(token, nextText, outcome, shown, pinOnSettle);
     },
     [begin, runPlan, progressFor, settle],
   );
@@ -228,6 +381,36 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   const retry = useCallback(() => {
     void lastAttempt.current?.();
   }, []);
+
+  const pinBaseline = useCallback(
+    (tested: Tested) => {
+      const pinned = baselineFromTested(tested);
+      setBaseline(pinned);
+      writeBaseline(source.kind, pinned);
+    },
+    [source.kind],
+  );
+
+  const clearBaseline = useCallback(() => {
+    setBaseline(null);
+    writeBaseline(source.kind, null);
+  }, [source.kind]);
+
+  const rerunBaseline = useCallback(async () => {
+    if (baseline === null) return;
+    const p = parseStrategy(baseline.sentence, { now });
+    const r = routeOf(baseline.sentence, p, completePlan(p.draft, p.assumed));
+    if (r.kind === "plan") {
+      await runAs(baseline.sentence, r.plan, r.defaulted, baseline.poolAddress, null, true);
+      return;
+    }
+    const saved = await source.getRun(baseline.runId);
+    if (saved === null) return;
+    const shownScript = saved.plan.kind === "script" && saved.plan.script.template === undefined
+      ? { text: baseline.sentence, script: saved.plan.script, defaulted: saved.defaulted }
+      : null;
+    await runAs(baseline.sentence, saved.plan, saved.defaulted, baseline.poolAddress, shownScript, true);
+  }, [baseline, now, runAs, source]);
   return {
     text,
     parsed,
@@ -238,6 +421,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     pickerOpen,
     pool,
     now,
+    baseline,
     setText: setTextState,
     setPool,
     setPickerOpen,
@@ -249,5 +433,8 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     dismiss,
     cancel,
     retry,
+    pinBaseline,
+    clearBaseline,
+    rerunBaseline,
   };
 }

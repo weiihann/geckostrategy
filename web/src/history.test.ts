@@ -2,14 +2,18 @@ import { describe, expect, test } from "bun:test";
 import {
   MAX_HISTORY,
   addHistoryEntry,
+  baselineKey,
   deleteHistoryEntry,
   historyKey,
+  parseBaseline,
   parseHistory,
+  readBaseline,
   readHistory,
+  writeBaseline,
   type HistoryEntry,
   type StorageLike,
 } from "./history";
-
+import type { PinnedBaseline } from "./useLab";
 function memoryStorage(): StorageLike {
   const map = new Map<string, string>();
   return {
@@ -110,5 +114,46 @@ describe("history", () => {
 
     expect(readHistory("demo", storage).map((e) => e.runId)).toEqual(["run-1"]);
     expect(readHistory("live", storage).map((e) => e.runId)).toEqual(["run-2"]);
+  });
+});
+
+describe("pinned baseline storage", () => {
+  const sampleBaseline: PinnedBaseline = {
+    runId: "run-base",
+    sentence: "Buy WIF when hourly RSI drops under 30, sell above 50.",
+    symbol: "WIF",
+    tokenAddress: "WIF-mint",
+    poolAddress: "pool-wif",
+    poolName: "WIF / SOL",
+    period: { from: 1_700_000_000_000, to: 1_707_776_000_000 },
+    pnlPct: 18.4,
+    maxDrawdownPct: -22.5,
+    trades: 6,
+    costsUsd: 38.2,
+    beatPct: 68,
+    equity: [
+      [1_700_000_000_000, 0],
+      [1_707_776_000_000, 184],
+    ],
+  };
+
+  test("persists, restores, and clears a pinned baseline isolated by source kind", () => {
+    const storage = memoryStorage();
+    expect(baselineKey("demo")).not.toBe(baselineKey("live"));
+
+    writeBaseline("live", sampleBaseline, storage);
+    expect(readBaseline("live", storage)).toEqual(sampleBaseline);
+    expect(readBaseline("demo", storage)).toBeNull();
+
+    writeBaseline("live", null, storage);
+    expect(readBaseline("live", storage)).toBeNull();
+  });
+
+  test("drops corrupt or invalid baseline JSON at the storage boundary", () => {
+    expect(parseBaseline(null)).toBeNull();
+    expect(parseBaseline("")).toBeNull();
+    expect(parseBaseline("{broken")).toBeNull();
+    expect(parseBaseline(JSON.stringify({ ...sampleBaseline, trades: -1 }))).toBeNull();
+    expect(parseBaseline(JSON.stringify({ ...sampleBaseline, equity: [["bad", 1]] }))).toBeNull();
   });
 });

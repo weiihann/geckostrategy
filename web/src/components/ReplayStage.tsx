@@ -2,7 +2,7 @@ import { useMemo, useState, type MouseEvent, type PointerEvent } from "react";
 import { Pause, Play } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { compactUsd, usdWholeAmount } from "../../../src/core/format";
-import { PADL, PADR, dateTick, dateLong, labelBaselines, slicePath, ticks, useWidth, valueAt, type Series } from "../chart";
+import { PADL, PADR, dateTick, dateLong, labelBaselines, pairSeries, slicePath, ticks, useWidth, valueAt, type Series } from "../chart";
 import { gainWord, levelsOf } from "../levels";
 import { runFacts } from "../runFacts";
 import { dayShort, dollars, int, signedUsd, timeUtc } from "../text";
@@ -157,9 +157,11 @@ interface Props {
   readonly playing: boolean;
   readonly onScrub: (t: number) => void;
   readonly onTogglePlay: () => void;
+  /** Optional pinned baseline equity curve (`[unix ms, USD]`) drawn as a thin muted overlay. */
+  readonly baselineEquity?: readonly (readonly [number, number])[] | null;
 }
 
-export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props) {
+export function ReplayStage({ result, t, playing, onScrub, onTogglePlay, baselineEquity = null }: Props) {
   const [ref, W] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<Hover | null>(null);
   const facts = useMemo(() => runFacts(result), [result]);
@@ -174,6 +176,7 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props
     return levelsOf({ entry: strategy.entry, exits: fixed }, { entryPrice: firstBuy, supply });
   }, [result]);
   const moving = useMemo(() => movingLevelsOf(result, facts.candles), [result, facts]);
+  const baselineSeries = useMemo(() => (baselineEquity && baselineEquity.length > 0 ? pairSeries(baselineEquity) : null), [baselineEquity]);
 
   const from = result.period.from;
   const to = result.period.to;
@@ -205,6 +208,13 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props
   for (let i = 0; i < facts.equity.v.length; i += stride) { elo = Math.min(elo, facts.equity.v[i]!); ehi = Math.max(ehi, facts.equity.v[i]!); }
   for (let i = 0; i < facts.hold.length; i += stride) { elo = Math.min(elo, facts.hold[i]!); ehi = Math.max(ehi, facts.hold[i]!); }
   for (let i = 0; i < facts.grossEquity.v.length; i += stride) { elo = Math.min(elo, facts.grossEquity.v[i]!); ehi = Math.max(ehi, facts.grossEquity.v[i]!); }
+  if (baselineSeries !== null) {
+    const bStride = Math.max(1, Math.ceil(baselineSeries.v.length / 1800));
+    for (let i = 0; i < baselineSeries.v.length; i += bStride) {
+      elo = Math.min(elo, baselineSeries.v[i]!);
+      ehi = Math.max(ehi, baselineSeries.v[i]!);
+    }
+  }
   const epad = (ehi - elo) * 0.12 || 1;
   elo -= epad;
   ehi += epad;
@@ -214,6 +224,10 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props
   const eqPath = slicePath(facts.equity.ts, facts.equity.v, cut, stride, x, ey);
   const grossPath = slicePath(facts.grossEquity.ts, facts.grossEquity.v, cut, stride, x, ey);
   const holdPath = slicePath(s.ts, facts.hold, cut, stride, x, ey);
+  const baselinePath =
+    baselineSeries !== null
+      ? slicePath(baselineSeries.ts, baselineSeries.v, cut, Math.max(1, Math.ceil(baselineSeries.v.length / 1800)), x, ey)
+      : "";
   const priceNow = valueAt(s.ts, s.close, showTs);
   const eqNow = valueAt(facts.equity.ts, facts.equity.v, showTs);
   const holdNow = valueAt(s.ts, facts.hold, showTs);
@@ -257,6 +271,7 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props
           <line x1={PADL} x2={w - PADR} y1={ey(0)} y2={ey(0)} className="zero" />
           <path d={holdPath} className="hold" />
           <path d={grossPath} className="eq-gross" />
+          {baselinePath !== "" && <path d={baselinePath} className="eq-base" />}
           <path d={eqPath} className="eq" />
           <path d={pricePath} className="price" />
           {!narrow && inRange.map((l, i) => (<text key={l.label} x={PADL + 6} y={labelYs[i]} className={`lvt ${l.kind}`}>{l.label}</text>))}
@@ -283,9 +298,15 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props
           <text x={w - PADR} y={14} textAnchor="end" className="lt price-lt">{dollars(priceNow)}</text>
           <text x={PADL} y={EQ_TOP - 10} className="lt">EQUITY, {compactUsd(inv)} IN</text>
           {!narrow && (
-            <g className="gross-legend" transform={`translate(${(PADL + plotW * 0.44).toFixed(1)} ${EQ_TOP - 14})`}>
+            <g className="gross-legend" transform={`translate(${(PADL + plotW * (baselinePath !== "" ? 0.3 : 0.44)).toFixed(1)} ${EQ_TOP - 14})`}>
               <line x1={0} x2={16} y1={0} y2={0} className="eq-gross" />
               <text x={22} y={4} className="lt gross-lt">Before costs</text>
+            </g>
+          )}
+          {w >= 580 && baselinePath !== "" && (
+            <g className="base-legend" transform={`translate(${(PADL + plotW * 0.5).toFixed(1)} ${EQ_TOP - 14})`}>
+              <line x1={0} x2={16} y1={0} y2={0} className="eq-base" />
+              <text x={22} y={4} className="lt base-lt">Baseline</text>
             </g>
           )}
           <text x={w - PADR} y={EQ_TOP - 10} textAnchor="end" className="lt hold-lt">HOLDING {result.token.symbol}, {signedUsd(holdNow)}</text>

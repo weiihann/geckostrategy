@@ -11,6 +11,7 @@ import { createApp } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
 
 const POOL = "P".repeat(43);
+const OTHER_POOL = "Q".repeat(43);
 const TOKEN = "T".repeat(43);
 const NOW = Date.UTC(2026, 10, 2, 10, 30);
 const HOUR0 = Math.floor(NOW / 3_600_000) * 3_600 - 24 * 3_600;
@@ -37,9 +38,10 @@ async function connect() {
     if (url.pathname === "/api/v3/onchain/pools/megafilter") return { data: [] };
     if (path === `/tokens/${TOKEN}/info`) return { data: { attributes: { address: TOKEN, categories: ["Dog"] } } };
     if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
+    if (path === `/pools/${OTHER_POOL}`) return poolBody({ pool: OTHER_POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / USDC", feePercent: "0.25", reserveUsd: "100000" });
     if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
-    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
-    if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
+    if (path === `/pools/${POOL}/ohlcv/hour` || path === `/pools/${OTHER_POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
+    if (path === `/pools/${POOL}/trades/range` || path === `/pools/${OTHER_POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
     return null;
   }, NOW);
   const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null });
@@ -101,10 +103,10 @@ const program = (source: string) => ({
 });
 
 describe("the MCP connector", () => {
-  test("lists its five tools", async () => {
+  test("lists its six tools", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["describe_toolkit", "get_run", "run_program", "search_tokens", "test_cohort"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["compare_runs", "describe_toolkit", "get_run", "run_program", "search_tokens", "test_cohort"]);
   });
 
   test("describe_toolkit holds the whole toolkit", async () => {
@@ -197,5 +199,66 @@ describe("the MCP connector", () => {
     const missing = await call("test_cohort", { run_id: "nope" });
     expect(missing.isError).toBe(true);
     expect(textOf(missing)).toBe("No stored run nope.");
+  });
+
+  test("compare_runs returns plain-word deltas for two runs on the same pool and period", async () => {
+    const { call } = await connect();
+    const slowExit = `export default function onBar(t) {
+  if (t.position === null && t.positions === 0 && t.bars.length >= 3) t.buy({ tag: "b1" });
+  if (t.position !== null && t.bars.length >= 12) t.sell({ tag: "s1" });
+}`;
+    const flatExit = `export default function onBar(t) {
+  if (t.position === null && t.positions === 0 && t.bars.length >= 3) t.buy({ tag: "b1" });
+  if (t.position !== null && t.bars.length >= 6) t.sell({ tag: "s1" });
+}`;
+    const base = Summary.parse((await call("run_program", program(flatExit))).structuredContent);
+    const cand = Summary.parse((await call("run_program", program(slowExit))).structuredContent);
+
+    const compared = await call("compare_runs", { baseline_run_id: base.run_id, candidate_run_id: cand.run_id });
+    expect(compared.isError).toBeFalsy();
+    const body = textOf(compared);
+    expect(body).toContain("Net return moved");
+    expect(body).toContain("better");
+    expect(body).toContain("Worst drawdown");
+    expect(body).toContain("Trades stayed at 1");
+    expect(body).toContain("Fees and impact");
+
+    const CompareSchema = z.object({
+      baseline_run_id: z.string(),
+      candidate_run_id: z.string(),
+      credits_spent: z.number(),
+      deltas: z.object({
+        net_return_pct: z.object({ delta_pts: z.number(), verdict: z.enum(["better", "worse", "unchanged"]) }),
+        max_drawdown_pct: z.object({ delta_depth_pts: z.number(), verdict: z.enum(["better", "worse", "unchanged"]) }),
+        trades: z.object({ delta: z.number(), verdict: z.literal("neutral") }),
+        fees_and_impact_usd: z.object({ delta_usd: z.number(), verdict: z.enum(["better", "worse", "unchanged"]) }),
+      }),
+    });
+    const parsed = CompareSchema.parse(compared.structuredContent);
+    expect(parsed.credits_spent).toBe(0);
+    expect(parsed.deltas.net_return_pct.delta_pts).toBeGreaterThan(10);
+    expect(parsed.deltas.net_return_pct.verdict).toBe("better");
+    expect(parsed.deltas.trades.delta).toBe(0);
+  });
+
+  test("compare_runs refuses unknown runs and runs on different pools or periods", async () => {
+    const { call } = await connect();
+    const base = Summary.parse((await call("run_program", program(TRADER))).structuredContent);
+    const otherPoolRun = Summary.parse((await call("run_program", { ...program(TRADER), pool: OTHER_POOL })).structuredContent);
+    const otherPeriodRun = Summary.parse(
+      (await call("run_program", { ...program(TRADER), period: { type: "last_days", days: 2 } })).structuredContent,
+    );
+
+    const missing = await call("compare_runs", { baseline_run_id: "nope", candidate_run_id: base.run_id });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toBe("No stored run nope.");
+
+    const diffPool = await call("compare_runs", { baseline_run_id: base.run_id, candidate_run_id: otherPoolRun.run_id });
+    expect(diffPool.isError).toBe(true);
+    expect(textOf(diffPool)).toContain("Pools differ");
+
+    const diffPeriod = await call("compare_runs", { baseline_run_id: base.run_id, candidate_run_id: otherPeriodRun.run_id });
+    expect(diffPeriod.isError).toBe(true);
+    expect(textOf(diffPeriod)).toContain("Periods differ");
   });
 });

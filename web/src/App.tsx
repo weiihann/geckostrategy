@@ -653,6 +653,12 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     )}
                     cohortNote={refusal === null ? null : COHORT_REFUSAL_TEXT[refusal]}
                     onJupiter={jupiter === null ? null : () => setDrawer(true)}
+                    baseline={lab.baseline}
+                    onPinBaseline={() => {
+                      if (lab.current !== null) lab.pinBaseline(lab.current);
+                    }}
+                    onClearBaseline={lab.clearBaseline}
+                    onRerunBaseline={() => void lab.rerunBaseline()}
                   />
                 )}
               </div>

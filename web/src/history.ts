@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { RunResult } from "../../src/core/result";
 import type { DataSource } from "./data/source";
+import type { PinnedBaseline } from "./useLab";
 
 export const MAX_HISTORY = 50;
 
@@ -108,4 +109,60 @@ export function deleteHistoryEntry(kind: DataSource["kind"], runId: string, stor
   const updated = removeHistory(readHistory(kind, storage), runId);
   writeHistory(kind, updated, storage);
   return updated;
+}
+
+const EquityPointSchema = z.tuple([z.number().finite(), z.number().finite()]);
+
+export const PinnedBaselineSchema: z.ZodType<PinnedBaseline> = z.object({
+  runId: z.string().min(1),
+  sentence: z.string().min(1),
+  symbol: z.string().min(1),
+  tokenAddress: z.string().min(1),
+  poolAddress: z.string().min(1),
+  poolName: z.string().min(1),
+  period: z.object({
+    from: z.number().finite(),
+    to: z.number().finite(),
+  }),
+  pnlPct: z.number().finite(),
+  maxDrawdownPct: z.number().finite(),
+  trades: z.number().int().nonnegative(),
+  costsUsd: z.number().finite().nonnegative(),
+  beatPct: z.number().finite().nullable(),
+  equity: z.array(EquityPointSchema),
+});
+
+export function baselineKey(kind: DataSource["kind"]): string {
+  return `gs.baseline.v1.${kind}`;
+}
+
+/** Parses a stored pinned baseline at the storage boundary, returning null when absent or malformed. */
+export function parseBaseline(raw: string | null): PinnedBaseline | null {
+  if (raw === null || raw === "") return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = PinnedBaselineSchema.safeParse(decoded);
+  return parsed.success ? parsed.data : null;
+}
+
+export function readBaseline(kind: DataSource["kind"], storage: StorageLike | null = defaultStorage()): PinnedBaseline | null {
+  if (storage === null) return null;
+  try {
+    return parseBaseline(storage.getItem(baselineKey(kind)));
+  } catch {
+    return null;
+  }
+}
+
+export function writeBaseline(kind: DataSource["kind"], baseline: PinnedBaseline | null, storage: StorageLike | null = defaultStorage()): void {
+  if (storage === null) return;
+  try {
+    storage.setItem(baselineKey(kind), baseline === null ? "" : JSON.stringify(baseline));
+  } catch {
+    // Private browsing or quota failures keep the in-memory pin working for this session.
+  }
 }

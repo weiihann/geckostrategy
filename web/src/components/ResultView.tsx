@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, Link2, Orbit } from "lucide-react";
+import { AlertTriangle, Check, Link2, Orbit, Pin } from "lucide-react";
 import type { Note, RunResult } from "../../../src/core/result";
 import { pct, usdAmount, usdWholeAmount } from "../../../src/core/format";
 import { presentBaseline } from "../../../src/engine";
 import { shareUrlOf } from "../labUrl";
+import { compareToBaseline, type PinnedBaseline } from "../useLab";
+import { CompareBar } from "./CompareBar";
 import { EventTimeline } from "./EventTimeline";
 import { DataUsed } from "./DataUsed";
 import { Notes } from "./Notes";
@@ -316,10 +318,15 @@ interface Props {
   readonly cohortNote: string | null;
   /** Opens the Jupiter drawer. Null when the plan rests no order, so no action shows. */
   readonly onJupiter: (() => void) | null;
+  readonly baseline: PinnedBaseline | null;
+  readonly onPinBaseline: () => void;
+  readonly onClearBaseline: () => void;
+  readonly onRerunBaseline: () => void;
 }
 
-export function ResultView({ result, sentence, playKey, origin, whatIf, renderCohort, cohortNote, onJupiter }: Props) {
+export function ResultView({ result, sentence, playKey, origin, whatIf, renderCohort, cohortNote, onJupiter, baseline, onPinBaseline, onClearBaseline, onRerunBaseline }: Props) {
   const { t, playing, toggle, scrub } = usePlayhead(playKey, origin);
+  const [showBaselineLine, setShowBaselineLine] = useState(true);
   const [tabState, setTabState] = useState<{ readonly runId: string; readonly tab: AnalysisTab }>({ runId: result.id, tab: "whatif" });
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimer = useRef(0);
@@ -327,6 +334,8 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
 
   const activeTab: AnalysisTab = tabState.runId === result.id && cohortNote === null ? tabState.tab : "whatif";
   const copied = copiedId === result.id;
+  const isPinned = baseline !== null && baseline.runId === result.id;
+  const comparison = baseline !== null && !isPinned ? compareToBaseline(baseline, result) : null;
   const warnings = sortWarnings(result.notes);
   const credits = result.credits > 0 ? ` · ${int(result.credits)} CoinGecko credit${result.credits === 1 ? "" : "s"}` : "";
 
@@ -356,6 +365,15 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
         <span className="rhead-actions">
           <button
             type="button"
+            className="btn quiet"
+            aria-pressed={isPinned}
+            onClick={isPinned ? onClearBaseline : onPinBaseline}
+          >
+            <Pin size={14} aria-hidden="true" />
+            {isPinned ? "Pinned baseline" : "Pin as baseline"}
+          </button>
+          <button
+            type="button"
             className={copied ? "btn quiet copied" : "btn quiet"}
             onClick={onCopyLink}
             aria-label={copied ? "Link copied" : "Copy link"}
@@ -369,8 +387,18 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
         </span>
       </div>
       <Verdict r={result} />
+      {comparison !== null && (
+        <CompareBar comparison={comparison} showOverlay={showBaselineLine} onToggleOverlay={() => setShowBaselineLine((v) => !v)} onClear={onClearBaseline} onRerun={onRerunBaseline} />
+      )}
       <WarnCallout runId={result.id} warnings={warnings} />
-      <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onTogglePlay={toggle} />
+      <ReplayStage
+        result={result}
+        t={t}
+        playing={playing}
+        onScrub={scrub}
+        onTogglePlay={toggle}
+        baselineEquity={comparison?.kind === "ready" && showBaselineLine ? comparison.baseline.equity : null}
+      />
       <RiskStrip r={result} />
       <PeriodSplit result={result} />
       <section className="analysis" aria-label="Analysis">
