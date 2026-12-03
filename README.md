@@ -59,6 +59,10 @@ In `src/script/parity.test.ts`, 14 parser sentences produce identical fills whet
 
 ## Screenshots
 
+The RSI rule pinned as a baseline against the same rule with an 8% stop, showing signed deltas and the muted baseline equity line.
+
+![Comparing an 8% stop against the pinned RSI baseline](docs/screenshots/compare.png)
+
 The RSI rule at nearby values. Green made money, red lost, dots mark cells that beat holding, and yours is outlined.
 
 ![The Nearby values grid](docs/screenshots/whatif.png)
