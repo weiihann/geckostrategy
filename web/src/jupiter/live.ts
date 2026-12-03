@@ -1,7 +1,8 @@
 /**
  * The real Jupiter flow behind the drawer: price the plan's order now, sign in with the wallet, fund the vault and
  * place the order through the server's /api/jupiter proxy, and cancel it again. The API key stays on the server; the
- * access token lives only in the drawer.
+ * access token lives only in the drawer. rehearsal.ts stops this flow at the wallet's signature and has Solana
+ * simulate the signed deposit instead.
  */
 import type { z } from "zod";
 import type { VersionedTransaction } from "@solana/web3.js";
@@ -9,6 +10,7 @@ import {
   CancelStartedSchema,
   ChallengeResponseSchema,
   CraftedSchema,
+  JupiterModeResponseSchema,
   OrderListingSchema,
   PlacedSchema,
   PricesSchema,
@@ -23,6 +25,7 @@ import {
   type Crafted,
   type CraftRequest,
   type DcaOrderRequest,
+  type JupiterMode,
   type OrderFamily,
   type OrderListing,
   type Placed,
@@ -36,12 +39,12 @@ import { shortId } from "../../../src/core/format";
 import type { Size } from "../../../src/core/strategy";
 import { dollars } from "../text";
 import { JUPITER_MIN_USD, levelUsd, sizeText, type EntryLevel, type JupiterOrder } from "./plan";
-import type { DepositExpectation, Expectation } from "./inspect";
+import type { DepositExpectation, Expectation, Reading } from "./inspect";
 
 /** Orders wait this long. Jupiter needs an expiry and suggests 30 days for long-lived orders. */
 export const EXPIRY_DAYS = 30;
 
-/** A failed step. `code` is the server's, `wallet` when Phantom refused, or `unsafe` when the drawer refused to sign. */
+/** A failed step. `code` is the server's, `wallet` when the wallet refused, or `unsafe` when the drawer refused to sign. */
 export class JupiterFailure extends Error {
   constructor(
     readonly code: ProxyError["code"] | "wallet" | "unsafe",
@@ -52,10 +55,12 @@ export class JupiterFailure extends Error {
   }
 }
 
-type Send = (url: string, init: RequestInit) => Promise<Response>;
+export type Send = (url: string, init: RequestInit) => Promise<Response>;
 
 /** The server's /api/jupiter routes, one method each. Every method throws JupiterFailure when a step fails. */
 export interface JupiterApi {
+  /** How this server handles orders: `live` places them, `rehearsal` signs and simulates them, `mock` answers nothing else. */
+  mode(): Promise<JupiterMode>;
   prices(ids: readonly string[]): Promise<Prices>;
   challenge(walletPubkey: string): Promise<ChallengeResponse>;
   verify(walletPubkey: string, signature: string): Promise<Session>;
@@ -69,26 +74,34 @@ export interface JupiterApi {
   confirmCancel(token: string, family: OrderFamily, id: string, body: ConfirmCancelRequest): Promise<Placed>;
 }
 
+/** Parses the server's answer with `schema`, or throws JupiterFailure carrying the server's own reason for a refusal. */
+export async function answerOf<T>(res: Response, schema: z.ZodType<T>): Promise<T> {
+  const json: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const error = ProxyErrorSchema.safeParse(json);
+    throw error.success ? new JupiterFailure(error.data.code, error.data.message, res.status) : new JupiterFailure("upstream", `The server answered ${res.status}.`, res.status);
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw new JupiterFailure("upstream", "The server answered in a shape the drawer does not know.", res.status);
+  return parsed.data;
+}
+
 export function jupiterApi(send: Send, base = "/api/jupiter"): JupiterApi {
   const call = async <T,>(path: string, schema: z.ZodType<T>, init: { body?: unknown; token?: string; method?: "GET" | "POST" } = {}): Promise<T> => {
     const headers: Record<string, string> = {};
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     if (init.token) headers.Authorization = `Bearer ${init.token}`;
-    const res = await send(`${base}${path}`, {
-      method: init.method ?? "POST",
-      headers,
-      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    });
-    const json: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      const error = ProxyErrorSchema.safeParse(json);
-      throw error.success ? new JupiterFailure(error.data.code, error.data.message, res.status) : new JupiterFailure("upstream", `The server answered ${res.status}.`, res.status);
-    }
-    const parsed = schema.safeParse(json);
-    if (!parsed.success) throw new JupiterFailure("upstream", "The server answered in a shape the drawer does not know.", res.status);
-    return parsed.data;
+    return answerOf(
+      await send(`${base}${path}`, {
+        method: init.method ?? "POST",
+        headers,
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      }),
+      schema,
+    );
   };
   return {
+    mode: () => call("/mode", JupiterModeResponseSchema, { method: "GET" }).then((answer) => answer.mode),
     prices: (ids: readonly string[]) => call(`/price?ids=${ids.join(",")}`, PricesSchema, { method: "GET" }),
     challenge: (walletPubkey: string) => call("/auth/challenge", ChallengeResponseSchema, { body: { walletPubkey } }),
     verify: (walletPubkey: string, signature: string) => call("/auth/verify", SessionSchema, { body: { walletPubkey, signature } }),
@@ -308,27 +321,37 @@ async function wallet<T>(step: Promise<T>): Promise<T> {
   try {
     return await step;
   } catch (e) {
-    throw new JupiterFailure("wallet", e instanceof Error && e.message ? `Phantom: ${e.message}` : "Phantom did not sign.", null);
+    throw new JupiterFailure("wallet", e instanceof Error && e.message ? `Your wallet: ${e.message}` : "Your wallet did not sign.", null);
   }
 }
 
 /**
- * Reads a base64 transaction from Jupiter and says why the wallet must not sign it, or null when it does only what
- * `expect` allows. The drawer runs this before it asks Phantom for a signature.
+ * Reads a base64 transaction from Jupiter and says what it would do and, when that is more than `expect` allows, why
+ * the wallet must not sign it. The drawer runs this before it asks the wallet for a signature.
  */
-export async function refusalOf(transaction: string, expect: Expectation): Promise<string | null> {
+export async function readingOf(transaction: string, expect: Expectation): Promise<Reading> {
   // web3.js and the reader load only when a transaction is read, so the plan never downloads them.
-  const [{ VersionedTransaction }, { inspect }] = await Promise.all([import("@solana/web3.js"), import("./inspect")]);
-  return inspect(VersionedTransaction.deserialize(fromBase64(transaction)), expect);
+  const [{ VersionedTransaction }, { examine }] = await Promise.all([import("@solana/web3.js"), import("./inspect")]);
+  return examine(VersionedTransaction.deserialize(fromBase64(transaction)), expect);
+}
+
+/** Why the wallet must not sign the transaction, or null when it does only what `expect` allows. */
+export async function refusalOf(transaction: string, expect: Expectation): Promise<string | null> {
+  return (await readingOf(transaction, expect)).refusal;
+}
+
+/** Has the wallet sign a transaction the drawer already read and passed, and returns it signed, base64. */
+export async function walletSigns(signer: Signer, transaction: string): Promise<string> {
+  const { VersionedTransaction } = await import("@solana/web3.js");
+  const signed = await wallet(signer.signTransaction(VersionedTransaction.deserialize(fromBase64(transaction))));
+  return toBase64(signed.serialize());
 }
 
 /** Reads a base64 transaction from Jupiter, refuses it unless it does only what `expect` allows, then has the wallet sign it and returns it signed, base64. */
 export async function signBase64(signer: Signer, transaction: string, expect: Expectation): Promise<string> {
   const refusal = await refusalOf(transaction, expect);
   if (refusal !== null) throw new JupiterFailure("unsafe", refusal, null);
-  const { VersionedTransaction } = await import("@solana/web3.js");
-  const signed = await wallet(signer.signTransaction(VersionedTransaction.deserialize(fromBase64(transaction))));
-  return toBase64(signed.serialize());
+  return walletSigns(signer, transaction);
 }
 
 /** Proves the wallet to Jupiter: the wallet signs Jupiter's challenge text, and Jupiter answers a 15-minute token. */

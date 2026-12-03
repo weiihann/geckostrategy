@@ -4,8 +4,9 @@ import { openClient } from "../ingest/client";
 import { readApiKey } from "../ingest/config";
 import { log } from "../ingest/log";
 import { createApp } from "./app";
-import { JupiterModeSchema } from "../core/jupiter";
+import { jupiterModeOf } from "../core/jupiter";
 import { jupiterRoutes } from "./jupiter";
+import { PUBLIC_MAINNET_RPC, solanaRoutes } from "./solana";
 import { openSavedStore } from "./store";
 import { z } from "zod";
 
@@ -15,8 +16,10 @@ if (!process.env.PUBLIC_URL && process.env.NODE_ENV === "production") {
   throw new Error("Set PUBLIC_URL to the app's public address, or connector links point at localhost.");
 }
 const publicUrl = z.url().parse(process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
-/** Mock unless JUPITER_MODE says live, so no deployment places real orders by leaving it out. */
-const jupiterMode = JupiterModeSchema.parse(process.env.JUPITER_MODE || "mock");
+/** Mock unless JUPITER_MODE names another mode, so no deployment places real orders by leaving it out. */
+const jupiterMode = jupiterModeOf(process.env.JUPITER_MODE);
+/** Where the server reads Solana mainnet for a wallet. A provider's URL can carry its key, so it is never logged. */
+const solanaRpcUrl = z.url().parse(process.env.SOLANA_MAINNET_RPC_URL?.trim() || PUBLIC_MAINNET_RPC);
 const dbPath = "data/coingecko.sqlite";
 mkdirSync(dirname(dbPath), { recursive: true });
 
@@ -30,8 +33,10 @@ const store = openSavedStore(dbPath);
 const app = createApp(
   { api, store, now: Date.now, publicUrl },
   {
-    // In mock mode every proxy route answers `mock`, and the web app places its orders on a mock instead.
+    // In mock mode every proxy route but /mode answers `mock`, and the web app places its orders on a mock instead.
     jupiter: jupiterRoutes({ mode: jupiterMode, apiKey: process.env.JUPITER_API_KEY || null }),
+    // What a connected wallet holds, and what a signed deposit would do. Both only read the chain.
+    solana: solanaRoutes({ rpcUrl: solanaRpcUrl }),
     publicOrigin: process.env.PUBLIC_URL ? new URL(publicUrl).origin : null,
     // Fly sets FLY_APP_NAME on its machines, and only behind Fly's proxy is fly-client-ip the caller's address.
     trustFlyClientIp: Boolean(process.env.FLY_APP_NAME),

@@ -279,7 +279,7 @@ test("prepare crafts the deposit and signs nothing, and refusalOf is the check b
   expect(steps).toEqual(["Opening your Jupiter vault", "Preparing the deposit"]);
   expect(expectation).toMatchObject({ kind: "deposit", wallet: WALLET, mint: USDC_MINT, amount: 100_000_000n, outputMint: WIF, vault: (await mock.api.vault("mock-token")).vaultPubkey });
   expect(await refusalOf(crafted.transaction, expectation)).toBeNull();
-  expect(await refusalOf(crafted.transaction, { ...expectation, amount: 1n })).toBe("This deposit would move 100000000 units of the token from your wallet, more than the order's 1. GeckoStrategy stopped before asking Phantom to sign.");
+  expect(await refusalOf(crafted.transaction, { ...expectation, amount: 1n })).toBe("This deposit would move 100000000 units of the token from your wallet, more than the order's 1. GeckoStrategy stopped before asking your wallet to sign.");
   expect(await refusalOf(crafted.transaction, { ...expectation, accounts: [OTHER] })).toContain("not to the order's account in Jupiter's vault");
 });
 

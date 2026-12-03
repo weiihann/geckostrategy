@@ -1,6 +1,6 @@
 /**
  * Reads a transaction Jupiter crafted before the wallet signs it, so a wrong or tampered deposit or withdrawal never
- * reaches Phantom. The wallet signs the whole transaction, so every instruction in it must be one of the shapes in the
+ * reaches the wallet. The wallet signs the whole transaction, so every instruction in it must be one of the shapes in the
  * tables below, the ones Jupiter's real deposits and withdrawals are made of (realDeposits.ts), with its accounts in
  * the roles its shape allows. Any other instruction is refused. Taken together the shapes allow this, and no more:
  *
@@ -12,6 +12,7 @@
  */
 import { PublicKey, type VersionedTransaction } from "@solana/web3.js";
 import { SOL_MINT } from "../../../src/core/jupiter";
+import { MAX_COMPUTE_UNITS, type Spend } from "./summary";
 import { shortId } from "../../../src/core/format";
 
 /** What a deposit may do: fund the order, and no more, as /deposit/craft named where it goes. */
@@ -70,9 +71,7 @@ const DEPOSIT_SETUP_LAMPORTS = 4n * TOKEN_ACCOUNT_RENT_LAMPORTS;
 const WITHDRAWAL_SETUP_LAMPORTS = 2n * TOKEN_ACCOUNT_RENT_LAMPORTS;
 /** The most priority fee the wallet may pay. Jupiter's real deposits pay about 86,000 lamports of it. */
 const MAX_PRIORITY_FEE_LAMPORTS = 1_000_000n;
-/** The compute units a transaction can run at most, which is what it gets when it sets no limit. */
-const MAX_COMPUTE_UNITS = 1_400_000n;
-const STOP = "GeckoStrategy stopped before asking Phantom to sign.";
+const STOP = "GeckoStrategy stopped before asking your wallet to sign.";
 
 function u32(data: Uint8Array, offset: number): number | null {
   return data.length >= offset + 4 ? new DataView(data.buffer, data.byteOffset + offset, 4).getUint32(0, true) : null;
@@ -134,19 +133,6 @@ function read(compiled: Compiled, keys: readonly string[]): Instruction | null {
 function unrecognised(ix: Instruction, expect: Expectation): string {
   const program = PROGRAM_NAMES.get(ix.program) ?? shortId(ix.program);
   return `This ${expect.kind} has an instruction, of ${program}, that no Jupiter ${expect.kind} uses, so GeckoStrategy can't check what it would take from your wallet. ${STOP}`;
-}
-
-/** What the transaction has the wallet pay, added to as its instructions are read. */
-interface Spend {
-  /** Units of the order's token moved from the wallet's accounts. */
-  tokens: bigint;
-  /** Lamports moved from the wallet as plain SOL. */
-  lamports: bigint;
-  /** Lamports the wallet puts into creating accounts. */
-  setup: bigint;
-  /** The compute unit limit and price the transaction sets, each at most once. */
-  unitLimit: bigint | null;
-  unitPrice: bigint | null;
 }
 
 /** Reads one allowed instruction against what the transaction may do. Null signs; text is why the drawer won't. */
@@ -378,30 +364,44 @@ async function checked<E extends Expectation>(shapes: Shapes<E>, ix: Instruction
   return check === undefined ? unrecognised(ix, expect) : check(ix, expect, spend);
 }
 
-/** Null when the transaction does only what the order needs, else why the drawer won't have it signed. */
-export async function inspect(tx: VersionedTransaction, expect: Expectation): Promise<string | null> {
+/** What the reader found: why the wallet must not sign, or null when it may, and what the transaction would spend. */
+export interface Reading {
+  readonly refusal: string | null;
+  readonly spend: Spend;
+}
+
+/** What the transaction does, and why the wallet must not sign it when that is more than the order needs. */
+export async function examine(tx: VersionedTransaction, expect: Expectation): Promise<Reading> {
   const keys = tx.message.staticAccountKeys.map((k) => k.toBase58());
   const payer = keys[0];
-  if (payer !== expect.wallet) return `This ${expect.kind} would bill its network fee to ${payer ? shortId(payer) : "an unknown account"}, not your wallet. ${STOP}`;
   const spend: Spend = { tokens: 0n, lamports: 0n, setup: 0n, unitLimit: null, unitPrice: null };
+  const refused = (refusal: string): Reading => ({ refusal, spend });
+  if (payer !== expect.wallet) return refused(`This ${expect.kind} would bill its network fee to ${payer ? shortId(payer) : "an unknown account"}, not your wallet. ${STOP}`);
   for (const compiled of tx.message.compiledInstructions) {
     const ix = read(compiled, keys);
-    if (ix === null) return `This ${expect.kind} names accounts GeckoStrategy can't read without asking the network, so it can't check what moves. ${STOP}`;
+    if (ix === null) return refused(`This ${expect.kind} names accounts GeckoStrategy can't read without asking the network, so it can't check what moves. ${STOP}`);
     const refusal = expect.kind === "deposit" ? await checked(DEPOSIT_SHAPES, ix, expect, spend) : await checked(WITHDRAWAL_SHAPES, ix, expect, spend);
-    if (refusal !== null) return refusal;
+    if (refusal !== null) return refused(refusal);
   }
   const priorityFee = ((spend.unitLimit ?? MAX_COMPUTE_UNITS) * (spend.unitPrice ?? 0n)) / 1_000_000n;
-  if (priorityFee > MAX_PRIORITY_FEE_LAMPORTS) return `This ${expect.kind} would pay ${priorityFee} lamports of SOL as priority fee, far more than Jupiter's do. ${STOP}`;
+  if (priorityFee > MAX_PRIORITY_FEE_LAMPORTS) return refused(`This ${expect.kind} would pay ${priorityFee} lamports of SOL as priority fee, far more than Jupiter's do. ${STOP}`);
   if (expect.kind === "withdrawal") {
-    return spend.setup > WITHDRAWAL_SETUP_LAMPORTS ? `This withdrawal would have your wallet put ${spend.setup} lamports of SOL into creating accounts, more than it needs to receive the funds. ${STOP}` : null;
+    return { refusal: spend.setup > WITHDRAWAL_SETUP_LAMPORTS ? `This withdrawal would have your wallet put ${spend.setup} lamports of SOL into creating accounts, more than it needs to receive the funds. ${STOP}` : null, spend };
   }
-  if (spend.lamports > 0n && expect.mint !== SOL_MINT) return `This deposit would send ${spend.lamports} lamports of SOL from your wallet, more than the order needs. ${STOP}`;
+  if (spend.lamports > 0n && expect.mint !== SOL_MINT) return refused(`This deposit would send ${spend.lamports} lamports of SOL from your wallet, more than the order needs. ${STOP}`);
   // Native SOL is wrapped on deposit, so a SOL order's lamports and its wrapped SOL are the same funds and count together.
   if (spend.tokens + spend.lamports > expect.amount) {
-    return expect.mint === SOL_MINT
-      ? `This deposit would send ${spend.tokens + spend.lamports} lamports of SOL from your wallet, more than the order's ${expect.amount}. ${STOP}`
-      : `This deposit would move ${spend.tokens} units of the token from your wallet, more than the order's ${expect.amount}. ${STOP}`;
+    return refused(
+      expect.mint === SOL_MINT
+        ? `This deposit would send ${spend.tokens + spend.lamports} lamports of SOL from your wallet, more than the order's ${expect.amount}. ${STOP}`
+        : `This deposit would move ${spend.tokens} units of the token from your wallet, more than the order's ${expect.amount}. ${STOP}`,
+    );
   }
-  if (spend.setup > DEPOSIT_SETUP_LAMPORTS) return `This deposit would have your wallet put ${spend.setup} lamports of SOL into creating accounts, more than the order needs. ${STOP}`;
-  return null;
+  if (spend.setup > DEPOSIT_SETUP_LAMPORTS) return refused(`This deposit would have your wallet put ${spend.setup} lamports of SOL into creating accounts, more than the order needs. ${STOP}`);
+  return { refusal: null, spend };
+}
+
+/** Why the wallet must not sign the transaction, or null when it does only what the order needs. */
+export async function inspect(tx: VersionedTransaction, expect: Expectation): Promise<string | null> {
+  return (await examine(tx, expect)).refusal;
 }

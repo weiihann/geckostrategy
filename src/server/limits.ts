@@ -14,9 +14,11 @@ export interface LimitOptions {
   readonly scriptPostsPerMinute: number;
   /** Calls one client may make to /api/jupiter in a clock minute. Placing one order makes about seven. */
   readonly jupiterPerMinute: number;
+  /** Calls one client may make to /api/solana in a clock minute. Each spends mainnet RPC capacity, and a simulation more than a balance read. */
+  readonly solanaPerMinute: number;
 }
 
-export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60 };
+export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60, solanaPerMinute: 30 };
 
 export type Slot = { readonly ok: true; release(): void } | { readonly ok: false; readonly message: string };
 
@@ -33,6 +35,8 @@ export interface ClientLimits {
   post(ip: string): string | null;
   /** Counts one Jupiter call toward the client's minute: why it may not call, or null when it may. */
   jupiter(ip: string): string | null;
+  /** Counts one wallet check toward the client's minute: why it may not ask again, or null when it may. */
+  solana(ip: string): string | null;
 }
 
 const MINUTE_MS = 60_000;
@@ -52,7 +56,7 @@ function prune<T extends { readonly window: number }>(map: Map<string, T>, windo
 export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () => number): ClientLimits {
   const running = new Map<string, number>();
   const hours = new Map<string, { window: number; meter: Meter }>();
-  const minutes = new Map<string, { window: number; posts: number; calls: number }>();
+  const minutes = new Map<string, { window: number; posts: number; calls: number; solana: number }>();
   const hourMessage = () =>
     `This address has used its ${n(options.creditsPerHour)} CoinGecko credits for this hour. Stored runs still load; new ones can start again at ${nextWindow(now(), HOUR_MS)} UTC.`;
 
@@ -67,12 +71,12 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
   }
 
   /** The client's counters for the minute holding now, in a fresh entry when that minute changed. */
-  function thisMinute(ip: string): { window: number; posts: number; calls: number } {
+  function thisMinute(ip: string): { window: number; posts: number; calls: number; solana: number } {
     const window = Math.floor(now() / MINUTE_MS);
     const kept = minutes.get(ip);
     if (kept !== undefined && kept.window === window) return kept;
     if (kept === undefined) prune(minutes, window);
-    const fresh = { window, posts: 0, calls: 0 };
+    const fresh = { window, posts: 0, calls: 0, solana: 0 };
     minutes.set(ip, fresh);
     return fresh;
   }
@@ -119,6 +123,12 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
         return `This address made more than ${n(options.jupiterPerMinute)} Jupiter calls this minute. It can call again at ${nextWindow(now(), MINUTE_MS)} UTC.`;
       }
       m.calls += 1;
+      return null;
+    },
+    solana(ip) {
+      const m = thisMinute(ip);
+      if (m.solana >= options.solanaPerMinute) return "Too many wallet checks. Try again in a minute.";
+      m.solana += 1;
       return null;
     },
   };

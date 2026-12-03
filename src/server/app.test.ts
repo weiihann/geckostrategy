@@ -28,6 +28,7 @@ const runPath = `/api/run?s=${encodeParam(strategy)}&pool=${POOL}`;
 /** A Jupiter proxy stand-in: every route answers, so the app's own checks around it are what the tests see. */
 const jupiter = new Hono()
   .get("/price", (c) => c.json({}))
+  .get("/mode", (c) => c.json({ mode: "live" }))
   .post("/auth/challenge", (c) => c.json({ challenge: "sign me" }))
   .post("/orders/price", (c) => c.json({ id: "o1", txSignature: "s1" }));
 const PUBLIC_ORIGIN = "https://site.test";
@@ -95,6 +96,7 @@ describe("the Jupiter routes", () => {
     expect((await request("/api/jupiter/orders/price", { method: "POST", body: "{}", headers: { Authorization: "Bearer t" } })).status).toBe(200);
     expect((await request("/api/jupiter/price?ids=x")).status).toBe(200);
     expect((await request("/api/jupiter/auth/challenge", { method: "POST", body: "{}" })).status).toBe(200);
+    expect(await (await request("/api/jupiter/mode")).json()).toEqual({ mode: "live" });
   });
 
   test("only the site's own pages may call Jupiter routes in a browser, while the CoinGecko routes stay open", async () => {

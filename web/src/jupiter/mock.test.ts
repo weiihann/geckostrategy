@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SOL_MINT } from "../../../src/core/jupiter";
+import { SOL_MINT, type JupiterMode } from "../../../src/core/jupiter";
 import type { Size } from "../../../src/core/strategy";
 import { jupiterRoutes } from "../../../src/server/jupiter";
 import { cancel, JupiterFailure, jupiterApi, place, signIn, ticketFor, type JupiterApi, type Signer, type Steps } from "./live";
@@ -70,29 +70,40 @@ describe("the mock flow, from sign-in to cancel", () => {
 describe("chooseFlow", () => {
   /** An api that must never be asked for anything. */
   const refuse = () => Promise.reject(new Error("the server was called"));
-  const untouched: JupiterApi = { prices: refuse, challenge: refuse, verify: refuse, vault: refuse, craft: refuse, placePrice: refuse, placeDca: refuse, orders: refuse, cancel: refuse, confirmCancel: refuse };
+  const untouched: JupiterApi = { mode: refuse, prices: refuse, challenge: refuse, verify: refuse, vault: refuse, craft: refuse, placePrice: refuse, placeDca: refuse, orders: refuse, cancel: refuse, confirmCancel: refuse };
   const jupiterWith = (replies: () => Response) =>
     Object.assign(async () => replies(), { preconnect: () => {} });
-  /** The server's routes on a Jupiter that answers `reply`, in mock mode or live, keyed or keyless. */
-  const serverApi = (mode: "mock" | "live", apiKey: string | null, reply: () => Response) => {
+  /** The server's routes on a Jupiter that answers `reply`, in any mode and keyed or keyless. */
+  const serverApi = (mode: JupiterMode, apiKey: string | null, reply: () => Response) => {
     const server = jupiterRoutes({ mode, apiKey, fetch: jupiterWith(reply) });
     return jupiterApi((url, init) => Promise.resolve(server.request(url, init)), "");
   };
   const priced = () => Response.json({ [WIF]: { usdPrice: 2, decimals: 6 }, [SOL_MINT]: { usdPrice: 150, decimals: 9 } });
 
-  const cases: readonly [string, "demo" | "live", JupiterApi, JupiterFlow["kind"], "demo" | "server" | null][] = [
-    ["demo data plays on the mock without asking the server", "demo", untouched, "mock", "demo"],
-    ["a server in mock mode plays on the mock, key or no key", "live", serverApi("mock", "k", priced), "mock", "server"],
-    ["a live server without a key runs the real flow too", "live", serverApi("live", null, priced), "live", null],
-    ["a live server with a key runs the real flow, never the mock", "live", serverApi("live", "k", priced), "live", null],
-    ["a live server whose Jupiter fails blocks rather than pretending", "live", serverApi("live", "k", () => Response.json({ error: "down" }, { status: 500 })), "blocked", null],
-    ["a live server with a key and no price for the token blocks", "live", serverApi("live", "k", () => Response.json({})), "blocked", null],
+  test("demo data plays on the mock without asking the server", async () => {
+    const flow = await chooseFlow({ sourceKind: "demo", api: untouched, mint: WIF, lastPrice: LAST });
+    expect(flow).toMatchObject({ kind: "mock", why: "demo", market: { tokenUsd: LAST } });
+  });
+
+  const cases: readonly [string, JupiterMode, string | null, () => Response, JupiterFlow["kind"], "server" | null][] = [
+    ["a server in mock mode plays on the mock, key or no key, and never asks Jupiter", "mock", "k", () => { throw new Error("Jupiter was asked"); }, "mock", "server"],
+    ["a rehearsal server without a key runs the rehearsal flow", "rehearsal", null, priced, "rehearsal", null],
+    ["a rehearsal server with a key runs the rehearsal flow too", "rehearsal", "k", priced, "rehearsal", null],
+    ["a live server without a key runs the real flow too", "live", null, priced, "live", null],
+    ["a live server with a key runs the real flow, never the mock", "live", "k", priced, "live", null],
+    ["a server whose Jupiter fails blocks rather than pretending", "live", "k", () => Response.json({ error: "down" }, { status: 500 }), "blocked", null],
+    ["a server with a key and no price for the token blocks", "live", "k", () => Response.json({}), "blocked", null],
   ];
-  test.each(cases)("%s", async (_, sourceKind, api, kind, why) => {
-    const flow = await chooseFlow({ sourceKind, api, mint: WIF, lastPrice: LAST });
+  test.each(cases)("%s", async (_, mode, apiKey, reply, kind, why) => {
+    const flow = await chooseFlow({ sourceKind: "live", api: serverApi(mode, apiKey, reply), mint: WIF, lastPrice: LAST });
     expect(flow.kind).toBe(kind);
     expect(flow.kind === "mock" ? flow.why : null).toBe(why);
     if (flow.kind === "mock") expect(flow.market.tokenUsd).toBe(LAST);
-    if (flow.kind === "live") expect(flow.market.tokenUsd).toBe(2);
+    if (flow.kind === "live" || flow.kind === "rehearsal") expect(flow.market.tokenUsd).toBe(2);
+  });
+
+  test("a server that cannot be asked blocks, saying why", async () => {
+    const flow = await chooseFlow({ sourceKind: "live", api: untouched, mint: WIF, lastPrice: LAST });
+    expect(flow).toMatchObject({ kind: "blocked", message: "the server was called" });
   });
 });

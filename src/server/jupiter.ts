@@ -1,9 +1,12 @@
 /**
  * Proxy to Jupiter's Trigger API v2 and Price API v3. The server keeps no wallet state: the browser holds the access
- * token and sends it back on each call. JUPITER_MODE picks what the proxy does:
+ * token and sends it back on each call. JUPITER_MODE picks what the proxy does, and GET /mode says which it is:
  *
- * - `mock` (the default): every route answers 503 `mock` and nothing is sent, so the web app plays its orders on its
- *   own mock.
+ * - `mock` (the default): every other route answers 503 `mock` and nothing is sent, so the web app plays its orders
+ *   on its own mock.
+ * - `rehearsal`: prices, sign-in, vault and deposit craft go to Jupiter as in live mode, so the wallet signs a real
+ *   deposit, which the browser then has Solana simulate. Every /orders route answers 503 `rehearsal`, at the server
+ *   as well as in the page, so no order can be placed.
  * - `live`: each call goes to Jupiter. With JUPITER_API_KEY it carries the key, which never reaches the browser, and
  *   Jupiter's keyed rate limit applies. Without one Jupiter's keyless limit applies, one call every 2 seconds, so
  *   calls take turns in a queue instead of failing.
@@ -28,6 +31,7 @@ import {
   VaultSchema,
   VerifyRequestSchema,
   type JupiterMode,
+  type JupiterModeResponse,
   type ProxyError,
 } from "../core/jupiter";
 
@@ -40,6 +44,8 @@ const KEYLESS_INTERVAL_MS = 2_200;
 const MAX_QUEUE_MS = 30_000;
 /** A 429 is Jupiter's gateway turning a call away before it was read, so sending it again is safe. */
 const MAX_RETRIES = 2;
+/** What the order routes answer on a rehearsal server. */
+const REHEARSAL_MESSAGE = "This server rehearses orders: it has the wallet sign them and Solana simulate them, and places none. Set JUPITER_MODE=live to place orders.";
 
 export interface JupiterRoutesOptions {
   readonly mode: JupiterMode;
@@ -186,6 +192,8 @@ const ListedDcaOrder = HistoryPage(
 
 export function jupiterRoutes({ mode, apiKey, fetch: send = fetch, now = Date.now, sleep = sleepDefault }: JupiterRoutesOptions): Hono {
   const app = new Hono();
+  // Every mode answers this, so the page knows whether it may place, rehearse, or play on its mock.
+  app.get("/mode", (c) => c.json({ mode } satisfies JupiterModeResponse));
   if (mode === "mock") {
     app.all("*", () => fail(503, { code: "mock", message: "This server runs Jupiter in mock mode, so it places no orders. Set JUPITER_MODE=live to turn them on." }));
     return app;
@@ -291,6 +299,12 @@ export function jupiterRoutes({ mode, apiKey, fetch: send = fetch, now = Date.no
     if (!req.ok) return req.response;
     return relay(c, `${TRIGGER}/deposit/craft`, { method: "POST", body: req.data }, CraftedSchema);
   });
+
+  // A rehearsal places nothing, whatever page asks: every order route is closed here as well as in the drawer.
+  if (mode === "rehearsal") {
+    app.all("/orders/*", () => fail(503, { code: "rehearsal", message: REHEARSAL_MESSAGE }));
+    return app;
+  }
 
   app.post("/orders/price", async (c) => {
     const req = await body(c, PriceOrderRequestSchema);

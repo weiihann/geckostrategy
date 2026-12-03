@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { jupiterRoutes, type JupiterRoutesOptions } from "./jupiter";
+import type { JupiterMode } from "../core/jupiter";
 
 const KEY = "test-key-not-real";
 const WALLET = "BQ72nSv9f3PRyRKCBnHLVrerrv37CYTHm5h3s9VSGQDV";
@@ -169,6 +170,61 @@ describe("mock mode", () => {
     const res = await jupiterRoutes({ mode: "mock", apiKey: KEY, fetch }).request(`/price?ids=${SOL}`);
     expect((await res.json()).code).toBe("mock");
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("mode", () => {
+  test("each server says which mode it is in, without asking Jupiter", async () => {
+    const modes: readonly JupiterMode[] = ["mock", "rehearsal", "live"];
+    for (const mode of modes) {
+      const { app, sent } = jupiter({ mode });
+      expect(await (await app.request("/mode")).json()).toEqual({ mode });
+      expect(sent).toHaveLength(0);
+    }
+  });
+});
+
+describe("rehearsal mode", () => {
+  const orderCalls: readonly (readonly [string, RequestInit])[] = [
+    ["/orders/price", post({})],
+    ["/orders/dca", post({})],
+    ["/orders/price", { method: "GET", headers: { Authorization: "Bearer jwt" } }],
+    ["/orders/price/cancel/o1", { method: "POST", headers: { Authorization: "Bearer jwt" } }],
+    ["/orders/price/confirm-cancel/o1", post({ signedTransaction: "AQAC", cancelRequestId: "c" }, "jwt")],
+  ];
+
+  test("every order route answers 503 `rehearsal`, and Jupiter is never asked: the stand-in would fail the test", async () => {
+    const { app, sent } = jupiter({ mode: "rehearsal" });
+    for (const [path, init] of orderCalls) {
+      const res = await app.request(path, init);
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body.code).toBe("rehearsal");
+      expect(body.message).toContain("JUPITER_MODE=live");
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  test("prices, sign-in, vault and deposit craft reach Jupiter exactly as in live mode", async () => {
+    const craft = { inputMint: USDC, outputMint: SOL, userAddress: TEST_WALLET, amount: "10000000", orderType: "price", orderSubType: "single" };
+    const deposited = { transaction: "AQAB", requestId: "req-1", receiverAddress: VAULT, inputTokenAccount: INPUT_ACCOUNT };
+    const { app, sent } = jupiter(
+      { mode: "rehearsal" },
+      Response.json(REAL_PRICES),
+      Response.json(REAL_CHALLENGE),
+      Response.json({ userPubkey: TEST_WALLET, vaultPubkey: VAULT }),
+      Response.json(deposited),
+    );
+    expect((await app.request(`/price?ids=${SOL}`)).status).toBe(200);
+    expect(await (await app.request("/auth/challenge", post({ walletPubkey: TEST_WALLET }))).json()).toEqual(REAL_CHALLENGE);
+    expect(await (await app.request("/vault", { method: "POST", headers: { Authorization: "Bearer jwt" } })).json()).toEqual({ vaultPubkey: VAULT });
+    expect(await (await app.request("/deposit/craft", post(craft, "jwt"))).json()).toEqual(deposited);
+    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([
+      `GET https://api.jup.ag/price/v3?ids=${SOL}`,
+      `POST ${TRIGGER}/auth/challenge`,
+      `GET ${TRIGGER}/vault`,
+      `POST ${TRIGGER}/deposit/craft`,
+    ]);
   });
 });
 

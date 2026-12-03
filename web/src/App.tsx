@@ -24,6 +24,7 @@ import { CohortPanel } from "./components/CohortPanel";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 import { JupiterDrawer } from "./components/JupiterDrawer";
+import { WalletButton } from "./components/WalletButton";
 import { SageDisclosure, SageNoMatch, SageStreamCard, type SageStage } from "./components/SagePanel";
 
 const PLACEHOLDER = "What trading idea should we test?";
@@ -100,6 +101,7 @@ function Header({
         </a>
       )}
       <span className="top-r">
+        <WalletButton />
         {sageMode && <span className="sage-demo-tag" title="Sage replays programs prepared in advance. Connect your AI agent to write any idea.">Demo · Sage</span>}
         {kind === "demo" && <span className="badge demo" title={DEMO_NOTE}>Demo data</span>}
       </span>

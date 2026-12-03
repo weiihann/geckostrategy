@@ -25,6 +25,8 @@ export interface AppOptions {
   readonly trustFlyClientIp: boolean;
   /** Mounted at /api/jupiter. */
   readonly jupiter: Hono;
+  /** Mounted at /api/solana, for a wallet's balances and a rehearsal's simulation. Absent where no wallet is read. */
+  readonly solana?: Hono;
   /** The site's own origin. When set, only it may read /api/jupiter answers in a browser. */
   readonly publicOrigin: string | null;
   readonly held?: HeldOptions;
@@ -193,7 +195,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return handleMcp(c.req.raw, { deps: scoped(ip), spent: () => limits.spent(ip), admit: () => limits.admit(ip) });
   });
 
-  // The site's Jupiter access: same-origin, pace per client, signed-in wallet (except prices and sign-in), and bounded body.
+  // The site's Jupiter access: same-origin, pace per client, signed-in wallet (except prices, the mode and sign-in), and bounded body.
   app.use(
     "/api/jupiter/*",
     async (c, next) => {
@@ -204,7 +206,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
       const paced = limits.jupiter(ipOf(c));
       if (paced !== null) return c.json({ code: "invalid_request", message: paced }, 429);
       const route = c.req.path.slice("/api/jupiter".length);
-      if (route !== "/price" && !route.startsWith("/auth/") && !c.req.header("Authorization")) {
+      if (route !== "/price" && route !== "/mode" && !route.startsWith("/auth/") && !c.req.header("Authorization")) {
         return c.json({ code: "invalid_request", message: "Sign in with your wallet first: this call needs the access token from /auth/verify." }, 401);
       }
       await next();
@@ -212,6 +214,20 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     bodyLimit({ maxSize: MAX_SCRIPT_BYTES, onError: (c) => c.json({ code: "invalid_request", message: `A Jupiter request is at most ${MAX_SCRIPT_BYTES / 1024} KB.` }, 413) }),
   );
   app.route("/api/jupiter", options.jupiter);
+
+  // A wallet's balances and a rehearsal's simulation: same-origin and paced per client, since each spends mainnet RPC capacity.
+  if (options.solana !== undefined) {
+    app.use("/api/solana/*", async (c, next) => {
+      const origin = c.req.header("Origin");
+      if (options.publicOrigin !== null && origin !== undefined && origin !== options.publicOrigin) {
+        return c.json({ code: "invalid_request", message: "Only this site may read Solana through this server." }, 403);
+      }
+      const paced = limits.solana(ipOf(c));
+      if (paced !== null) return c.json({ code: "invalid_request", message: paced }, 429);
+      await next();
+    });
+    app.route("/api/solana", options.solana);
+  }
 
   app.get("/api/whatif", async (c) => {
     const id = c.req.query("run") ?? "";

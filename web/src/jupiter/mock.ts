@@ -3,7 +3,7 @@
  * the same `JupiterApi` and `Signer` the real flow uses, and its deposits and withdrawals pass the same `inspect`
  * checks. Nothing it does leaves the page.
  */
-import { SOL_MINT, type OrderFamily, type Prices } from "../../../src/core/jupiter";
+import { SOL_MINT, type JupiterMode, type OrderFamily, type Prices } from "../../../src/core/jupiter";
 import type { DataSource } from "../data/source";
 import { JupiterFailure, marketOf, type JupiterApi, type Market, type Signer } from "./live";
 
@@ -44,6 +44,7 @@ export function mockJupiter({ mint, lastPrice }: { readonly mint: string; readon
   const fake = () => import("./fakeTx");
 
   const api: JupiterApi = {
+    mode: () => Promise.resolve("mock"),
     prices: () => {
       const prices: Prices = { [SOL_MINT]: { usdPrice: mint === SOL_MINT ? lastPrice : MOCK_SOL_USD, decimals: 9 } };
       if (mint !== SOL_MINT) prices[mint] = { usdPrice: lastPrice, decimals: 6 };
@@ -89,13 +90,27 @@ export function mockJupiter({ mint, lastPrice }: { readonly mint: string; readon
 /** Which Jupiter the drawer talks to, and the market its order is priced on. */
 export type JupiterFlow =
   | { readonly kind: "live"; readonly market: Market }
-  | { readonly kind: "mock"; readonly why: "demo" | "server"; readonly market: Market; readonly mock: MockJupiter }
+  | { readonly kind: "rehearsal"; readonly market: Market }
+  | MockFlow
   | { readonly kind: "blocked"; readonly message: string };
 
+export interface MockFlow {
+  readonly kind: "mock";
+  /** `demo` when the run has no server, `server` when the server places no orders or the visitor has no wallet. */
+  readonly why: "demo" | "server";
+  readonly market: Market;
+  readonly mock: MockJupiter;
+}
+
+/** The mock Jupiter playing an order priced on `market`. */
+export function mockFlow(mint: string, market: Market, why: MockFlow["why"]): MockFlow {
+  return { kind: "mock", why, market, mock: mockJupiter({ mint, lastPrice: market.tokenUsd }) };
+}
+
 /**
- * Demo data always plays the order on the mock. Live data asks the server for Jupiter's prices: a server in mock
- * mode answers `mock` and the drawer plays on the mock, while a live server runs the real flow, and any other failure
- * blocks instead of pretending.
+ * Demo data always plays the order on the mock. Live data asks the server how it handles orders: a mock server plays
+ * on the mock too, a rehearsal server runs the real flow up to a simulation, a live server runs the real flow, and any
+ * other failure blocks instead of pretending.
  */
 export async function chooseFlow({ sourceKind, api, mint, lastPrice }: {
   readonly sourceKind: DataSource["kind"];
@@ -109,11 +124,18 @@ export async function chooseFlow({ sourceKind, api, mint, lastPrice }: {
     return typeof market === "string" ? { kind: "blocked", message: market } : { kind: "mock", why, market, mock };
   };
   if (sourceKind === "demo") return toMock("demo");
+  let mode: JupiterMode;
+  try {
+    mode = await api.mode();
+  } catch (e) {
+    return { kind: "blocked", message: e instanceof Error ? e.message : "The server could not be reached." };
+  }
+  if (mode === "mock") return toMock("server");
   try {
     const market = marketOf(await api.prices([mint, SOL_MINT]), mint);
-    return typeof market === "string" ? { kind: "blocked", message: market } : { kind: "live", market };
+    if (typeof market === "string") return { kind: "blocked", message: market };
+    return mode === "rehearsal" ? { kind: "rehearsal", market } : { kind: "live", market };
   } catch (e) {
-    if (e instanceof JupiterFailure && e.code === "mock") return toMock("server");
     return { kind: "blocked", message: e instanceof Error ? e.message : "Jupiter could not be reached." };
   }
 }

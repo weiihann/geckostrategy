@@ -1,6 +1,10 @@
-// Phantom's injected provider, as documented at docs.phantom.app. No adapter library: the app connects, reads the
-// public key, and signs Jupiter's sign-in message and its deposit and withdrawal transactions.
+// Phantom's older injected provider, as documented at docs.phantom.app. Phantom registers itself with the Wallet
+// Standard too (standard.ts), and that is what the app reads first; this is the fallback for a Phantom that only
+// injected this provider, at window.phantom.solana. No adapter library: the app connects, reads the public key, and
+// signs Jupiter's sign-in message and its deposit and withdrawal transactions.
 import type { VersionedTransaction } from "@solana/web3.js";
+
+const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export interface PublicKeyLike {
   toString(): string;
@@ -13,6 +17,8 @@ export interface PhantomProvider {
   signMessage(message: Uint8Array): Promise<{ readonly signature: Uint8Array }>;
   /** Phantom answers the transaction signed, as its own copy of the class. */
   signTransaction(transaction: VersionedTransaction): Promise<{ serialize(): Uint8Array }>;
+  /** Phantom's own events: `accountChanged` with the new public key, and `disconnect`. */
+  on?(event: string, listener: (argument: unknown) => void): void;
 }
 
 declare global {
@@ -20,7 +26,6 @@ declare global {
     phantom?: { solana?: unknown };
   }
 }
-
 function isPublicKeyLike(value: unknown): value is PublicKeyLike {
   return typeof value === "object" && value !== null && "toString" in value && typeof value.toString === "function";
 }
@@ -33,18 +38,13 @@ function isPhantomProvider(value: unknown): value is PhantomProvider {
   return has("connect") && has("disconnect") && has("signMessage") && has("signTransaction");
 }
 
-/** Null when Phantom is not installed in this browser. */
-export function getPhantom(): PhantomProvider | null {
-  const injected: unknown = window.phantom?.solana;
+/** Null when Phantom did not inject its provider. */
+export function injectedPhantom(injected: unknown): PhantomProvider | null {
   return isPhantomProvider(injected) ? injected : null;
 }
 
-const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-
-/** Asks Phantom for an account and returns its address. The promise rejects when the reader dismisses the prompt or the address does not read. */
-export async function connectPhantom(provider: PhantomProvider): Promise<string> {
-  const { publicKey } = await provider.connect();
-  const address = isPublicKeyLike(publicKey) ? publicKey.toString() : "";
-  if (!BASE58_ADDRESS.test(address)) throw new Error("Phantom returned an address GeckoStrategy could not read.");
-  return address;
+/** The address a public key stands for, when it reads as a Solana one. Null otherwise. */
+export function publicKeyText(value: unknown): string | null {
+  const text = isPublicKeyLike(value) ? value.toString() : typeof value === "string" ? value : null;
+  return text !== null && BASE58_ADDRESS.test(text) ? text : null;
 }

@@ -675,3 +675,52 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
   .event { opacity: 1; transform: none; }
   .sage-wash { display: none !important; }
 }
+
+/* wallet: the header's connect control, its picker and account panel */
+.wb { position: relative; flex: none; }
+.wb-btn { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 13px; font-weight: 700; color: var(--ink); white-space: nowrap; transition: border-color .15s, background .15s, color .15s; }
+.wb-btn:hover:not(:disabled), .wb-btn[data-open="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+.wb-btn:disabled { opacity: .6; cursor: progress; }
+.wb-btn img, .wb-btn svg { flex: none; width: 16px; height: 16px; }
+.wb-bal { font-weight: 600; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.wb-pop { position: absolute; top: calc(100% + 8px); right: 0; z-index: 12; width: min(280px, calc(100vw - 32px)); display: grid; gap: 6px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(28, 27, 24, .14); }
+.wb-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 9px; background: transparent; font-size: 13.5px; font-weight: 700; color: var(--ink); text-align: left; transition: background .15s, color .15s; }
+.wb-row:hover { background: var(--well); }
+.wb-row:hover svg { color: var(--loss); }
+.wb-row img, .wb-row svg { flex: none; width: 18px; height: 18px; color: var(--ink-3); }
+.wb-addr { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--canvas); border: 1px solid var(--line); }
+.wb-addr code { flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.wb-note { font-size: 12.5px; line-height: 1.5; color: var(--ink-3); padding: 4px 10px; }
+.wb-links { display: grid; gap: 2px; padding: 0 4px 4px; }
+.wb-links a { font-size: 13.5px; font-weight: 700; color: var(--accent-ink); padding: 6px 8px; border-radius: 8px; }
+.wb-links a:hover { background: var(--accent-soft); }
+.wb-link { border: 0; background: transparent; padding: 0 4px; font-size: inherit; font-weight: 700; color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Jupiter drawer: the rehearsal's checklist, verdict and simulation */
+.jnote.ok { background: var(--gain-soft); color: var(--gain); }
+.jsteps { display: grid; gap: 8px; padding: 4px 0; }
+.jsteps li { display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 1.45; color: var(--ink-3); }
+.jsteps li[data-state="done"] { color: var(--ink); }
+.jsteps li[data-state="failed"] { color: var(--loss); }
+.jsteps .ind { flex: none; width: 16px; height: 16px; display: grid; place-items: center; margin-top: 1px; }
+.jsteps li[data-state="done"] .ind { color: var(--gain); }
+.jsteps li[data-state="active"] .ind { color: var(--accent); }
+.jsteps li[data-state="pending"] .ind::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.jsim { display: grid; gap: 10px; padding: 14px 16px; border-radius: 12px; background: var(--canvas); }
+.jsim h3 { font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.jsim.ok h3 { color: var(--gain); }
+.jsim.fail { background: var(--loss-soft); }
+.jsim.fail h3 { color: var(--loss); }
+.jsim p { font-size: 13.5px; line-height: 1.5; }
+.jsim .jerr { font: 12px/1.5 var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+.jsim .facts div:first-child { border-top: 0; }
+.jlogs summary { font-size: 12.5px; font-weight: 700; color: var(--ink-3); cursor: pointer; padding: 4px 0; }
+.jlogs pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font: 11.5px/1.5 var(--mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.jchg div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 6px 0; font-size: 13.5px; line-height: 1.4; }
+.jchg dt { color: var(--ink-3); }
+.jchg dd { display: grid; justify-items: end; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.jneg { color: var(--loss); }
+.jpos { color: var(--gain); }
+.jmock { align-self: flex-start; margin-top: auto; }
+.drawer:has(.jmock) .jbtns { margin-top: 0; }
+@media (max-width: 600px) { .wb-bal { display: none; } }

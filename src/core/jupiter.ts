@@ -7,6 +7,7 @@ import { z } from "zod";
  * and sign-in type, the auth mode) and forwards the rest. The server keeps no wallet state: the browser holds the
  * access token and sends it back as `Authorization: Bearer <accessToken>`.
  *
+ * GET  /api/jupiter/mode                                  -> { mode }, how this server handles orders
  * GET  /api/jupiter/price?ids=<mint>,<mint>              -> Prices, from Jupiter's Price API v3
  * POST /api/jupiter/auth/challenge      ChallengeRequest -> ChallengeResponse
  * POST /api/jupiter/auth/verify         VerifyRequest    -> Session
@@ -22,8 +23,9 @@ import { z } from "zod";
  * and exits leave slippage unset, so Jupiter applies its defaults (auto slippage for take profits and buys below,
  * 20% for stops).
  *
- * Every failure answers ProxyError. In mock mode every route answers 503 with code `mock` and nothing reaches
- * Jupiter, and the browser plays the order on its mock instead.
+ * Every failure answers ProxyError. The order routes exist in live mode only: in mock mode every other route answers
+ * 503 with code `mock` and nothing reaches Jupiter, and the browser plays the order on its mock instead; in rehearsal
+ * mode the order routes answer 503 with code `rehearsal`, and the browser simulates the signed deposit instead.
  */
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -31,11 +33,27 @@ export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 
 /**
- * Whether the server's proxy talks to the real Jupiter. `mock` is the default, so no run places real orders unless
- * JUPITER_MODE says `live`. The API key plays no part in the choice: in live mode it is optional.
+ * What the server's proxy does with an order. `mock` is the default, so no run places real orders unless JUPITER_MODE
+ * says otherwise; the API key plays no part in the choice: in live mode it is optional.
+ *
+ * - `live`: each call goes to Jupiter, and a signed deposit places its order.
+ * - `rehearsal`: sign-in, vault and deposit craft go to Jupiter, the wallet signs, and Solana simulates the signed
+ *   deposit. The order routes are closed, so no order can be placed.
+ * - `mock`: nothing reaches Jupiter.
  */
-export const JupiterModeSchema = z.enum(["mock", "live"]);
+export const JupiterModeSchema = z.enum(["live", "rehearsal", "mock"]);
 export type JupiterMode = z.infer<typeof JupiterModeSchema>;
+
+/** Reads JUPITER_MODE: unset or blank is `mock`, and anything else must name a mode. */
+export function jupiterModeOf(value: string | undefined): JupiterMode {
+  const mode = JupiterModeSchema.safeParse(value?.trim() || "mock");
+  if (!mode.success) throw new Error(`JUPITER_MODE must be one of ${JupiterModeSchema.options.join(", ")}; it is "${value}".`);
+  return mode.data;
+}
+
+/** What GET /mode answers. */
+export const JupiterModeResponseSchema = z.strictObject({ mode: JupiterModeSchema });
+export type JupiterModeResponse = z.infer<typeof JupiterModeResponseSchema>;
 
 export const AddressSchema = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 const Address = AddressSchema;
@@ -48,8 +66,12 @@ export const MIN_DCA_INTERVAL_SECONDS = 60;
 export const MAX_DCA_INTERVAL_SECONDS = 31_536_000;
 const SAME_MINT_MESSAGE = "inputMint and outputMint must be different";
 
+/**
+ * Every failure answers ProxyError. `rehearsal` is what the order routes answer on a rehearsal server, where no
+ * order can be placed.
+ */
 export const ProxyErrorSchema = z.object({
-  code: z.enum(["mock", "invalid_request", "upstream"]),
+  code: z.enum(["mock", "rehearsal", "invalid_request", "upstream"]),
   message: z.string(),
 });
 export type ProxyError = z.infer<typeof ProxyErrorSchema>;

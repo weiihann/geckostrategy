@@ -1,28 +1,29 @@
 /**
  * The "Trade on Jupiter" drawer: the Jupiter orders the tested rule becomes, with their sizes and prices, and the
- * signing flow. With the server in live mode it places the order through the server's proxy, signed in Phantom. On
- * demo data, or with the server in mock mode, the same flow plays on a mock Jupiter in the page and Phantom is never
- * called.
+ * signing flow. The server's mode picks the flow (mock.ts):
+ *
+ * - mock, on demo data or a server in mock mode: the flow plays on a mock Jupiter in the page and no wallet is called.
+ *   A visitor on a rehearsal server with no wallet can ask for the same mock.
+ * - rehearsal: the connected wallet signs Jupiter's challenge and, once the reader passed it, the deposit Jupiter
+ *   crafted. Solana then simulates the signed deposit, which is dropped. Nothing is placed or sent.
+ * - live: the order is placed through the server's proxy, signed by the connected wallet, and can be cancelled.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Orbit, Wallet, X } from "lucide-react";
-import type { OrderFamily, Session } from "../../../src/core/jupiter";
+import { AlertTriangle, Check, Orbit, X } from "lucide-react";
+import { SOL_MINT, USDC_MINT, type Crafted, type OrderFamily, type Session } from "../../../src/core/jupiter";
+import type { BalanceChange, SimulationOutcome } from "../../../src/core/solana";
 import type { RunResult } from "../../../src/core/result";
 import type { Size } from "../../../src/core/strategy";
 import { shortId } from "../../../src/core/format";
 import type { DataSource } from "../data/source";
-import { dollars } from "../text";
+import { MINUS, dollars, int } from "../text";
 import { cadence, dcaTotalText, levelText, orderKindText, sizeText, type JupiterOrder, type JupiterPlan } from "../jupiter/plan";
 import { EXPIRY_DAYS, JupiterFailure, cancel, jupiterApi, place, signIn, ticketCautions, ticketFor, triggerText, type JupiterApi, type Signer, type Steps } from "../jupiter/live";
-import { chooseFlow, type JupiterFlow } from "../jupiter/mock";
-import { connectPhantom, getPhantom } from "../phantom";
-
-/** Phantom connects for real when it is installed. */
-type WalletState =
-  | { readonly status: "none" }
-  | { readonly status: "connecting" }
-  | { readonly status: "connected"; readonly address: string }
-  | { readonly status: "error"; readonly message: string };
+import { chooseFlow, mockFlow, type JupiterFlow } from "../jupiter/mock";
+import { rehearse, simulateVia, type Simulate } from "../jupiter/rehearsal";
+import { signerOf, useWallet } from "../wallet";
+import { solText, usdcText } from "../wallet/amounts";
+import { WalletConnect } from "./WalletButton";
 
 interface PlacedOrder {
   readonly family: OrderFamily;
@@ -39,9 +40,10 @@ type Flow =
   | { readonly kind: "busy"; readonly step: string; readonly placed: PlacedOrder | null }
   | { readonly kind: "placed"; readonly placed: PlacedOrder }
   | { readonly kind: "cancelled"; readonly placed: PlacedOrder; readonly withdrawal: string }
+  | { readonly kind: "rehearsed"; readonly crafted: Crafted; readonly checked: string; readonly outcome: SimulationOutcome }
   | { readonly kind: "failed"; readonly message: string; readonly placed: PlacedOrder | null };
 
-/** Who the steps go to: the server's proxy and Phantom, or the mock and its wallet. */
+/** Who the steps go to: the server's proxy and the wallet, or the mock and its wallet. */
 interface Party {
   readonly api: JupiterApi;
   readonly signer: Signer;
@@ -57,8 +59,20 @@ interface Props {
 }
 
 const api = jupiterApi((url, init) => fetch(url, init));
+const simulate: Simulate = simulateVia((url, init) => fetch(url, init));
 const solscan = (tx: string) => `https://solscan.io/tx/${tx}`;
 const SIGN_IN_MARGIN_MS = 60_000;
+const SIGN_IN = "Signing in to Jupiter";
+
+/** The rehearsal's steps in the order the flow announces them, and how each reads in the checklist. */
+const REHEARSAL_STEPS: ReadonlyMap<string, string> = new Map([
+  [SIGN_IN, SIGN_IN],
+  ["Opening your Jupiter vault", "Opening your Jupiter vault"],
+  ["Preparing the deposit", "Preparing the deposit"],
+  ["Checking the deposit", "Checking the deposit"],
+  ["Approve the deposit", "Your wallet signs the deposit"],
+  ["Simulating on Solana", "Simulating on Solana"],
+]);
 
 /** The order's lines: what is bought, at which prices, for how much. */
 function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrder; readonly size: Size; readonly symbol: string; readonly nowUsd: number | null }) {
@@ -82,13 +96,98 @@ function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrd
   );
 }
 
+/** The rehearsal's steps, each ticked as it is announced, the one in flight turning, the one that failed marked. */
+function Checklist({ steps, run }: { readonly steps: readonly string[]; readonly run: Flow }) {
+  const current = run.kind === "busy" ? run.step : run.kind === "rehearsed" ? null : (steps.at(-1) ?? null);
+  const at = current === null ? REHEARSAL_STEPS.size : [...REHEARSAL_STEPS.keys()].indexOf(current);
+  return (
+    <ol className="jsteps" aria-label="Rehearsal steps" aria-live="polite">
+      {[...REHEARSAL_STEPS].map(([key, text], i) => {
+        const state = i < at ? "done" : i > at ? "pending" : run.kind === "failed" ? "failed" : "active";
+        return (
+          <li key={key} data-state={state}>
+            <span className="ind">
+              {state === "done" ? <Check size={13} strokeWidth={2.6} /> : state === "failed" ? <AlertTriangle size={13} /> : state === "active" ? <span className="spinner" /> : null}
+            </span>
+            <span>{text}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** An account's part in the order, as far as the crafted deposit names it. */
+function roleOf(address: string, wallet: string | null, crafted: Crafted): string {
+  if (address === wallet) return "Your wallet";
+  if (address === crafted.inputTokenAccount) return "The order's account in Jupiter's vault";
+  if (address === crafted.outputTokenAccount) return "The order's account for the token bought";
+  if (address === crafted.receiverAddress) return "Jupiter's vault";
+  return shortId(address);
+}
+
+/** One change as the lines it shows: each a signed amount, marked when the account loses. */
+function linesOf(change: BalanceChange): { readonly text: string; readonly negative: boolean }[] {
+  const signed = (units: bigint, text: string) => ({ text: `${units < 0n ? MINUS : "+"}${text}`, negative: units < 0n });
+  const lamports = BigInt(change.lamports);
+  const out = lamports === 0n ? [] : [signed(lamports, solText(lamports < 0n ? -lamports : lamports))];
+  if (change.token !== null) {
+    const units = BigInt(change.token.units);
+    const size = units < 0n ? -units : units;
+    const amount = change.token.mint === USDC_MINT ? usdcText(size) : change.token.mint === SOL_MINT ? solText(size) : `${size} units of ${shortId(change.token.mint)}`;
+    out.push(signed(units, amount));
+  }
+  return out;
+}
+
+/** What Solana said when it ran the signed deposit: why it would fail, or what it would change. */
+function Outcome({ outcome, wallet, crafted }: { readonly outcome: SimulationOutcome; readonly wallet: string | null; readonly crafted: Crafted }) {
+  const failed = outcome.result === "would_fail";
+  return (
+    <div className={failed ? "jsim fail" : "jsim ok"} role="status">
+      <h3>{failed ? "Would fail" : "Would succeed"}</h3>
+      {failed ? (
+        <p>{outcome.explanation}</p>
+      ) : (
+        <>
+          <p>Solana ran the signed deposit without landing it. This is what it would change.</p>
+          <dl className="jchg">
+            {outcome.changes.map((change) => (
+              <div key={change.address}>
+                <dt>{roleOf(change.address, wallet, crafted)}</dt>
+                <dd>
+                  {linesOf(change).map((line) => (
+                    <span key={line.text} className={line.negative ? "jneg" : "jpos"}>{line.text}</span>
+                  ))}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+      <dl className="facts">
+        {outcome.computeUnits > 0 && <div><dt>Compute units</dt><dd>{int(outcome.computeUnits)}</dd></div>}
+        {outcome.fee !== null && <div><dt>Network fee</dt><dd>{solText(BigInt(outcome.fee))}</dd></div>}
+      </dl>
+      {failed && <p className="jerr">Solana's error: {JSON.stringify(outcome.error)}</p>}
+      {outcome.logs.length > 0 && (
+        <details className="jlogs">
+          <summary>Solana's log</summary>
+          <pre>{outcome.logs.join("\n")}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const session = useRef<{ readonly address: string; readonly session: Session } | null>(null);
-  const [wallet, setWallet] = useState<WalletState>({ status: "none" });
+  const wallet = useWallet();
   const [chosen, setChosen] = useState<JupiterFlow | { readonly kind: "loading" }>({ kind: "loading" });
-  const [flow, setFlow] = useState<Flow>({ kind: "ready" });
-  const phantom = useMemo(getPhantom, []);
+  const [mockAsked, setMockAsked] = useState(false);
+  const [steps, setSteps] = useState<readonly string[]>([]);
+  const [run, setRun] = useState<Flow>({ kind: "ready" });
   const mint = result.token.address;
   const lastPrice = result.candles.at(-1)?.[4] ?? result.token.priceUsd;
 
@@ -109,36 +208,39 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
   }, [sourceKind, mint, lastPrice]);
 
   const sym = result.token.symbol;
-  const mock = chosen.kind === "mock" ? chosen : null;
-  const now = chosen.kind === "live" || chosen.kind === "mock" ? chosen.market : null;
+  const connected = wallet.status === "connected" ? wallet : null;
+  const signer = useMemo(() => (connected === null ? null : signerOf(connected.account)), [connected]);
+  // A rehearsal server lets a visitor with no wallet play the order on the mock instead, until a wallet connects.
+  let flow = chosen;
+  if (chosen.kind === "rehearsal" && mockAsked && connected === null) flow = mockFlow(mint, chosen.market, "server");
+  const mock = flow.kind === "mock" ? flow : null;
+  const rehearsal = flow.kind === "rehearsal";
+  const now = flow.kind === "live" || flow.kind === "rehearsal" || flow.kind === "mock" ? flow.market : null;
   const market = useMemo(() => (now ? { ...now, pool: result.token.pool } : null), [now, result.token.pool]);
   const ticket = useMemo(() => (market ? ticketFor(jupiter.order, jupiter.size, market, Date.now()) : null), [jupiter, market]);
   const liveCautions = useMemo(() => (ticket && market ? ticketCautions(ticket, jupiter.size, market) : []), [ticket, jupiter.size, market]);
   const cautions = [...jupiter.cautions, ...liveCautions];
-  const placed = flow.kind === "ready" ? null : flow.placed;
-  const busy = flow.kind === "busy";
+  const placed = run.kind === "ready" || run.kind === "rehearsed" ? null : run.placed;
+  const busy = run.kind === "busy";
   const party: Party | null = mock
     ? { api: mock.mock.api, signer: mock.mock.signer, address: mock.mock.address }
-    : chosen.kind === "live" && phantom !== null && wallet.status === "connected" ? { api, signer: phantom, address: wallet.address } : null;
+    : now !== null && connected !== null && signer !== null
+      ? { api, signer, address: connected.account.address }
+      : null;
 
-  const connect = async () => {
-    if (phantom === null) return;
-    setWallet({ status: "connecting" });
-    try {
-      const address = await connectPhantom(phantom);
-      setWallet({ status: "connected", address });
-    } catch (e) {
-      setWallet({ status: "error", message: e instanceof Error ? e.message : "Phantom could not connect." });
-    }
+  /** Records a step as it starts, for the busy line and the rehearsal's checklist. */
+  const announce = (placedOrder: PlacedOrder | null) => (step: string) => {
+    setSteps((done) => (done.includes(step) ? done : [...done, step]));
+    setRun({ kind: "busy", step, placed: placedOrder });
   };
 
   /** Signs in when there is no fresh session for this wallet, then runs the step with the access token. */
-  const withSession = async <T,>(p: Party, placed: PlacedOrder | null, step: (s: Steps) => Promise<T>): Promise<T> => {
-    const onStep = (text: string) => setFlow({ kind: "busy", step: text, placed });
+  const withSession = async <T,>(p: Party, placedOrder: PlacedOrder | null, step: (s: Steps) => Promise<T>): Promise<T> => {
+    const onStep = announce(placedOrder);
     const current = session.current;
     let token = current && current.address === p.address && Date.parse(current.session.expiresAt) - Date.now() > SIGN_IN_MARGIN_MS ? current.session.accessToken : null;
     if (token === null) {
-      onStep("Signing in to Jupiter");
+      onStep(SIGN_IN);
       const fresh = await signIn(p.api, p.signer, p.address);
       session.current = { address: p.address, session: fresh };
       token = fresh.accessToken;
@@ -146,36 +248,43 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
     return step({ ...p, token, onStep });
   };
 
-  const failed = (e: unknown, placed: PlacedOrder | null) => {
+  const failed = (e: unknown, placedOrder: PlacedOrder | null) => {
     // A lapsed or refused token signs in again on the next try.
     if (e instanceof JupiterFailure && e.status === 401) session.current = null;
-    setFlow({ kind: "failed", message: e instanceof Error ? e.message : "The order could not be placed.", placed });
+    setRun({ kind: "failed", message: e instanceof Error ? e.message : "The order could not be placed.", placed: placedOrder });
   };
 
   const sign = async () => {
     if (party === null || ticket === null) return;
+    setSteps([]);
     try {
+      if (rehearsal) {
+        const done = await withSession(party, null, (s) => rehearse(s, ticket, simulate));
+        setRun({ kind: "rehearsed", crafted: done.crafted, checked: done.checked, outcome: done.outcome });
+        return;
+      }
       const done = await withSession(party, null, (s) =>
         place(s, ticket).then((p) => ({ family: ticket.family, id: p.id, deposit: p.txSignature, confirming: p.depositConfirmed === false, mint: ticket.order.inputMint })),
       );
-      setFlow({ kind: "placed", placed: done });
+      setRun({ kind: "placed", placed: done });
     } catch (e) {
       failed(e, null);
     }
   };
 
-  const cancelOrder = async (placed: PlacedOrder) => {
+  const cancelOrder = async (placedOrder: PlacedOrder) => {
     if (party === null) return;
     try {
-      const done = await withSession(party, placed, (s) => cancel(s, placed.family, placed.id, placed.mint));
-      setFlow({ kind: "cancelled", placed, withdrawal: done.txSignature });
+      const done = await withSession(party, placedOrder, (s) => cancel(s, placedOrder.family, placedOrder.id, placedOrder.mint));
+      setRun({ kind: "cancelled", placed: placedOrder, withdrawal: done.txSignature });
     } catch (e) {
-      failed(e, placed);
+      failed(e, placedOrder);
     }
   };
 
-  const canSign = party !== null && ticket !== null && cautions.length === 0 && !busy && placed === null;
-  const failure = wallet.status === "error" && mock === null ? wallet.message : flow.kind === "failed" ? flow.message : null;
+  const rehearsed = run.kind === "rehearsed";
+  const canSign = party !== null && ticket !== null && cautions.length === 0 && !busy && placed === null && !rehearsed;
+  const failure = wallet.status === "error" && mock === null ? wallet.message : run.kind === "failed" ? run.message : null;
 
   return (
     <>
@@ -186,7 +295,8 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
           <button type="button" className="dclose" onClick={onClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
         </div>
         {mock && <p className="jnote" role="status">Mock order. Nothing is sent to Jupiter or your wallet.</p>}
-        {chosen.kind === "live" && <p className="jnote warn" role="status"><AlertTriangle size={15} />This is a real order on Solana mainnet. Signing sends real money from your wallet.</p>}
+        {rehearsal && <p className="jnote" role="status">Rehearsal. Your wallet signs the real deposit and Solana simulates it. Nothing is sent.</p>}
+        {flow.kind === "live" && <p className="jnote warn" role="status"><AlertTriangle size={15} />This is a real order on Solana mainnet. Signing sends real money from your wallet.</p>}
         <section className="jorder">
           <div className="eyebrow">{orderKindText(jupiter.order)}</div>
           <OrderRows order={jupiter.order} size={jupiter.size} symbol={sym} nowUsd={now ? now.tokenUsd : null} />
@@ -201,9 +311,23 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
           {jupiter.leftOut.length > 0 && <div><dt>Left out</dt><dd>{jupiter.leftOut.join(", ")}</dd></div>}
         </dl>
         {cautions.map((c) => (<p key={c} className="jnote warn"><AlertTriangle size={15} />{c}</p>))}
-        {chosen.kind === "loading" && <p className="jstate" role="status"><span className="spinner" /><span>Asking Jupiter for a price</span></p>}
-        {chosen.kind === "blocked" && <p className="jnote warn" role="status"><AlertTriangle size={15} />{chosen.message}</p>}
-        {busy && <p className="jstate" role="status"><span className="spinner" /><span>{flow.step}…</span></p>}
+        {flow.kind === "loading" && <p className="jstate" role="status"><span className="spinner" /><span>Asking Jupiter for a price</span></p>}
+        {flow.kind === "blocked" && <p className="jnote warn" role="status"><AlertTriangle size={15} />{flow.message}</p>}
+        {rehearsal && steps.length > 0 && <Checklist steps={steps} run={run} />}
+        {rehearsed && (
+          <>
+            <p className="jnote ok" role="status"><Check size={15} />{run.checked}</p>
+            <Outcome outcome={run.outcome} wallet={connected === null ? null : connected.account.address} crafted={run.crafted} />
+            <div className="signed">
+              <div className="ok-line">
+                <Check size={14} />
+                <span>Simulated, then discarded. Nothing was sent to Solana or placed on Jupiter.</span>
+              </div>
+              <button type="button" className="btn" onClick={() => { setSteps([]); setRun({ kind: "ready" }); }}>Rehearse again</button>
+            </div>
+          </>
+        )}
+        {busy && !rehearsal && <p className="jstate" role="status"><span className="spinner" /><span>{run.step}…</span></p>}
         {placed && (
           <div className="signed">
             <div className="ok-line">
@@ -212,30 +336,29 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
                 ? <span>Mock order {placed.id} signed. Nothing was sent.</span>
                 : <span>{placed.confirming ? `Order ${shortId(placed.id)} is placed. Its deposit is still confirming.` : `Order ${shortId(placed.id)} is live on Jupiter.`} <a href={placed.family === "dca" ? "https://jup.ag/recurring" : "https://jup.ag/limit"} target="_blank" rel="noreferrer">See it on jup.ag</a> · <a href={solscan(placed.deposit)} target="_blank" rel="noreferrer">Deposit on Solscan</a></span>}
             </div>
-            {flow.kind === "cancelled"
+            {run.kind === "cancelled"
               ? (
                 <div className="ok-line">
                   <Check size={14} />
-                  {mock ? <span>Mock order cancelled.</span> : <span>Cancelled. The vault returned the rest to your wallet. <a href={solscan(flow.withdrawal)} target="_blank" rel="noreferrer">Withdrawal on Solscan</a></span>}
+                  {mock ? <span>Mock order cancelled.</span> : <span>Cancelled. The vault returned the rest to your wallet. <a href={solscan(run.withdrawal)} target="_blank" rel="noreferrer">Withdrawal on Solscan</a></span>}
                 </div>
               )
-              : <button type="button" className="btn" disabled={busy} onClick={() => void cancelOrder(placed)}>{mock ? "Cancel mock order" : "Cancel order"}</button>}
+              : <button type="button" className="btn" disabled={busy} onClick={() => void cancelOrder(placed)}>Cancel {mock ? "mock " : ""}order</button>}
           </div>
+        )}
+        {rehearsal && connected === null && !mockAsked && (
+          <button type="button" className="btn quiet jmock" onClick={() => setMockAsked(true)}>Try with a mock wallet</button>
         )}
         <div className="jbtns">
           {mock ? (
             <span className="jstate"><Orbit size={14} /><span>Mock wallet</span></span>
-          ) : phantom === null ? (
-            <a className="btn" href="https://phantom.app/download" target="_blank" rel="noreferrer"><Wallet size={15} />Get Phantom</a>
-          ) : wallet.status === "connected" ? (
-            <span className="jstate ok"><Check size={14} /><span>Phantom · {shortId(wallet.address)}</span></span>
+          ) : connected !== null ? (
+            <span className="jstate ok"><Check size={14} /><span>{connected.wallet.name} · {shortId(connected.account.address)}</span></span>
           ) : (
-            <button type="button" className="btn" onClick={() => void connect()} disabled={wallet.status === "connecting"}>
-              <Wallet size={15} />{wallet.status === "connecting" ? "Waiting for Phantom" : "Connect Phantom"}
-            </button>
+            <WalletConnect className="btn" />
           )}
           <button type="button" className="btn primary" disabled={!canSign} onClick={() => void sign()}>
-            {placed ? (mock ? "Mock order placed" : "Order placed") : mock ? "Sign mock order" : "Sign and place"}
+            {placed ? (mock ? "Mock order placed" : "Order placed") : rehearsed ? "Rehearsed, not sent" : rehearsal ? "Sign and simulate" : mock ? "Sign mock order" : "Sign and place"}
           </button>
         </div>
         {failure !== null && <p className="tweakerr" role="alert">{failure}</p>}
