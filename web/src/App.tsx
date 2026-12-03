@@ -4,6 +4,7 @@ import type { RunError, TokenCandidate } from "../../src/core/result";
 import type { Defaulted, Script } from "../../src/core/strategy";
 import { setValue } from "../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../src/script/examples";
+import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
 import type { DataSource } from "./data/source";
 import { phaseOf, routeOf, useLab, type Phase, type Tested } from "./useLab";
 import { labUrl, readLabUrl, restoreLabUrl } from "./labUrl";
@@ -21,8 +22,10 @@ import { WhatIfGrid } from "./components/WhatIfGrid";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 import { JupiterDrawer } from "./components/JupiterDrawer";
+import { SageDisclosure, SageNoMatch, SageStreamCard, type SageStage } from "./components/SagePanel";
 
 const PLACEHOLDER = "What trading idea should we test?";
+const SAGE_PLACEHOLDER = "Describe any strategy in plain language...";
 const MISSING_NOTICE = "That run is no longer available and was removed from history.";
 const DEMO_NOTE = "The demo runs the real engine in this browser on CoinGecko candles bundled at build time, for a fixed set of tokens.";
 const SEARCH_DEBOUNCE_MS = 400;
@@ -58,12 +61,14 @@ const ERROR_COPY: Record<RunError["code"], (e: RunError) => string> = {
 function Header({
   kind,
   home,
+  sageMode,
   sidebarOpen,
   onToggleSidebar,
   onNew,
 }: {
   kind: "demo" | "live";
   home: boolean;
+  sageMode: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onNew: () => void;
@@ -93,6 +98,7 @@ function Header({
         </a>
       )}
       <span className="top-r">
+        {sageMode && <span className="sage-demo-tag" title="Sage replays programs prepared in advance. Connect your AI agent to write any idea.">Demo · Sage</span>}
         {kind === "demo" && <span className="badge demo" title={DEMO_NOTE}>Demo data</span>}
       </span>
     </header>
@@ -135,6 +141,23 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarPref);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
+  const [sageMode, setSageMode] = useState(false);
+  const [sageStage, setSageStage] = useState<SageStage>({ kind: "idle" });
+  const [sageWash, setSageWash] = useState<{ active: boolean; x: number; y: number; entering: boolean }>({
+    active: false,
+    x: 720,
+    y: 450,
+    entering: true,
+  });
+  const sageTimers = useRef<number[]>([]);
+  const washRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = washRef.current;
+    if (!el) return;
+    el.style.setProperty("--sage-x", `${sageWash.x}px`);
+    el.style.setProperty("--sage-y", `${sageWash.y}px`);
+  }, [sageWash.x, sageWash.y]);
   const openToken = useRef(0);
   const exampleIndex = useRef(0);
 
@@ -174,14 +197,97 @@ export function App({ source, restored, missingRunId = null }: Props) {
     if (home || candidates.status !== "ready") return;
     if (!candidates.data.some((k) => k.pool.address === lab.pool)) lab.setPool(candidates.data[0]?.pool.address ?? null);
   }, [home, candidates, lab]);
+  const clearSageTimers = useCallback(() => {
+    for (const id of sageTimers.current) window.clearTimeout(id);
+    sageTimers.current = [];
+  }, []);
+
+  const startSageIdea = useCallback(
+    (idea: SageIdea, prompt: string) => {
+      clearSageTimers();
+      openToken.current += 1;
+      setOpeningId(null);
+      setNotice(null);
+      lab.setText(prompt);
+      const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) {
+        setSageStage({ kind: "idle" });
+        void lab.runScript({ text: prompt, script: idea.script, defaulted: [] }, null);
+        return;
+      }
+      setSageStage({ kind: "thinking", idea, prompt });
+      const total = idea.script.source.length;
+      const t1 = window.setTimeout(() => {
+        let shownChars = 0;
+        const step = Math.max(12, Math.ceil(total / 24));
+        const tick = () => {
+          shownChars = Math.min(total, shownChars + step);
+          setSageStage({ kind: "writing", idea, prompt, shownChars });
+          if (shownChars < total) {
+            sageTimers.current.push(window.setTimeout(tick, 38));
+          } else {
+            sageTimers.current.push(
+              window.setTimeout(() => {
+                setSageStage({ kind: "idle" });
+                void lab.runScript({ text: prompt, script: idea.script, defaulted: [] }, null);
+              }, 220),
+            );
+          }
+        };
+        tick();
+      }, 520);
+      sageTimers.current.push(t1);
+    },
+    [clearSageTimers, lab],
+  );
+
+  const onToggleSage = useCallback(
+    (origin: { x: number; y: number }) => {
+      clearSageTimers();
+      setSageStage({ kind: "idle" });
+      const entering = !sageMode;
+      const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) {
+        setSageMode(entering);
+        return;
+      }
+      setSageWash({ active: true, x: origin.x, y: origin.y, entering });
+      sageTimers.current.push(
+        window.setTimeout(() => {
+          setSageMode(entering);
+        }, 220),
+      );
+      sageTimers.current.push(
+        window.setTimeout(() => {
+          setSageWash((w) => ({ ...w, active: false }));
+        }, 660),
+      );
+    },
+    [clearSageTimers, sageMode],
+  );
+
+  useEffect(() => clearSageTimers, [clearSageTimers]);
 
   const pool = lab.pool;
   const canPlan = route.kind === "plan" && (home || pool !== null || candidates.status === "loading");
-  const canRun = shown !== null || canPlan;
+  const sageBusy = sageStage.kind === "thinking" || sageStage.kind === "writing";
+  const canRun = sageMode ? lab.text.trim() !== "" && !sageBusy : shown !== null || canPlan;
   const askAgent =
-    shown === null && lab.text.trim() !== "" && route.kind === "wait" && (parsed.refusals.length > 0 || parsed.unread.length > 0);
+    !sageMode && shown === null && lab.text.trim() !== "" && route.kind === "wait" && (parsed.refusals.length > 0 || parsed.unread.length > 0);
 
   const runNow = useCallback(() => {
+    if (sageMode) {
+      const prompt = lab.text.trim();
+      if (!prompt) return;
+      const matched = matchSagePrompt(prompt);
+      if (!matched) {
+        clearSageTimers();
+        setSageStage({ kind: "nomatch", prompt });
+        return;
+      }
+      startSageIdea(matched, prompt);
+      return;
+    }
     openToken.current += 1;
     setOpeningId(null);
     setNotice(null);
@@ -190,7 +296,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
       return;
     }
     if (route.kind === "plan") void lab.runSentence(lab.text, home ? null : pool);
-  }, [shown, route, lab, pool, home]);
+  }, [sageMode, clearSageTimers, startSageIdea, shown, route, lab, pool, home]);
 
   const examples = useMemo(
     () => [
@@ -349,7 +455,18 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const activeId = lab.current?.result.id ?? null;
 
   return (
-    <div className="shell" data-phase={phase} data-sidebar={sidebarOpen ? "open" : "closed"}>
+    <div
+      className="shell"
+      data-phase={phase}
+      data-sidebar={sidebarOpen ? "open" : "closed"}
+      data-sage={sageMode ? "on" : "off"}
+    >
+      <div
+        ref={washRef}
+        className={sageWash.active ? "sage-wash active" : "sage-wash"}
+        data-entering={sageWash.entering ? "true" : "false"}
+        aria-hidden="true"
+      />
       <Sidebar
         entries={entries}
         activeId={activeId}
@@ -364,6 +481,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
         <Header
           kind={source.kind}
           home={home}
+          sageMode={sageMode}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}
           onNew={onNewStrategy}
@@ -391,12 +509,26 @@ export function App({ source, restored, missingRunId = null }: Props) {
               canRun={canRun}
               askAgent={askAgent}
               plain={shown !== null}
+              sageMode={sageMode}
+              onToggleSage={onToggleSage}
               hero={home}
-              placeholder={PLACEHOLDER}
-              onChange={lab.setText}
+              placeholder={sageMode ? SAGE_PLACEHOLDER : PLACEHOLDER}
+              onChange={(next) => {
+                if (sageStage.kind === "nomatch") setSageStage({ kind: "idle" });
+                lab.setText(next);
+              }}
               onRun={runNow}
             />
-            {home && (
+            {sageMode && (sageStage.kind === "thinking" || sageStage.kind === "writing") && (
+              <SageStreamCard stage={sageStage} />
+            )}
+            {sageMode && sageStage.kind === "nomatch" && (
+              <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />
+            )}
+            {sageMode && home && sageStage.kind === "idle" && (
+              <SageDisclosure onPick={(idea) => startSageIdea(idea, idea.prompt)} />
+            )}
+            {!sageMode && home && (
               <div className="home-links">
                 <button type="button" className="home-link" onClick={onSeeExample}>
                   See an example

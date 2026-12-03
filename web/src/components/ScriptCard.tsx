@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { ChevronRight, Code2, FlaskConical, Sparkles } from "lucide-react";
+import { ChevronRight, Code2, FlaskConical, Leaf, Sparkles } from "lucide-react";
 import type { TokenCandidate } from "../../../src/core/result";
 import type { Defaulted, Period, Script } from "../../../src/core/strategy";
 import { EXAMPLE_SCRIPTS } from "../../../src/script/examples";
+import { SAGE_IDEAS } from "../../../src/script/sage";
 import { PERIOD_CHOICES, periodShort, readSize, sizeShort } from "../describe";
 import type { Resource } from "../useResource";
 import type { ShownScript } from "../useLab";
@@ -79,13 +80,14 @@ interface Props {
 
 export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onChange }: Props) {
   const { script, defaulted } = shown;
-  const example = EXAMPLE_SCRIPTS.some((e) => e.script.source === script.source);
+  const sage = SAGE_IDEAS.some((e) => e.script.source === script.source);
+  const example = !sage && EXAMPLE_SCRIPTS.some((e) => e.script.source === script.source);
   return (
     <section className={compact ? "card script-card compact" : "card script-card"} aria-label="The script I'll test">
       <h2 className="eyebrow">{tested ? "What I tested" : "What I'll test"}</h2>
-      <p className={example ? "origin example" : "origin"}>
-        {example ? <FlaskConical size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-        {example ? "Example script" : "Written by Claude"}
+      <p className={sage ? "origin sage" : example ? "origin example" : "origin"}>
+        {sage ? <Leaf size={14} aria-hidden="true" /> : example ? <FlaskConical size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+        {sage ? "Sage demo, prepared in advance" : example ? "Example script" : "Written by Claude"}
       </p>
       <TokenBlock
         token={script.token}
@@ -115,7 +117,7 @@ export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind
       </div>
       {script.assumptions.length > 0 && (
         <div className="assumed">
-          <div className="assumed-h">{example ? "Choices the script makes" : "Choices Claude made for you"}</div>
+          <div className="assumed-h">{sage ? "Choices made for you" : example ? "Choices the script makes" : "Choices Claude made for you"}</div>
           <ul>{script.assumptions.map((a, i) => (<li key={i}>{a}</li>))}</ul>
         </div>
       )}
