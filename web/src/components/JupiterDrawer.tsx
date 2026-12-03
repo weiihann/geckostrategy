@@ -8,7 +8,7 @@
  *   crafted. Solana then simulates the signed deposit, which is dropped. Nothing is placed or sent.
  * - live: the order is placed through the server's proxy, signed by the connected wallet, and can be cancelled.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Orbit, X } from "lucide-react";
 import { SOL_MINT, USDC_MINT, type Crafted, type OrderFamily, type Session } from "../../../src/core/jupiter";
 import type { BalanceChange, SimulationOutcome } from "../../../src/core/solana";
@@ -63,6 +63,8 @@ const simulate: Simulate = simulateVia((url, init) => fetch(url, init));
 const solscan = (tx: string) => `https://solscan.io/tx/${tx}`;
 const SIGN_IN_MARGIN_MS = 60_000;
 const SIGN_IN = "Signing in to Jupiter";
+const DRAWER_TRANSITION_MS = 240;
+const FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 
 /** The rehearsal's steps in the order the flow announces them, and how each reads in the checklist. */
 const REHEARSAL_STEPS: ReadonlyMap<string, string> = new Map([
@@ -71,8 +73,15 @@ const REHEARSAL_STEPS: ReadonlyMap<string, string> = new Map([
   ["Preparing the deposit", "Preparing the deposit"],
   ["Checking the deposit", "Checking the deposit"],
   ["Approve the deposit", "Your wallet signs the deposit"],
-  ["Simulating on Solana", "Simulating on Solana"],
+  ["Simulating on Solana", "Simulating the deposit on Solana"],
 ]);
+
+function triggerLaterLine(order: JupiterOrder): string {
+  if (order.kind === "dca") {
+    return `The ${order.rounds} recurring buys every ${cadence(order.everyHours)} happen later on Jupiter's schedule. Nothing can simulate those ahead of time.`;
+  }
+  return `The buy at ${dollars(order.entry.usd)} happens later, when Jupiter sees the price cross. Nothing can simulate that ahead of time.`;
+}
 
 /** The order's lines: what is bought, at which prices, for how much. */
 function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrder; readonly size: Size; readonly symbol: string; readonly nowUsd: number | null }) {
@@ -96,11 +105,11 @@ function OrderRows({ order, size, symbol, nowUsd }: { readonly order: JupiterOrd
   );
 }
 
-/** The rehearsal's steps, each ticked as it is announced, the one in flight turning, the one that failed marked. */
+/** The rehearsal's steps, each ticked as it is announced; collapses to one expandable line once finished. */
 function Checklist({ steps, run }: { readonly steps: readonly string[]; readonly run: Flow }) {
   const current = run.kind === "busy" ? run.step : run.kind === "rehearsed" ? null : (steps.at(-1) ?? null);
   const at = current === null ? REHEARSAL_STEPS.size : [...REHEARSAL_STEPS.keys()].indexOf(current);
-  return (
+  const list = (
     <ol className="jsteps" aria-label="Rehearsal steps" aria-live="polite">
       {[...REHEARSAL_STEPS].map(([key, text], i) => {
         const state = i < at ? "done" : i > at ? "pending" : run.kind === "failed" ? "failed" : "active";
@@ -115,6 +124,18 @@ function Checklist({ steps, run }: { readonly steps: readonly string[]; readonly
       })}
     </ol>
   );
+  if (run.kind === "rehearsed") {
+    return (
+      <details className="jsteps-done">
+        <summary>
+          <Check size={14} strokeWidth={2.6} aria-hidden="true" />
+          <span>{REHEARSAL_STEPS.size} of {REHEARSAL_STEPS.size} rehearsal steps completed</span>
+        </summary>
+        {list}
+      </details>
+    );
+  }
+  return list;
 }
 
 /** An account's part in the order, as far as the crafted deposit names it. */
@@ -141,7 +162,17 @@ function linesOf(change: BalanceChange): { readonly text: string; readonly negat
 }
 
 /** What Solana said when it ran the signed deposit: why it would fail, or what it would change. */
-function Outcome({ outcome, wallet, crafted }: { readonly outcome: SimulationOutcome; readonly wallet: string | null; readonly crafted: Crafted }) {
+function Outcome({
+  outcome,
+  wallet,
+  crafted,
+  order,
+}: {
+  readonly outcome: SimulationOutcome;
+  readonly wallet: string | null;
+  readonly crafted: Crafted;
+  readonly order: JupiterOrder;
+}) {
   const failed = outcome.result === "would_fail";
   return (
     <div className={failed ? "jsim fail" : "jsim ok"} role="status">
@@ -150,7 +181,7 @@ function Outcome({ outcome, wallet, crafted }: { readonly outcome: SimulationOut
         <p>{outcome.explanation}</p>
       ) : (
         <>
-          <p>Solana ran the signed deposit without landing it. This is what it would change.</p>
+          <p>What this deposit would change.</p>
           <dl className="jchg">
             {outcome.changes.map((change) => (
               <div key={change.address}>
@@ -165,11 +196,17 @@ function Outcome({ outcome, wallet, crafted }: { readonly outcome: SimulationOut
           </dl>
         </>
       )}
+      <p className="jtrigger-note">{triggerLaterLine(order)}</p>
       <dl className="facts">
         {outcome.computeUnits > 0 && <div><dt>Compute units</dt><dd>{int(outcome.computeUnits)}</dd></div>}
         {outcome.fee !== null && <div><dt>Network fee</dt><dd>{solText(BigInt(outcome.fee))}</dd></div>}
       </dl>
-      {failed && <p className="jerr">Solana's error: {JSON.stringify(outcome.error)}</p>}
+      {failed && (
+        <details className="jlogs">
+          <summary>Solana error details</summary>
+          <pre>{JSON.stringify(outcome.error, null, 2)}</pre>
+        </details>
+      )}
       {outcome.logs.length > 0 && (
         <details className="jlogs">
           <summary>Solana's log</summary>
@@ -181,9 +218,14 @@ function Outcome({ outcome, wallet, crafted }: { readonly outcome: SimulationOut
 }
 
 export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
+  const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const closing = useRef(false);
+  const closeTimer = useRef<number | null>(null);
   const session = useRef<{ readonly address: string; readonly session: Session } | null>(null);
   const wallet = useWallet();
+  const [open, setOpen] = useState(false);
+  const [flowAttempt, setFlowAttempt] = useState(0);
   const [chosen, setChosen] = useState<JupiterFlow | { readonly kind: "loading" }>({ kind: "loading" });
   const [mockAsked, setMockAsked] = useState(false);
   const [steps, setSteps] = useState<readonly string[]>([]);
@@ -191,22 +233,73 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
   const mint = result.token.address;
   const lastPrice = result.candles.at(-1)?.[4] ?? result.token.priceUsd;
 
-  useEffect(() => { closeRef.current?.focus(); }, []);
+  const handleClose = useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    setOpen(false);
+    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      onClose();
+      return;
+    }
+    closeTimer.current = window.setTimeout(onClose, DRAWER_TRANSITION_MS);
+  }, [onClose]);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = requestAnimationFrame(() => setOpen(true));
+    closeRef.current?.focus();
+    return () => {
+      cancelAnimationFrame(raf);
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+      previousFocus?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        handleClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const drawer = drawerRef.current;
+      if (!drawer) return;
+      const focusables = Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+      );
+      if (focusables.length === 0) {
+        e.preventDefault();
+        drawer.focus();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !(active instanceof Node) || !drawer.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !(active instanceof Node) || !drawer.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [handleClose]);
+
   useEffect(() => {
     if (lastPrice === null) {
       setChosen({ kind: "blocked", message: "This run has no price to place the order from." });
       return;
     }
     let stale = false;
+    setChosen({ kind: "loading" });
     void chooseFlow({ sourceKind, api, mint, lastPrice }).then((f) => { if (!stale) setChosen(f); });
     return () => { stale = true; };
-  }, [sourceKind, mint, lastPrice]);
-
+  }, [sourceKind, mint, lastPrice, flowAttempt]);
   const sym = result.token.symbol;
   const connected = wallet.status === "connected" ? wallet : null;
   const signer = useMemo(() => (connected === null ? null : signerOf(connected.account)), [connected]);
@@ -284,23 +377,56 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
 
   const rehearsed = run.kind === "rehearsed";
   const canSign = party !== null && ticket !== null && cautions.length === 0 && !busy && placed === null && !rehearsed;
-  const failure = wallet.status === "error" && mock === null ? wallet.message : run.kind === "failed" ? run.message : null;
+  const walletFailed = wallet.status === "error" && mock === null;
+  const failure = walletFailed ? wallet.message : run.kind === "failed" ? run.message : null;
+  const leftOutText = jupiter.leftOut.length > 0 ? jupiter.leftOut.join(", ") : null;
+
+  const retryFailure = () => {
+    if (walletFailed) {
+      void wallet.connect();
+      return;
+    }
+    if (run.kind === "failed" && run.placed !== null) {
+      void cancelOrder(run.placed);
+      return;
+    }
+    void sign();
+  };
 
   return (
     <>
-      <div className="scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="jtitle">
+      <div className="scrim" data-open={open ? "true" : "false"} onClick={handleClose} aria-hidden="true" />
+      <aside
+        ref={drawerRef}
+        className="drawer"
+        data-open={open ? "true" : "false"}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="jtitle"
+        tabIndex={-1}
+      >
         <div className="dhead">
-          <h2 id="jtitle">Trade on Jupiter</h2>
-          <button type="button" className="dclose" onClick={onClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
+          <div className="dhead-title">
+            <h2 id="jtitle">Trade on Jupiter</h2>
+            {rehearsal && <span className="jbadge" title="Your wallet signs the real deposit and Solana simulates it. Nothing is sent.">Rehearsal · nothing sent</span>}
+            {mock && <span className="jbadge" title="Mock order in this page. Nothing is sent to Jupiter or your wallet.">Mock · nothing sent</span>}
+          </div>
+          <button type="button" className="dclose" onClick={handleClose} aria-label="Close" ref={closeRef}><X size={15} /></button>
         </div>
-        {mock && <p className="jnote" role="status">Mock order. Nothing is sent to Jupiter or your wallet.</p>}
-        {rehearsal && <p className="jnote" role="status">Rehearsal. Your wallet signs the real deposit and Solana simulates it. Nothing is sent.</p>}
         {flow.kind === "live" && <p className="jnote warn" role="status"><AlertTriangle size={15} />This is a real order on Solana mainnet. Signing sends real money from your wallet.</p>}
         <section className="jorder">
           <div className="eyebrow">{orderKindText(jupiter.order)}</div>
           <OrderRows order={jupiter.order} size={jupiter.size} symbol={sym} nowUsd={now ? now.tokenUsd : null} />
         </section>
+        {leftOutText !== null && (
+          <div className="jcallout" role="note">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <div>
+              <b>Left out of this order</b>
+              <p>{leftOutText[0]!.toUpperCase() + leftOutText.slice(1)}.</p>
+            </div>
+          </div>
+        )}
         <dl className="facts">
           <div><dt>Size</dt><dd>{sizeText(jupiter.size)}</dd></div>
           {ticket?.family === "price" && "slippageBps" in ticket.order && ticket.order.slippageBps !== undefined && (
@@ -308,23 +434,28 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
           )}
           {jupiter.order.kind !== "dca" && <div><dt>Expires</dt><dd>{EXPIRY_DAYS} days after you sign</dd></div>}
           {!mock && <div><dt>Network</dt><dd>Solana mainnet</dd></div>}
-          {jupiter.leftOut.length > 0 && <div><dt>Left out</dt><dd>{jupiter.leftOut.join(", ")}</dd></div>}
         </dl>
         {cautions.map((c) => (<p key={c} className="jnote warn"><AlertTriangle size={15} />{c}</p>))}
         {flow.kind === "loading" && <p className="jstate" role="status"><span className="spinner" /><span>Asking Jupiter for a price</span></p>}
-        {flow.kind === "blocked" && <p className="jnote warn" role="status"><AlertTriangle size={15} />{flow.message}</p>}
+        {flow.kind === "blocked" && (
+          <div className="jnote warn jblocked" role="status">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{flow.message}</span>
+            {lastPrice !== null && (
+              <button type="button" className="jretry" onClick={() => setFlowAttempt((n) => n + 1)}>Retry</button>
+            )}
+          </div>
+        )}
         {rehearsal && steps.length > 0 && <Checklist steps={steps} run={run} />}
         {rehearsed && (
           <>
             <p className="jnote ok" role="status"><Check size={15} />{run.checked}</p>
-            <Outcome outcome={run.outcome} wallet={connected === null ? null : connected.account.address} crafted={run.crafted} />
-            <div className="signed">
-              <div className="ok-line">
-                <Check size={14} />
-                <span>Simulated, then discarded. Nothing was sent to Solana or placed on Jupiter.</span>
-              </div>
-              <button type="button" className="btn" onClick={() => { setSteps([]); setRun({ kind: "ready" }); }}>Rehearse again</button>
-            </div>
+            <Outcome
+              outcome={run.outcome}
+              wallet={connected === null ? null : connected.account.address}
+              crafted={run.crafted}
+              order={jupiter.order}
+            />
           </>
         )}
         {busy && !rehearsal && <p className="jstate" role="status"><span className="spinner" /><span>{run.step}…</span></p>}
@@ -333,7 +464,7 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
             <div className="ok-line">
               <Check size={14} />
               {mock
-                ? <span>Mock order {placed.id} signed. Nothing was sent.</span>
+                ? <span>Mock order {placed.id} signed.</span>
                 : <span>{placed.confirming ? `Order ${shortId(placed.id)} is placed. Its deposit is still confirming.` : `Order ${shortId(placed.id)} is live on Jupiter.`} <a href={placed.family === "dca" ? "https://jup.ag/recurring" : "https://jup.ag/limit"} target="_blank" rel="noreferrer">See it on jup.ag</a> · <a href={solscan(placed.deposit)} target="_blank" rel="noreferrer">Deposit on Solscan</a></span>}
             </div>
             {run.kind === "cancelled"
@@ -346,22 +477,37 @@ export function JupiterDrawer({ result, jupiter, sourceKind, onClose }: Props) {
               : <button type="button" className="btn" disabled={busy} onClick={() => void cancelOrder(placed)}>Cancel {mock ? "mock " : ""}order</button>}
           </div>
         )}
-        {rehearsal && connected === null && !mockAsked && (
-          <button type="button" className="btn quiet jmock" onClick={() => setMockAsked(true)}>Try with a mock wallet</button>
-        )}
-        <div className="jbtns">
-          {mock ? (
-            <span className="jstate"><Orbit size={14} /><span>Mock wallet</span></span>
-          ) : connected !== null ? (
-            <span className="jstate ok"><Check size={14} /><span>{connected.wallet.name} · {shortId(connected.account.address)}</span></span>
-          ) : (
-            <WalletConnect className="btn" />
+        <div className="dfoot">
+          {failure !== null && (
+            <div className="jfail" role="alert">
+              <p className="tweakerr">{failure}</p>
+              {!busy && (walletFailed || run.kind === "failed") && (
+                <button type="button" className="jretry" onClick={retryFailure}>Retry</button>
+              )}
+            </div>
           )}
-          <button type="button" className="btn primary" disabled={!canSign} onClick={() => void sign()}>
-            {placed ? (mock ? "Mock order placed" : "Order placed") : rehearsed ? "Rehearsed, not sent" : rehearsal ? "Sign and simulate" : mock ? "Sign mock order" : "Sign and place"}
-          </button>
+          {rehearsal && connected === null && !mockAsked && (
+            <button type="button" className="btn quiet jmock" onClick={() => setMockAsked(true)}>Try with a mock wallet</button>
+          )}
+          <div className="jbtns">
+            {mock ? (
+              <span className="jstate"><Orbit size={14} /><span>Mock wallet</span></span>
+            ) : connected !== null ? (
+              <span className="jstate ok"><Check size={14} /><span>{connected.wallet.name} · {shortId(connected.account.address)}</span></span>
+            ) : (
+              <WalletConnect className="btn" />
+            )}
+            {rehearsed ? (
+              <button type="button" className="btn" onClick={() => { setSteps([]); setRun({ kind: "ready" }); }}>
+                Rehearse again
+              </button>
+            ) : (
+              <button type="button" className="btn primary" disabled={!canSign} onClick={() => void sign()}>
+                {placed ? (mock ? "Mock order placed" : "Order placed") : rehearsal ? "Sign and simulate" : mock ? "Sign mock order" : "Sign and place"}
+              </button>
+            )}
+          </div>
         </div>
-        {failure !== null && <p className="tweakerr" role="alert">{failure}</p>}
       </aside>
     </>
   );

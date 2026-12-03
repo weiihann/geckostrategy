@@ -1,4 +1,5 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
 import type { Fill, FillReason, RunResult } from "../../../src/core/result";
 import { compactUsd, pct, priceText } from "../../../src/core/format";
 import { valueAt } from "../chart";
@@ -27,7 +28,8 @@ const REASON: Record<FillReason, string> = {
 /** The fill's own text already names a script order's tag. */
 function pricingOf(f: Fill): string {
   const impact = f.impact.method === "pool_trades" ? `Impact priced from ${int(f.impact.trades)} pool trades` : `Impact from ${compactUsd(f.impact.liquidityUsd)} of pool liquidity`;
-  return `${impact}. Timed with ${f.timing} candles.${f.reason === "signal" ? " A script's market order fills at the next bar's open." : ""}`;
+  const moved = Math.abs(f.avgPrice - f.marketPrice) > 1e-12 ? ` Market price ${dollars(f.marketPrice)} before impact.` : "";
+  return `${impact}.${moved} Timed with ${f.timing} candles.${f.reason === "signal" ? " A script's market order fills at the next bar's open." : ""}`;
 }
 
 function candleNoteOf(f: Fill): string | undefined {
@@ -116,19 +118,54 @@ interface Props {
 
 export function EventTimeline({ result, t }: Props) {
   const list = useMemo(() => events(result), [result]);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const cut = result.period.from + t * (result.period.to - result.period.from);
+  const togglePricing = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
   return (
     <div className="tl">
       <div className="thead">What happened</div>
       <ol className="events">
-        {list.map((e) => (
-          <li key={e.key} className="event" data-kind={e.kind} data-landed={e.ts <= cut ? "" : undefined}>
-            <div className="when">{e.when}</div>
-            <div className="etext">{e.text}</div>
-            {e.costs && <div className="costs" title={e.pricing}>{e.costs}</div>}
-            {e.candleNote && <div className="how">{e.candleNote}</div>}
-          </li>
-        ))}
+        {list.map((e) => {
+          const rowId = `${result.id}:${e.key}`;
+          const isOpen = expanded.has(rowId);
+          const detailId = `pricing-${e.key}`;
+          return (
+            <li key={e.key} className="event" data-kind={e.kind} data-landed={e.ts <= cut ? "" : undefined}>
+              <div className="when">{e.when}</div>
+              <div className="etext">{e.text}</div>
+              {e.costs && (
+                e.pricing !== undefined ? (
+                  <>
+                    <button
+                      type="button"
+                      className="costs costs-toggle"
+                      aria-expanded={isOpen}
+                      aria-controls={detailId}
+                      onClick={() => togglePricing(rowId)}
+                    >
+                      {e.costs}
+                      <span className="cost-more">
+                        Pricing
+                        <ChevronDown size={13} aria-hidden="true" />
+                      </span>
+                    </button>
+                    {isOpen && <div id={detailId} className="pricing-row">{e.pricing}</div>}
+                  </>
+                ) : (
+                  <div className="costs">{e.costs}</div>
+                )
+              )}
+              {e.candleNote && <div className="how">{e.candleNote}</div>}
+            </li>
+          );
+        })}
       </ol>
     </div>
   );

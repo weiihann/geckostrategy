@@ -12,7 +12,6 @@ interface Props {
   readonly result: RunResult;
   /** Whether the panel's tab is showing. The first show starts the check, and every later show reads its answer. */
   readonly open: boolean;
-  readonly onGrid: () => void;
   /** Opens the row's token in full. */
   readonly onOpenRow: (row: CohortRow) => void;
 }
@@ -37,7 +36,7 @@ function leftOutFor(rows: readonly CohortRow[]): string | null {
   return `${plural(rows.filter((r) => r.kind === "left_out").length, "pool")} left out: ${reasons.join(", ")}.`;
 }
 
-export function CohortPanel({ source, result, open, onGrid, onOpenRow }: Props) {
+export function CohortPanel({ source, result, open, onOpenRow }: Props) {
   const [state, setState] = useState<State>({ status: "loading" });
   const started = useRef(false);
   const stop = useRef<AbortController | null>(null);
@@ -56,16 +55,9 @@ export function CohortPanel({ source, result, open, onGrid, onOpenRow }: Props) 
   useEffect(() => () => stop.current?.abort(), []);
 
   if (!open) return null;
-  const head = (
-    <div className="cohort-head">
-      <span className="thead">Similar tokens</span>
-      <button type="button" className="btn quiet" onClick={onGrid}>Nearby values</button>
-    </div>
-  );
   if (state.status === "loading") {
     return (
       <section className="whatif cohort" aria-busy="true">
-        {head}
         <p className="cohort-load">Testing the idea on tokens CoinGecko files with yours, and looking for ones that died. This takes about half a minute.</p>
       </section>
     );
@@ -73,7 +65,6 @@ export function CohortPanel({ source, result, open, onGrid, onOpenRow }: Props) 
   if (state.status === "error") {
     return (
       <section className="whatif cohort">
-        {head}
         <p className="fine">{state.message}</p>
       </section>
     );
@@ -86,7 +77,6 @@ export function CohortPanel({ source, result, open, onGrid, onOpenRow }: Props) 
   const credits = cohort.credits === 0 ? "Cost no CoinGecko credits, every page was cached." : `Cost ${int(cohort.credits)} CoinGecko credit${cohort.credits === 1 ? "" : "s"}.`;
   return (
     <section className="whatif cohort" aria-busy="false">
-      {head}
       <div className="cohort-stats">
         <div className="stat"><div className="l">Median return</div><div className={`v ${s.medianPct === null ? "" : tone(s.medianPct)}`}>{s.medianPct === null ? "\u2013" : pct(s.medianPct)}</div><div className="sub">{plural(s.tested, "token")} tested</div></div>
         <div className="stat"><div className="l">Beat holding</div><div className="v">{int(s.beatHold)} of {int(s.tested)}</div><div className="sub">{share(s.beatHold, s.tested)}</div></div>

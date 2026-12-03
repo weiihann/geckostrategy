@@ -71,7 +71,15 @@ function CopyButton({ text, label }: { readonly text: string; readonly label: st
  * "Connect wallet" for a browser with no wallet connected: it connects at once when one is installed, opens a picker
  * when several are, and explains when none is. `className` styles the trigger to its surroundings.
  */
-export function WalletConnect({ className = "wb-btn", label = "Connect wallet" }: { readonly className?: string; readonly label?: string }) {
+export function WalletConnect({
+  className = "wb-btn",
+  label = "Connect wallet",
+  quiet = false,
+}: {
+  readonly className?: string;
+  readonly label?: string;
+  readonly quiet?: boolean;
+}) {
   const wallet = useWallet();
   const popover = usePopover();
   const wallets = wallet.status === "no_wallet" ? [] : wallet.wallets;
@@ -85,7 +93,7 @@ export function WalletConnect({ className = "wb-btn", label = "Connect wallet" }
     <div className="wb" ref={popover.ref}>
       <button
         type="button"
-        className={className}
+        className={quiet ? `${className} wb-quiet` : className}
         data-open={popover.open}
         aria-expanded={popover.open}
         disabled={waiting !== null}
@@ -119,12 +127,12 @@ export function WalletConnect({ className = "wb-btn", label = "Connect wallet" }
 }
 
 /** The connected wallet as the header shows it: the short address with its balances, and a copy button and disconnect under it. */
-export function WalletButton() {
+export function WalletButton({ quiet = false }: { readonly quiet?: boolean } = {}) {
   const wallet = useWallet();
   const popover = usePopover();
   const address = wallet.status === "connected" ? wallet.account.address : null;
   const balances = useResource<Balances | null>(() => (address === null ? Promise.resolve(null) : fetchBalances(address)), [address]);
-  if (wallet.status !== "connected" || address === null) return <WalletConnect />;
+  if (wallet.status !== "connected" || address === null) return <WalletConnect quiet={quiet} />;
   const held =
     balances.status === "ready" && balances.data !== null
       ? `${solText(BigInt(balances.data.lamports))} · ${usdcText(BigInt(balances.data.usdc))}`
@@ -158,7 +166,7 @@ export function WalletButton() {
           {balances.status === "error" && (
             <p className="wb-note">
               Balances unavailable.
-              <button type="button" className="wb-link" onClick={balances.retry}>Try again</button>
+              <button type="button" className="wb-link" onClick={balances.retry}>Retry</button>
             </p>
           )}
           <button type="button" className="wb-row" onClick={disconnect}>

@@ -79,7 +79,8 @@ export interface Lab {
   open(tested: Tested): void;
   reset(): void;
   dismiss(): void;
-
+  cancel(): void;
+  retry(): void;
   /** Runs a plan the page built, as a cohort row's plan on its token, and shows it with `text` in the composer. */
   runOn(text: string, plan: Plan, defaulted: readonly Defaulted[], pool: string): Promise<void>;
 }
@@ -96,6 +97,8 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pool, setPool] = useState<string | null>(restored?.result.token.pool.address ?? null);
   const runToken = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastAttempt = useRef<(() => Promise<void>) | null>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
   const script = useMemo((): ShownScript | null => {
@@ -107,12 +110,15 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     return shown !== null && shown.text === text ? shown : null;
   }, [run, current, text]);
 
-  /** Starts a run and returns its token. A later run's token makes this one stale. */
-  const begin = useCallback((nextText: string, title: string, shown: ShownScript | null): number => {
+  /** Starts a run and returns its token and abort signal. A later run or cancel aborts this one. */
+  const begin = useCallback((nextText: string, title: string, shown: ShownScript | null): { readonly token: number; readonly signal: AbortSignal } => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setTextState(nextText);
     setRun({ status: "running", title, steps: [], script: shown });
     setPickerOpen(false);
-    return ++runToken.current;
+    return { token: ++runToken.current, signal: controller.signal };
   }, []);
 
   const progressFor = useCallback((token: number) => (progress: Progress) => {
@@ -121,21 +127,23 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   }, []);
 
   const runPlan = useCallback(
-    async (plan: Plan, defaulted: readonly Defaulted[], preferred: string | null, onProgress: (p: Progress) => void): Promise<RunOutcome> => {
+    async (plan: Plan, defaulted: readonly Defaulted[], preferred: string | null, onProgress: (p: Progress) => void, signal: AbortSignal): Promise<RunOutcome> => {
       const name = plan.kind === "rule" ? plan.strategy.token : plan.script.token;
       const candidates = await source.searchTokens(name);
+      if (signal.aborted) return { ok: false, error: { code: "upstream", message: "Run cancelled." } };
       const chosen = candidates.find((k) => k.pool.address === preferred) ?? candidates[0];
       if (!chosen) {
         const message = source.kind === "demo" ? `${name} isn't in this demo.` : `CoinGecko has no Solana pool for ${name}.`;
         return { ok: false, error: { code: "token_not_found", message } };
       }
-      return source.run({ plan, defaulted, pool: chosen.pool.address }, onProgress);
+      return source.run({ plan, defaulted, pool: chosen.pool.address }, onProgress, signal);
     },
     [source],
   );
 
   const settle = useCallback((token: number, nextText: string, outcome: RunOutcome, shown: ShownScript | null) => {
     if (token !== runToken.current) return;
+    abortRef.current = null;
     if (outcome.ok) {
       const tested: Tested = { text: nextText, result: outcome.result };
       setCurrent(tested);
@@ -150,8 +158,12 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   /** Runs a plan and settles the lab on its outcome. `shown` is the program the card shows while it runs, for a script a model wrote. */
   const runAs = useCallback(
     async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null) => {
-      const token = begin(nextText, plan.kind === "rule" ? "Testing the rule" : "Testing the script", shown);
-      const outcome = await runPlan(plan, defaulted, chosenPool, progressFor(token));
+      lastAttempt.current = () => runAs(nextText, plan, defaulted, chosenPool, shown);
+      const { token, signal } = begin(nextText, plan.kind === "rule" ? "Testing the rule" : "Testing the script", shown);
+      const outcome = await runPlan(plan, defaulted, chosenPool, progressFor(token), signal).catch((e: unknown): RunOutcome => ({
+        ok: false,
+        error: { code: "upstream", message: e instanceof Error ? e.message : "The run failed." },
+      }));
       settle(token, nextText, outcome, shown);
     },
     [begin, runPlan, progressFor, settle],
@@ -184,6 +196,8 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
 
   const open = useCallback((tested: Tested) => {
     runToken.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setTextState(tested.text);
     setCurrent(tested);
     setPool(tested.result.token.pool.address);
@@ -193,6 +207,8 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
 
   const reset = useCallback(() => {
     runToken.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setTextState("");
     setCurrent(null);
     setPool(null);
@@ -202,6 +218,16 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
 
   const dismiss = useCallback(() => setRun({ status: "idle" }), []);
 
+  const cancel = useCallback(() => {
+    runToken.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRun({ status: "idle" });
+  }, []);
+
+  const retry = useCallback(() => {
+    void lastAttempt.current?.();
+  }, []);
   return {
     text,
     parsed,
@@ -221,5 +247,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     open,
     reset,
     dismiss,
+    cancel,
+    retry,
   };
 }

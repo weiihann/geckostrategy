@@ -21,6 +21,7 @@ export interface DataSource {
   run(
     request: { readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly pool: string },
     onProgress: (progress: Progress) => void,
+    signal?: AbortSignal,
   ): Promise<RunOutcome>;
   /** A run made earlier, so a reload of `/?run=<id>&say=<sentence>` reopens it. Null when unknown. */
   getRun(id: string): Promise<RunResult | null>;

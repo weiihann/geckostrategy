@@ -138,14 +138,24 @@ function newId(): string {
 }
 
 /** Emits progress lines with a pause before each one but the first, so a run reads as work instead of a flash. */
-function pacer(onProgress: (progress: Progress) => void, paceMs: number) {
+function pacer(onProgress: (progress: Progress) => void, paceMs: number, signal?: AbortSignal) {
   let first = true;
   return async (progress: Omit<Progress, "type">): Promise<void> => {
+    if (signal?.aborted) return;
     if (!first && paceMs > 0) {
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, paceMs);
+      const onAbort = () => {
+        clearTimeout(id);
+        resolve();
+      };
+      const id = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, paceMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
       await promise;
     }
+    if (signal?.aborted) return;
     first = false;
     onProgress({ type: "progress", ...progress });
   };
@@ -198,8 +208,8 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       return span ? candlesIn(span, candles) : [];
     },
 
-    async run({ plan, defaulted, pool }, onProgress): Promise<RunOutcome> {
-      const emit = pacer(onProgress, paceMs);
+    async run({ plan, defaulted, pool }, onProgress, signal): Promise<RunOutcome> {
+      const emit = pacer(onProgress, paceMs, signal);
       const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
       const token = await tokenByPool(pool);
       if (!token) {
@@ -293,6 +303,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         credits: 0,
         provenance,
       };
+      if (signal?.aborted) return { ok: false, error: { code: "upstream", message: "Run cancelled." } };
       store.put(result);
       return { ok: true, result };
     },

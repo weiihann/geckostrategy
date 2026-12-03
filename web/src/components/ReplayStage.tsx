@@ -1,5 +1,5 @@
-import { useMemo, useState, type PointerEvent } from "react";
-import { Play } from "lucide-react";
+import { useMemo, useState, type MouseEvent, type PointerEvent } from "react";
+import { Pause, Play } from "lucide-react";
 import type { RunResult } from "../../../src/core/result";
 import { compactUsd, usdWholeAmount } from "../../../src/core/format";
 import { PADL, PADR, dateTick, dateLong, labelBaselines, slicePath, ticks, useWidth, valueAt, type Series } from "../chart";
@@ -139,16 +139,27 @@ export function readoutTime(result: RunResult, t: number, hover: Hover | null): 
   return { ts: result.period.from + t * (result.period.to - result.period.from), hovering: false };
 }
 
+/** Converts a pointer clientX over the plot into a 0..1 fraction of the period, or null outside the plot margins. */
+export function chartFraction(clientX: number, rectLeft: number, rectWidth: number, svgWidth: number): number | null {
+  if (rectWidth <= 0) return null;
+  const sx = ((clientX - rectLeft) / rectWidth) * svgWidth;
+  const plotW = svgWidth - PADL - PADR;
+  if (plotW <= 0) return null;
+  const fx = (sx - PADL) / plotW;
+  if (fx < -0.02 || fx > 1.02) return null;
+  return Math.min(1, Math.max(0, fx));
+}
+
 interface Props {
   readonly result: RunResult;
   /** Playback position, 0 to 1 across the period. */
   readonly t: number;
   readonly playing: boolean;
   readonly onScrub: (t: number) => void;
-  readonly onPlay: () => void;
+  readonly onTogglePlay: () => void;
 }
 
-export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
+export function ReplayStage({ result, t, playing, onScrub, onTogglePlay }: Props) {
   const [ref, W] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<Hover | null>(null);
   const facts = useMemo(() => runFacts(result), [result]);
@@ -215,16 +226,24 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
     // pointer that moved is hovering.
     if (e.pointerType === "mouse" && e.movementX === 0 && e.movementY === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const fx = (e.clientX - rect.left - PADL) / plotW;
-    if (fx < -0.02 || fx > 1.02) { setHover(null); return; }
+    const fx = chartFraction(e.clientX, rect.left, rect.width, w);
+    if (fx === null) { setHover(null); return; }
     // Candles are hourly, so the readout snaps to the hour rather than inventing minutes the data does not have.
     setHover({ ts: Math.min(to, Math.max(from, Math.round((from + fx * span) / 3_600_000) * 3_600_000)), t });
+  };
+
+  const onChartClick = (e: MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fx = chartFraction(e.clientX, rect.left, rect.width, w);
+    if (fx === null) return;
+    setHover(null);
+    onScrub(fx);
   };
 
   return (
     <section className="stage-wrap" aria-label="Replay">
       <div className="stage" ref={ref} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
-        <svg viewBox={`0 0 ${w} ${H}`} className="plot" role="img" aria-label="Price and equity over the period">
+        <svg viewBox={`0 0 ${w} ${H}`} className="plot" role="img" aria-label="Price and equity over the period" onClick={onChartClick}>
           {ticks(lo + pad, hi - pad, 4).map((v) => (
             <g key={v}>
               <line x1={PADL} x2={w - PADR} y1={py(v)} y2={py(v)} className="grid" />
@@ -289,8 +308,17 @@ export function ReplayStage({ result, t, playing, onScrub, onPlay }: Props) {
         </div>
       </div>
       <div className="scrub">
-        <button type="button" className="replay" onClick={onPlay} aria-label={playing ? "Replay from the start" : "Replay"}>
-          <Play size={13} strokeWidth={2.6} fill="currentColor" />Replay
+        <button
+          type="button"
+          className="replay"
+          onClick={onTogglePlay}
+          aria-label={playing ? "Pause replay" : t >= 1 ? "Play from the start" : "Play"}
+        >
+          {playing ? (
+            <><Pause size={13} strokeWidth={2.6} fill="currentColor" aria-hidden="true" />Pause</>
+          ) : (
+            <><Play size={13} strokeWidth={2.6} fill="currentColor" aria-hidden="true" />Play</>
+          )}
         </button>
         <div className="track">
           <div className="rail" />

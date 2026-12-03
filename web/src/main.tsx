@@ -1,10 +1,8 @@
-import { Component, StrictMode, type ReactNode } from "react";
+import { Component, StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { DataSource } from "./data/source";
 import { createLiveSource, openEventSource } from "./data/live";
 import { App } from "./App";
-import { restoreLabUrl } from "./labUrl";
-import type { Tested } from "./useLab";
 import "./styles.css";
 
 class ErrorBoundary extends Component<{ readonly children: ReactNode }, { readonly error: Error | null }> {
@@ -32,19 +30,19 @@ class ErrorBoundary extends Component<{ readonly children: ReactNode }, { readon
   }
 }
 
-async function pickSource(): Promise<DataSource> {
-  if (import.meta.env.VITE_DATA_SOURCE === "demo") return (await import("./data/demo")).demoSource;
-  return createLiveSource({ fetch: (url, init) => fetch(url, init), openStream: openEventSource });
-}
-
-async function restore(source: DataSource): Promise<{ readonly restored: Tested | null; readonly missingRunId: string | null }> {
-  const outcome = await restoreLabUrl(source, location.search);
-  if (outcome.kind === "found") return { restored: { text: outcome.sentence, result: outcome.result }, missingRunId: null };
-  if (outcome.kind === "missing") {
-    history.replaceState(null, "", "/");
-    return { restored: null, missingRunId: outcome.runId };
-  }
-  return { restored: null, missingRunId: null };
+function DemoMount() {
+  const [source, setSource] = useState<DataSource | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void import("./data/demo").then((m) => {
+      if (alive) setSource(m.demoSource);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (source === null) return null;
+  return <App source={source} restored={null} initialSearch={location.search} />;
 }
 
 const container = document.getElementById("root");
@@ -53,8 +51,16 @@ if (container) {
   // When a dependency outside any refresh boundary changes in dev (the engine, the demo bundle), Vite re-runs this
   // module; unmounting first keeps one root on the container instead of stacking a second.
   import.meta.hot?.dispose(() => root.unmount());
-  void pickSource().then(async (source) => {
-    const { restored, missingRunId } = await restore(source);
-    root.render(<StrictMode><ErrorBoundary><App source={source} restored={restored} missingRunId={missingRunId} /></ErrorBoundary></StrictMode>);
-  });
+  if (import.meta.env.VITE_DATA_SOURCE === "demo") {
+    root.render(<StrictMode><ErrorBoundary><DemoMount /></ErrorBoundary></StrictMode>);
+  } else {
+    const source = createLiveSource({ fetch: (url, init) => fetch(url, init), openStream: openEventSource });
+    root.render(
+      <StrictMode>
+        <ErrorBoundary>
+          <App source={source} restored={null} initialSearch={location.search} />
+        </ErrorBoundary>
+      </StrictMode>,
+    );
+  }
 }

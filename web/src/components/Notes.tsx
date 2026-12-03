@@ -13,15 +13,15 @@ function fillLines(r: RunResult): string[] {
 }
 
 export function Notes({ result }: { result: RunResult }) {
+  const infoNotes = result.notes.filter((n) => n.level !== "warn");
   const fills = fillLines(result);
-  const count = result.notes.length + fills.length;
+  const count = infoNotes.length + fills.length;
   if (count === 0) return null;
-  const warn = result.notes.some((n) => n.level === "warn");
   return (
     <details className="rnotes">
-      <summary className={warn ? "warn" : undefined}>Notes · {count}</summary>
+      <summary>Notes · {count}</summary>
       <ul className="enotes">
-        {result.notes.map((n) => (<li key={n.code} className={n.level === "warn" ? "warn" : undefined}>{n.text}</li>))}
+        {infoNotes.map((n) => (<li key={n.code}>{n.text}</li>))}
         {fills.map((line) => (<li key={line}>{line}</li>))}
       </ul>
     </details>

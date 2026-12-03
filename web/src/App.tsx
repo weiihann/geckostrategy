@@ -4,7 +4,6 @@ import { COHORT_REFUSAL_TEXT, cohortRefusal, planOn, type CohortRow } from "../.
 import type { RunError, TokenCandidate } from "../../src/core/result";
 import type { Defaulted, Script } from "../../src/core/strategy";
 import { parseStrategy, setValue } from "../../src/parse";
-import { EXAMPLE_SCRIPTS } from "../../src/script/examples";
 import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
 import type { DataSource } from "./data/source";
 import { phaseOf, routeOf, useLab, type Phase, type Tested } from "./useLab";
@@ -18,7 +17,7 @@ import { Composer } from "./components/Composer";
 import { StrategyCard } from "./components/StrategyCard";
 import { ScriptCard } from "./components/ScriptCard";
 import { ProgressSteps } from "./components/ProgressSteps";
-import { ResultView } from "./components/ResultView";
+import { ResultSkeleton, ResultView, StrategyCardSkeleton, type ReplayOrigin } from "./components/ResultView";
 import { WhatIfGrid } from "./components/WhatIfGrid";
 import { CohortPanel } from "./components/CohortPanel";
 import { Credit } from "./components/Credit";
@@ -33,16 +32,23 @@ const MISSING_NOTICE = "That run is no longer available and was removed from his
 const DEMO_NOTE = "The demo runs the real engine in this browser on CoinGecko candles bundled at build time, for a fixed set of tokens.";
 const SEARCH_DEBOUNCE_MS = 400;
 const SIDEBAR_KEY = "gs.sidebar";
+const RSI_EXAMPLE = "Buy WIF when hourly RSI drops under 30, sell above 50.";
+const DCA_EXAMPLE = "DCA $50 into JUP every day for the last 3 months.";
 
-function readSidebarPref(): boolean {
-  if (typeof window === "undefined") return true;
+interface LandingChip {
+  readonly kind: string;
+  readonly sentence: string;
+}
+
+function readSidebarPref(hasHistory: boolean): boolean {
+  if (typeof window === "undefined") return hasHistory;
   if (window.matchMedia("(max-width: 900px)").matches) return false;
   try {
     const saved = window.localStorage.getItem(SIDEBAR_KEY);
     if (saved === "closed") return false;
     if (saved === "open") return true;
   } catch {}
-  return true;
+  return hasHistory;
 }
 
 function writeSidebarPref(open: boolean): void {
@@ -101,7 +107,7 @@ function Header({
         </a>
       )}
       <span className="top-r">
-        <WalletButton />
+        <WalletButton quiet={home} />
         {sageMode && <span className="sage-demo-tag" title="Sage replays programs prepared in advance. Connect your AI agent to write any idea.">Demo · Sage</span>}
         {kind === "demo" && <span className="badge demo" title={DEMO_NOTE}>Demo data</span>}
       </span>
@@ -109,7 +115,7 @@ function Header({
   );
 }
 
-function ProblemStage({ error, onBack }: { error: RunError; onBack: () => void }) {
+function ProblemStage({ error, onRetry, onBack }: { error: RunError; onRetry: () => void; onBack: () => void }) {
   const title = error.code === "script_error" ? "The script failed" : "Couldn't run this";
   return (
     <section className="stage error" role="alert">
@@ -117,7 +123,10 @@ function ProblemStage({ error, onBack }: { error: RunError; onBack: () => void }
         <div className="stage-message">
           <b>{title}</b>
           <span>{ERROR_COPY[error.code](error)}</span>
-          <button type="button" className="btn" onClick={onBack}>Back to the idea</button>
+          <div className="stage-actions">
+            <button type="button" className="btn primary" onClick={onRetry}>Retry</button>
+            <button type="button" className="btn" onClick={onBack}>Back to the idea</button>
+          </div>
         </div>
       </div>
     </section>
@@ -137,16 +146,18 @@ interface Props {
   readonly source: DataSource;
   readonly restored: Tested | null;
   readonly missingRunId?: string | null;
+  readonly initialSearch?: string;
 }
 
-export function App({ source, restored, missingRunId = null }: Props) {
+export function App({ source, restored, missingRunId = null, initialSearch = "" }: Props) {
+  const initialLink = useMemo(() => (restored === null && initialSearch !== "" ? readLabUrl(initialSearch) : null), [restored, initialSearch]);
   const [entries, setEntries] = useState<readonly HistoryEntry[]>(() => readHistory(source.kind));
   const [notice, setNotice] = useState<string | null>(missingRunId ? MISSING_NOTICE : null);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarPref);
-  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => readSidebarPref(entries.length > 0));
+  const [openingId, setOpeningId] = useState<string | null>(() => initialLink?.runId ?? null);
+  const [restoring, setRestoring] = useState<boolean>(() => initialLink !== null);
+  const [replayState, setReplayState] = useState<{ readonly origin: ReplayOrigin; readonly seq: number }>({ origin: "reopened", seq: 0 });
   const [drawer, setDrawer] = useState(false);
-  /** The run whose cohort tab is open, so the tab belongs to its result and closes when another run shows. */
-  const [cohortFor, setCohortFor] = useState<string | null>(null);
   const [sageMode, setSageMode] = useState(false);
   const [sageStage, setSageStage] = useState<SageStage>({ kind: "idle" });
   const [sageWash, setSageWash] = useState<{ active: boolean; x: number; y: number; entering: boolean }>({
@@ -165,7 +176,6 @@ export function App({ source, restored, missingRunId = null }: Props) {
     el.style.setProperty("--sage-y", `${sageWash.y}px`);
   }, [sageWash.x, sageWash.y]);
   const openToken = useRef(0);
-  const exampleIndex = useRef(0);
 
   useEffect(() => {
     if (!missingRunId) return;
@@ -176,6 +186,8 @@ export function App({ source, restored, missingRunId = null }: Props) {
     (tested: Tested) => {
       setNotice(null);
       setOpeningId(null);
+      setRestoring(false);
+      setReplayState((s) => ({ origin: "fresh", seq: s.seq + 1 }));
       setEntries(addHistoryEntry(source.kind, entryFromResult(tested.text, tested.result)));
       const url = labUrl(tested.result.id, tested.text);
       if (`${location.pathname}${location.search}` !== url) history.pushState(null, "", url);
@@ -187,7 +199,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const { parsed, completion } = lab;
   const shown = lab.script;
   const phase: Phase = phaseOf(lab);
-  const home = phase === "home";
+  const home = phase === "home" && !restoring;
   const token = shown ? shown.script.token : parsed.draft.token;
   const route = useMemo(() => routeOf(lab.text, parsed, completion), [lab.text, parsed, completion]);
 
@@ -304,23 +316,24 @@ export function App({ source, restored, missingRunId = null }: Props) {
     if (route.kind === "plan") void lab.runSentence(lab.text, home ? null : pool);
   }, [sageMode, clearSageTimers, startSageIdea, shown, route, lab, pool, home]);
 
-  const examples = useMemo(
+  const landingChips = useMemo<readonly LandingChip[]>(
     () => [
-      ...source.examples,
-      ...EXAMPLE_SCRIPTS.filter((ex) => ex.script.template !== undefined).map((ex) => ex.prompt),
+      { kind: "Price level", sentence: source.examples[0] ?? "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10." },
+      { kind: "RSI rule", sentence: RSI_EXAMPLE },
+      { kind: "DCA rule", sentence: DCA_EXAMPLE },
     ],
     [source.examples],
   );
 
-  const onSeeExample = useCallback(() => {
-    if (examples.length === 0) return;
-    const next = examples[exampleIndex.current % examples.length]!;
-    exampleIndex.current += 1;
-    openToken.current += 1;
-    setOpeningId(null);
-    setNotice(null);
-    void lab.runSentence(next, null);
-  }, [examples, lab]);
+  const onPickChip = useCallback(
+    (sentence: string) => {
+      openToken.current += 1;
+      setOpeningId(null);
+      setNotice(null);
+      void lab.runSentence(sentence, null);
+    },
+    [lab],
+  );
 
   const reopenFromSearch = useCallback(
     async (search: string, mode: "push" | "pop") => {
@@ -328,6 +341,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
       if (!link) {
         openToken.current += 1;
         setOpeningId(null);
+        setRestoring(false);
         setDrawer(false);
         lab.reset();
         return;
@@ -338,8 +352,10 @@ export function App({ source, restored, missingRunId = null }: Props) {
       const outcome = await restoreLabUrl(source, search);
       if (tokenId !== openToken.current) return;
       setOpeningId(null);
+      setRestoring(false);
       if (outcome.kind === "found") {
         setDrawer(false);
+        setReplayState((s) => ({ origin: "reopened", seq: s.seq + 1 }));
         lab.open({ text: outcome.sentence, result: outcome.result });
         if (mode === "push") {
           const url = labUrl(outcome.runId, outcome.sentence);
@@ -359,6 +375,14 @@ export function App({ source, restored, missingRunId = null }: Props) {
     [source, lab],
   );
 
+  const initialStarted = useRef(false);
+  useEffect(() => {
+    if (initialStarted.current || initialLink === null) return;
+    initialStarted.current = true;
+    if (initialLink.sentence !== "") lab.setText(initialLink.sentence);
+    void reopenFromSearch(initialSearch, "pop");
+  }, [initialLink, initialSearch, lab, reopenFromSearch]);
+
   useEffect(() => {
     const onPopState = () => {
       if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
@@ -371,6 +395,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
   const onNewStrategy = useCallback(() => {
     openToken.current += 1;
     setOpeningId(null);
+    setRestoring(false);
     if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
     setDrawer(false);
     setNotice(null);
@@ -437,16 +462,9 @@ export function App({ source, restored, missingRunId = null }: Props) {
     [lab, shown],
   );
 
-  const prevPhase = useRef<Phase>(phase);
-  useEffect(() => {
-    if (phase === "result" && prevPhase.current === "running") window.scrollTo({ top: 0, behavior: "smooth" });
-    prevPhase.current = phase;
-  }, [phase]);
 
   const jupiter = useMemo(() => (lab.current ? planJupiter(lab.current.result.plan, planContextOf(lab.current.result)) : null), [lab.current]);
   const refusal = lab.current === null ? null : cohortRefusal(lab.current.result.plan);
-  const cohortOpen = lab.current !== null && cohortFor === lab.current.result.id;
-  const openCohort = useCallback(() => setCohortFor(lab.current?.result.id ?? null), [lab.current]);
   const openRow = useCallback(
     (row: CohortRow) => {
       const current = lab.current;
@@ -527,6 +545,7 @@ export function App({ source, restored, missingRunId = null }: Props) {
               canRun={canRun}
               askAgent={askAgent}
               plain={shown !== null}
+              settled={phase === "result" && tested}
               sageMode={sageMode}
               onToggleSage={onToggleSage}
               hero={home}
@@ -548,9 +567,14 @@ export function App({ source, restored, missingRunId = null }: Props) {
             )}
             {!sageMode && home && (
               <div className="home-links">
-                <button type="button" className="home-link" onClick={onSeeExample}>
-                  See an example
-                </button>
+                <div className="home-chips" role="group" aria-label="Example rules">
+                  {landingChips.map((chip) => (
+                    <button key={chip.kind} type="button" className="home-chip" onClick={() => onPickChip(chip.sentence)}>
+                      <span className="home-chip-kind">{chip.kind}</span>
+                      <span className="home-chip-text">{chip.sentence.replace(/\.$/, "")}</span>
+                    </button>
+                  ))}
+                </div>
                 <ConnectAgent />
               </div>
             )}
@@ -558,7 +582,9 @@ export function App({ source, restored, missingRunId = null }: Props) {
           {!home && (
             <div className="lab">
               <div className="left">
-                {shown ? (
+                {restoring && lab.current === null ? (
+                  <StrategyCardSkeleton />
+                ) : shown ? (
                   <ScriptCard
                     shown={shown}
                     candidates={candidates}
@@ -593,39 +619,39 @@ export function App({ source, restored, missingRunId = null }: Props) {
                 )}
               </div>
               <div className="right">
+                {restoring && lab.current === null && (
+                  <ResultSkeleton />
+                )}
                 {phase === "running" && lab.run.status === "running" && (
-                  <ProgressSteps title={lab.run.title} steps={lab.run.steps} />
+                  <ProgressSteps title={lab.run.title} steps={lab.run.steps} onCancel={lab.cancel} />
                 )}
                 {phase === "problem" && lab.run.status === "problem" && (
-                  <ProblemStage error={lab.run.error} onBack={lab.dismiss} />
+                  <ProblemStage error={lab.run.error} onRetry={lab.retry} onBack={lab.dismiss} />
                 )}
                 {phase === "result" && lab.current && (
                   <ResultView
                     result={lab.current.result}
-                    playKey={lab.current.result.id}
+                    sentence={lab.current.text}
+                    playKey={`${lab.current.result.id}:${replayState.seq}`}
+                    origin={replayState.origin}
                     whatIf={
-                      <>
-                        {cohortOpen ? null : (
-                          <WhatIfGrid
-                            source={source}
-                            result={lab.current.result}
-                            sentence={lab.current.text}
-                            onPick={(sentence) => void lab.runSentence(sentence, pool)}
-                          />
-                        )}
-                        <CohortPanel
-                          key={lab.current.result.id}
-                          source={source}
-                          result={lab.current.result}
-                          open={cohortOpen}
-                          onGrid={() => setCohortFor(null)}
-                          onOpenRow={openRow}
-                        />
-                      </>
+                      <WhatIfGrid
+                        source={source}
+                        result={lab.current.result}
+                        sentence={lab.current.text}
+                        onPick={(sentence) => void lab.runSentence(sentence, pool)}
+                      />
                     }
-                    onCohort={refusal === null ? openCohort : null}
+                    renderCohort={(open) => (
+                      <CohortPanel
+                        key={lab.current!.result.id}
+                        source={source}
+                        result={lab.current!.result}
+                        open={open}
+                        onOpenRow={openRow}
+                      />
+                    )}
                     cohortNote={refusal === null ? null : COHORT_REFUSAL_TEXT[refusal]}
-                    cohortOpen={cohortOpen}
                     onJupiter={jupiter === null ? null : () => setDrawer(true)}
                   />
                 )}

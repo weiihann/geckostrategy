@@ -4,7 +4,7 @@ import type { Plan } from "../../../src/core/strategy";
 import { valueAt } from "../chart";
 import { runFacts } from "../runFacts";
 import { dayShort } from "../text";
-import { positionAt, readoutTime } from "./ReplayStage";
+import { chartFraction, positionAt, readoutTime } from "./ReplayStage";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -77,5 +77,21 @@ describe.each(PLANS)("the replay readout for %s with 28 trades", (_, plan) => {
 
   test("a hover made where the playhead now rests is shown", () => {
     expect(readoutTime(result, 1, { ts: staleHover.ts, t: 1 })).toEqual({ ts: staleHover.ts, hovering: true });
+  });
+});
+
+describe("chartFraction", () => {
+  test("maps clicks inside the plot to 0..1 and ignores clicks outside the margins", () => {
+    // PADL = 44, PADR = 16 -> plot spans x = 44..584 on width 600 (plotW = 540)
+    expect(chartFraction(44, 0, 600, 600)).toBe(0);
+    expect(chartFraction(314, 0, 600, 600)).toBeCloseTo(0.5, 5);
+    expect(chartFraction(584, 0, 600, 600)).toBe(1);
+    expect(chartFraction(10, 0, 600, 600)).toBeNull();
+    expect(chartFraction(599, 0, 600, 600)).toBeNull();
+  });
+
+  test("scales properly when rendered width differs from svg viewBox width", () => {
+    // Half-size rendered box: clientX 157 on width 300 maps to svg x = 314 -> 0.5
+    expect(chartFraction(157, 0, 300, 600)).toBeCloseTo(0.5, 5);
   });
 });

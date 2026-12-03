@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { openClient } from "../ingest/client";
 import { readApiKey } from "../ingest/config";
@@ -8,6 +8,7 @@ import { jupiterModeOf } from "../core/jupiter";
 import { jupiterRoutes } from "./jupiter";
 import { PUBLIC_MAINNET_RPC, solanaRoutes } from "./solana";
 import { openSavedStore } from "./store";
+import { renderIndexHtml } from "./share";
 import { z } from "zod";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -45,11 +46,23 @@ const app = createApp(
 
 const index = "dist/web/index.html";
 /** Static files from dist/web, with index.html for paths that carry no dot, so a reload of the SPA always loads. */
+function serveIndex(request: Request): Response {
+  const html = readFileSync(index, "utf8");
+  const runId = new URL(request.url).searchParams.get("run");
+  return new Response(renderIndexHtml(html, runId, store), {
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
 function spa(request: Request): Response {
   const path = new URL(request.url).pathname;
-  const file = `dist/web${path === "/" ? "/index.html" : path}`;
-  if (!path.includes("..") && existsSync(file)) return new Response(Bun.file(file));
-  if (existsSync(index) && !path.includes(".")) return new Response(Bun.file(index), { headers: { "content-type": "text/html; charset=utf-8" } });
+  if (path === "/" || path === "/index.html") {
+    if (existsSync(index)) return serveIndex(request);
+  } else {
+    const file = `dist/web${path}`;
+    if (!path.includes("..") && existsSync(file)) return new Response(Bun.file(file));
+    if (existsSync(index) && !path.includes(".")) return serveIndex(request);
+  }
   return new Response("Not found. Build the web app with bun run build:web, or use bun run dev:web on port 5173.", {
     status: 404,
     headers: { "content-type": "text/plain; charset=utf-8" },

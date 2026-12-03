@@ -6,6 +6,23 @@ import { axisValue, standout } from "../../../src/whatif/grid";
 import type { DataSource } from "../data/source";
 import { plural } from "../text";
 
+export type WhatIfTone = "gain" | "loss" | "flat";
+
+export interface WhatIfCellStyle {
+  /** Green only when the cell made money, red when it lost, neutral at 0%. */
+  readonly tone: WhatIfTone;
+  /** Small corner marker when the cell beat buy-and-hold. */
+  readonly beatsHold: boolean;
+}
+
+const ZERO_EPS = 1e-9;
+
+export function classifyWhatIfCell(pnlPct: number, holdPct: number): WhatIfCellStyle {
+  const tone: WhatIfTone = pnlPct > ZERO_EPS ? "gain" : pnlPct < -ZERO_EPS ? "loss" : "flat";
+  const beatsHold = pnlPct - holdPct > ZERO_EPS;
+  return { tone, beatsHold };
+}
+
 type State = { readonly status: "loading" } | { readonly status: "ready"; readonly grid: WhatIf | null } | { readonly status: "error"; readonly message: string };
 
 /** The empty grid the cells fill, so the result below never jumps. */
@@ -32,14 +49,22 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
     return () => stop.abort();
   }, [source, result, sentence]);
 
-  if (state.status === "ready" && state.grid === null) return null;
+  if (state.status === "ready" && state.grid === null) {
+    const note = result.plan.kind === "script" && result.plan.script.template === undefined
+      ? "This program has no adjustable rule pair to vary in a grid."
+      : "Add two numeric levels, like a buy and a stop, to test nearby values.";
+    return (
+      <section className="whatif" aria-busy="false">
+        <p className="fine">{note}</p>
+      </section>
+    );
+  }
   const grid = state.status === "ready" ? state.grid : null;
   const symbol = result.token.symbol;
   const say = grid === null ? null : standout(grid);
 
   return (
     <section className="whatif" aria-busy={state.status === "loading"}>
-      <div className="thead">Nearby values</div>
       {state.status === "error" ? (
         <p className="fine">{state.message}</p>
       ) : (
@@ -75,8 +100,14 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
                   ))}
             </tbody>
           </table>
-          <p className="fine">
-            {grid === null ? "\u00a0" : <>Green beats holding {symbol}, {pct(grid.holdPct)}. Yours is outlined.</>}
+          <p className="fine wi-legend">
+            {grid === null ? "\u00a0" : (
+              <>
+                Green made money, red lost.{" "}
+                <span className="wi-key"><span className="wi-beat sample" aria-hidden="true" />Beat holding {symbol} ({pct(grid.holdPct)})</span>.
+                {" "}Yours is outlined.
+              </>
+            )}
           </p>
           {say !== null && <p className="wi-say">{say}</p>}
           {grid?.approx && <p className="fine">{grid.approx}</p>}
@@ -87,14 +118,21 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
 }
 
 function Cell({ cell, own, holdPct, where, onPick }: { cell: WhatIfCell | null; own: boolean; holdPct: number; where: string; onPick: (sentence: string) => void }) {
-  if (cell === null) return <span className="wi-cell none" title={`${where}: couldn't run`}>{"\u2013"}</span>;
+  if (cell === null) return <span className="wi-cell none" title={`${where}, could not run`}>{"\u2013"}</span>;
+  const { tone, beatsHold } = classifyWhatIfCell(cell.pnlPct, holdPct);
   const vsHold = cell.pnlPct - holdPct;
-  const label = `${where}: ${pct(cell.pnlPct)}, ${Math.abs(vsHold).toFixed(1)} points ${vsHold < 0 ? "below" : "above"} holding, ${plural(cell.trades, "trade")}${own ? ". Yours" : ""}`;
-  const tone = `wi-cell ${vsHold < 0 ? "lag" : "beat"}${own ? " own" : ""}`;
-  if (own) return <span className={tone} title={label} aria-label={label}>{pct(cell.pnlPct)}</span>;
-  return (
-    <button type="button" className={tone} title={label} aria-label={`${label}. Run it`} onClick={() => onPick(cell.sentence)}>
+  const label = `${where}, ${pct(cell.pnlPct)}, ${Math.abs(vsHold).toFixed(1)} points ${vsHold < 0 ? "below" : "above"} holding, ${plural(cell.trades, "trade")}${own ? ". Yours" : ""}`;
+  const cls = `wi-cell ${tone}${own ? " own" : ""}`;
+  const content = (
+    <>
       {pct(cell.pnlPct)}
+      {beatsHold && <span className="wi-beat" aria-hidden="true" />}
+    </>
+  );
+  if (own) return <span className={cls} title={label} aria-label={label}>{content}</span>;
+  return (
+    <button type="button" className={cls} title={label} aria-label={`${label}. Run it`} onClick={() => onPick(cell.sentence)}>
+      {content}
     </button>
   );
 }

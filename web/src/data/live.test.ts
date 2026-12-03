@@ -91,6 +91,22 @@ describe("live run stream", () => {
     expect(progress.map((p) => p.text)).toEqual(["Found the pool"]);
     expect(streams.last().closed).toBe(true);
   });
+
+  test("aborting a run closes the stream immediately and ignores late events", async () => {
+    const streams = fakeStreams();
+    const live = createLiveSource({ fetch: noFetch, openStream: streams.open });
+    const { request } = await realRun();
+    const controller = new AbortController();
+    const progress: Progress[] = [];
+    const pending = live.run(request, (p) => progress.push(p), controller.signal);
+    streams.last().message(JSON.stringify({ type: "progress", step: "token", text: "Found the pool" }));
+    controller.abort();
+    streams.last().message(JSON.stringify({ type: "progress", step: "candles", text: "late" }));
+    const outcome = await pending;
+    expect(outcome.ok).toBe(false);
+    expect(progress.map((p) => p.text)).toEqual(["Found the pool"]);
+    expect(streams.last().closed).toBe(true);
+  });
 });
 
 describe("live script run", () => {

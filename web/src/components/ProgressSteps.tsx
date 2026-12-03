@@ -4,13 +4,21 @@ import type { Progress } from "../../../src/core/api";
 interface Props {
   readonly title: string;
   readonly steps: readonly Progress[];
+  readonly onCancel?: () => void;
 }
 
-export function ProgressSteps({ title, steps }: Props) {
+export function ProgressSteps({ title, steps, onCancel }: Props) {
   const last = steps.length - 1;
   return (
     <section className="steps" aria-live="polite" aria-label={title}>
-      <h2 className="eyebrow">{title}</h2>
+      <div className="steps-head">
+        <h2 className="eyebrow">{title}</h2>
+        {onCancel && (
+          <button type="button" className="steps-cancel" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+      </div>
       <ol>
         {steps.map((s, i) => {
           const complete = s.done !== undefined && s.total !== undefined && s.done >= s.total;

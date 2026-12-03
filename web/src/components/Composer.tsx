@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Leaf } from "lucide-react";
 import type { ParseResult, Span } from "../../../src/core/parse";
 import type { Draft } from "../../../src/core/strategy";
@@ -48,6 +48,20 @@ export function statusText(value: string, parsed: ParseResult, canRun: boolean):
   return `Read ${int(rules)} rule${rules === 1 ? "" : "s"}`;
 }
 
+/** Focus and edit state for the composer: ghost text only shows while actively typing at the end. */
+export interface ComposerFocus {
+  readonly focused: boolean;
+  readonly dirty: boolean;
+  readonly caretAtEnd: boolean;
+}
+
+export function shouldShowGhost(
+  focus: ComposerFocus,
+  opts: { readonly value: string; readonly sageMode: boolean; readonly settled: boolean; readonly hasRefusals: boolean },
+): boolean {
+  return focus.focused && focus.dirty && focus.caretAtEnd && !opts.sageMode && !opts.settled && !opts.hasRefusals && opts.value.trim() !== "";
+}
+
 interface Props {
   readonly value: string;
   readonly parsed: ParseResult;
@@ -60,13 +74,16 @@ interface Props {
   readonly askAgent: boolean;
   /** The sentence runs as a script, which handles what the parser refused, so it shows untinted and with no status. */
   readonly plain: boolean;
+  /** True when the composer text matches the finished result on screen, so ghost text never overlays it. */
+  readonly settled?: boolean;
   readonly sageMode?: boolean;
   readonly onToggleSage?: (origin: { x: number; y: number }) => void;
 }
 
-export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, plain, sageMode = false, onToggleSage, onChange, onRun }: Props) {
+export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, plain, settled = false, sageMode = false, onToggleSage, onChange, onRun }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const caretAtEnd = useRef(true);
+  const lastTyped = useRef<string | null>(null);
+  const [focus, setFocus] = useState<ComposerFocus>({ focused: false, dirty: false, caretAtEnd: true });
 
   useEffect(() => {
     const el = ref.current;
@@ -75,8 +92,15 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
     el.style.height = `${el.scrollHeight}px`;
   }, [value, hero]);
 
+  useEffect(() => {
+    if (value !== lastTyped.current) {
+      lastTyped.current = null;
+      setFocus((f) => (f.dirty ? { ...f, dirty: false } : f));
+    }
+  }, [value]);
+
   const untinted = plain || sageMode;
-  const ghost = !sageMode && caretAtEnd.current && value.trim() !== "" && parsed.refusals.length === 0 ? (suggest(value)[0] ?? "") : "";
+  const ghost = shouldShowGhost(focus, { value, sageMode, settled, hasRefusals: parsed.refusals.length > 0 }) ? (suggest(value)[0] ?? "") : "";
   const segs = untinted ? [] : segments(value, parsed);
   const refusalReason = !untinted && parsed.refusals.length > 0 ? parsed.refusals.map((r) => r.reason).join(" ") : null;
   const nodes: ReactNode[] = [];
@@ -90,20 +114,33 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
   if (ghost) nodes.push(<span key="ghost" className="ghost">{ghost}</span>);
   nodes.push("\n");
 
+  const syncCaret = (el: HTMLTextAreaElement, text = value) => {
+    const end = el.selectionStart === text.length && el.selectionEnd === text.length;
+    setFocus((f) => (f.caretAtEnd === end ? f : { ...f, caretAtEnd: end }));
+  };
+
+  const submit = () => {
+    lastTyped.current = null;
+    setFocus((f) => (f.dirty ? { ...f, dirty: false } : f));
+    onRun();
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
-    caretAtEnd.current = el.selectionStart === value.length && el.selectionEnd === value.length;
-    if (e.key === "Tab" && ghost) {
+    const end = el.selectionStart === value.length && el.selectionEnd === value.length;
+    if (e.key === "Tab" && ghost && end) {
       e.preventDefault();
-      onChange(value + ghost);
+      const accepted = value + ghost;
+      lastTyped.current = accepted;
+      setFocus({ focused: true, dirty: true, caretAtEnd: true });
+      onChange(accepted);
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (canRun) onRun();
+      if (canRun) submit();
     }
   };
-
   return (
     <div className={hero ? "composer hero" : "composer"} data-sage={sageMode ? "on" : undefined}>
       <div className="cbox">
@@ -118,20 +155,29 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
           aria-label="Your trading idea"
           placeholder={placeholder}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onFocus={(e) => {
+            const end = e.currentTarget.selectionStart === value.length && e.currentTarget.selectionEnd === value.length;
+            setFocus((f) => ({ ...f, focused: true, caretAtEnd: end }));
+          }}
+          onBlur={() => setFocus((f) => (f.focused ? { ...f, focused: false } : f))}
+          onChange={(e) => {
+            const next = e.target.value;
+            lastTyped.current = next;
+            const end = e.currentTarget.selectionStart === next.length && e.currentTarget.selectionEnd === next.length;
+            setFocus({ focused: true, dirty: true, caretAtEnd: end });
+            onChange(next);
+          }}
           onKeyDown={onKeyDown}
-          onKeyUp={(e) => {
-            caretAtEnd.current = e.currentTarget.selectionStart === value.length;
-          }}
-          onClick={(e) => {
-            caretAtEnd.current = e.currentTarget.selectionStart === value.length;
-          }}
+          onKeyUp={(e) => syncCaret(e.currentTarget)}
+          onClick={(e) => syncCaret(e.currentTarget)}
         />
         <div className="cfoot">
-          <span className={!untinted && parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
-            {untinted ? null : statusText(value, parsed, canRun)}
+          <div className="cstatus-wrap">
+            <span className={!untinted && parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
+              {untinted ? null : statusText(value, parsed, canRun)}
+            </span>
             {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
-          </span>
+          </div>
           <div className="cfoot-actions">
             {onToggleSage && (
               <button
@@ -148,7 +194,7 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
                 <span>Sage mode</span>
               </button>
             )}
-            <button type="button" className="run" disabled={!canRun} onClick={onRun} aria-label="Run the idea">
+            <button type="button" className="run" disabled={!canRun} onClick={submit} aria-label="Run the idea">
               <ArrowRight size={13} strokeWidth={2.6} />Run
             </button>
           </div>

@@ -56,16 +56,21 @@ export function followStream<O>(
   events: z.ZodType<Outcome<O>>,
   onProgress: (progress: Progress) => void,
   failed: (message: string) => O,
+  signal?: AbortSignal,
 ): Promise<O> {
+  if (signal?.aborted) return Promise.resolve(failed("Run cancelled."));
   const { promise, resolve } = Promise.withResolvers<O>();
   let done = false;
   let close: (() => void) | null = null;
+  const onAbort = () => finish(failed("Run cancelled."));
   const finish = (outcome: O) => {
     if (done) return;
     done = true;
+    signal?.removeEventListener("abort", onAbort);
     close?.();
     resolve(outcome);
   };
+  signal?.addEventListener("abort", onAbort, { once: true });
   close = open(url, {
     message: (data) => {
       if (done) return;
@@ -99,17 +104,23 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
     async preview(pool, period) {
       return (await getJson(`/api/preview?${query({ pool, period: encodeParam(period) })}`, PreviewSchema)).candles;
     },
-    async run({ plan, defaulted, pool }, onProgress) {
+    async run({ plan, defaulted, pool }, onProgress, signal) {
       const failed = (code: RunErrorCode, message: string): RunOutcome => ({ ok: false, error: { code, message } });
       const d = defaulted.join(",");
       if (plan.kind === "rule") {
         const url = `/api/run?${query({ s: encodeParam(plan.strategy), d, pool })}`;
-        return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message));
+        return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message), signal);
       }
       // The server runs a script it holds, so the script goes up first and the run names it by id.
       const posted = await options
-        .fetch("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(plan.script) })
+        .fetch("/api/scripts", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(plan.script),
+          ...(signal ? { signal } : {}),
+        })
         .catch(() => null);
+      if (signal?.aborted) return failed("upstream", "Run cancelled.");
       if (posted === null) return failed("upstream", "The server could not be reached to save the script. Try again.");
       if (!posted.ok) {
         const code: RunErrorCode = posted.status === 429 ? "rate_limited" : posted.status === 400 || posted.status === 413 ? "invalid_strategy" : "upstream";
@@ -118,7 +129,7 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       const saved = ScriptSavedSchema.safeParse(await posted.json().catch(() => undefined));
       if (!saved.success) return failed("upstream", "The server sent a script id this page could not read.");
       const url = `/api/run?${query({ script: saved.data.id, d, pool })}`;
-      return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message));
+      return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message), signal);
     },
     async getRun(id) {
       const response = await options.fetch(`/api/runs/${encodeURIComponent(id)}`);
