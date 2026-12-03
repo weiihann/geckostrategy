@@ -129,7 +129,7 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
         />
         <div className="cfoot">
           <span className={!untinted && parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
-            {sageMode ? "Sage mode · plain language" : plain ? null : statusText(value, parsed, canRun)}
+            {untinted ? null : statusText(value, parsed, canRun)}
             {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
           </span>
           <div className="cfoot-actions">

@@ -150,15 +150,14 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 .connect { position: relative; display: flex; justify-content: center; }
 .connect-btn { display: inline-flex; align-items: center; gap: 7px; border: 0; background: transparent; padding: 6px 10px; border-radius: 8px; font-size: 13px; font-weight: 700; color: var(--ink-3); transition: color .15s, background .15s; }
 .connect-btn:hover, .connect-btn[data-open="true"] { color: var(--ink); background: var(--well); }
-.connect-pop { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 10; width: min(460px, calc(100vw - 32px)); display: grid; gap: 12px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(28, 27, 24, .14); }
+.connect-pop { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 10; width: min(360px, calc(100vw - 32px)); display: grid; gap: 5px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(28, 27, 24, .14); }
 .connect.inline { margin-top: 0; display: inline-flex; }
 .connect.inline .connect-pop { left: 0; transform: none; }
 .connect-btn.inline { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--canvas); color: var(--accent-ink); }
 .connect-btn.inline:hover, .connect-btn.inline[data-open="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
-.cx-row { display: grid; gap: 5px; }
 .cx-label { font-size: 12px; font-weight: 700; color: var(--ink-3); }
-.cx-field { display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--canvas); border: 1px solid var(--line); }
-.cx-field code { flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; padding-top: 2px; }
+.cx-field { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--canvas); border: 1px solid var(--line); }
+.cx-field code { flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .cx-copy { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink-2); transition: border-color .15s, color .15s; }
 .cx-copy:hover { border-color: var(--accent); color: var(--accent-ink); }
 
