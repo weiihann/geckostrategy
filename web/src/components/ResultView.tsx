@@ -6,6 +6,7 @@ import { shareUrlOf } from "../labUrl";
 import { EventTimeline } from "./EventTimeline";
 import { DataUsed } from "./DataUsed";
 import { Notes } from "./Notes";
+import { PeriodSplit } from "./PeriodSplit";
 import { ReplayStage } from "./ReplayStage";
 import { int, usd } from "../text";
 
@@ -382,6 +383,7 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
       <WarnCallout runId={result.id} warnings={warnings} />
       <ReplayStage result={result} t={t} playing={playing} onScrub={scrub} onTogglePlay={toggle} />
       <RiskStrip r={result} />
+      <PeriodSplit result={result} />
       <section className="analysis" aria-label="Analysis">
         <div className="analysis-head">
           <div className="analysis-tabs" role="tablist" aria-label="Strategy analysis">

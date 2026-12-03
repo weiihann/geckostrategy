@@ -81,6 +81,10 @@ describe("the what-if grid on live data", () => {
       const clicked = await fullRun(deps, corner.sentence);
       expect(corner.pnlPct).toBeCloseTo(clicked.metrics.pnlPct, 9);
       expect(corner.trades).toBe(clicked.metrics.trades);
+      expect(g.holdout).not.toBeNull();
+      expect(g.holdout?.splitAt).toBeGreaterThan(run.period.from);
+      expect(g.holdout?.splitAt).toBeLessThan(run.period.to);
+      expect(g.holdout?.summary.length).toBeGreaterThan(20);
     });
   }
 

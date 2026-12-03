@@ -3,7 +3,7 @@
  * engine, so it is parsed like any other input before anything trusts its shape.
  */
 import { z } from "zod";
-import type { Baseline, Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
+import type { Baseline, Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, SplitWindow, TokenInfo, Trade } from "../core/result";
 import { PlanSchema, type Defaulted } from "../core/strategy";
 
 const num = z.number();
@@ -112,6 +112,14 @@ const BaselineSchema: z.ZodType<Baseline> = z.object({
   medianPct: num,
   beatPct: num,
 });
+const SplitWindowSchema: z.ZodType<SplitWindow> = z.object({
+  from: num,
+  to: num,
+  regime: z.enum(["up", "down", "flat"]),
+  pnlPct: num,
+  holdPct: num,
+  trades: num,
+});
 
 
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
@@ -129,6 +137,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   skips: z.array(SkipSchema),
   metrics: MetricsSchema,
   baseline: BaselineSchema.exactOptional(),
+  splits: z.array(SplitWindowSchema).exactOptional(),
   notes: z.array(NoteSchema),
   credits: num,
   provenance: z.array(EndpointUsageSchema).exactOptional(),

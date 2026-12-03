@@ -1,5 +1,5 @@
 /** A cell is the sentence with two values edited, so the cell and the full run its click starts are the same plan. */
-import type { WhatIf, WhatIfAxis, WhatIfCell } from "../core/api";
+import type { WhatIf, WhatIfAxis, WhatIfCell, WhatIfHoldout } from "../core/api";
 import { compactUsd, pct, priceText } from "../core/format";
 import type { Metrics, Note } from "../core/result";
 import { MAX_SIGNAL_BARS, type Defaulted, type Draft, type Entry, type Exit, type Plan, type Size } from "../core/strategy";
@@ -217,11 +217,124 @@ export async function runOnHours(decide: (market: Market) => Timeline | Promise<
   return { intents: answer.intents, notes: mergeNotes(answer.notes, books.notes), books, zoomed: zoom.size };
 }
 
+const HOUR = 3_600;
+const MIN_HOLDOUT_HOURS = 5;
+
+export interface HoldoutPricing {
+  /** Full period bounds in unix seconds. */
+  readonly from: number;
+  readonly to: number;
+  /** Evaluates `variant` on `[from, to)` (unix seconds). Returns null when that slice has no candles. */
+  readonly price: (variant: Variant, from: number, to: number) => Promise<Metrics | null> | Metrics | null;
+}
+
+/** Hour-aligned 60/40 cut point in unix seconds, or null when the period is shorter than 5 hours. */
+export function holdoutCut(from: number, to: number): number | null {
+  const totalHours = Math.round((to - from) / HOUR);
+  if (totalHours < MIN_HOLDOUT_HOURS) return null;
+  const split = from + Math.round(totalHours * 0.6) * HOUR;
+  return split > from && split < to ? split : null;
+}
+
+function formatHoldoutLine(
+  rows: WhatIfAxis,
+  cols: WhatIfAxis,
+  h: Pick<WhatIfHoldout, "bestRow" | "bestCol" | "bestTrainPct" | "bestTestPct" | "ownTestPct">,
+): string {
+  if (h.bestRow === rows.own && h.bestCol === cols.own) {
+    return `Your settings were best on the first 60% (${pct(h.bestTrainPct)}). On the last 40% they made ${pct(h.ownTestPct)}.`;
+  }
+  const rowText = `${rows.label} ${axisValue(rows, rows.values[h.bestRow] ?? Number.NaN)}`;
+  const colText = `${cols.label} ${axisValue(cols, cols.values[h.bestCol] ?? Number.NaN)}`;
+  return `Best on the first 60% was ${rowText} and ${colText} (${pct(h.bestTrainPct)}). On the last 40% it made ${pct(h.bestTestPct)}. Yours made ${pct(h.ownTestPct)}.`;
+}
+
+/** One plain line summarizing the 60/40 holdout check, or null when absent. */
+export function holdoutLine(grid: Pick<WhatIf, "rows" | "cols" | "holdout">): string | null {
+  if (grid.holdout == null) return null;
+  return grid.holdout.summary || formatHoldoutLine(grid.rows, grid.cols, grid.holdout);
+}
+
+async function scoreHoldout(variants: Variants, holdout: HoldoutPricing): Promise<WhatIfHoldout | null> {
+  const split = holdoutCut(holdout.from, holdout.to);
+  if (split === null) return null;
+  const width = variants.cols.values.length;
+  const ownIndex = variants.rows.own * width + variants.cols.own;
+  const ownVariant = variants.cells[ownIndex] ?? null;
+  if (ownVariant === null) return null;
+
+  const train: (Metrics | null)[] = [];
+  for (const variant of variants.cells) {
+    if (variant === null) {
+      train.push(null);
+      continue;
+    }
+    try {
+      train.push(await holdout.price(variant, holdout.from, split));
+    } catch (error) {
+      if (!(error instanceof ScriptError)) throw error;
+      train.push(null);
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    await promise;
+  }
+
+  const ownTrain = train[ownIndex] ?? null;
+  if (ownTrain === null) return null;
+
+  // Require at least one trade on the first 60% so an inactive threshold does not win a down market by default.
+  let bestIndex = ownTrain.trades > 0 ? ownIndex : -1;
+  let bestTrain: Metrics | null = ownTrain.trades > 0 ? ownTrain : null;
+  train.forEach((m, i) => {
+    if (m === null || m.trades === 0) return;
+    if (bestTrain === null || m.pnlPct > bestTrain.pnlPct) {
+      bestIndex = i;
+      bestTrain = m;
+    }
+  });
+  if (bestIndex === -1 || bestTrain === null) return null;
+  const bestVariant = variants.cells[bestIndex];
+  if (bestVariant == null) return null;
+
+  let ownTest: Metrics | null;
+  let bestTest: Metrics | null;
+  try {
+    ownTest = await holdout.price(ownVariant, split, holdout.to);
+    bestTest = bestIndex === ownIndex ? ownTest : await holdout.price(bestVariant, split, holdout.to);
+  } catch (error) {
+    if (!(error instanceof ScriptError)) throw error;
+    return null;
+  }
+  if (ownTest === null || bestTest === null) return null;
+
+  const bestRow = Math.floor(bestIndex / width);
+  const bestCol = bestIndex % width;
+  const summary = formatHoldoutLine(variants.rows, variants.cols, {
+    bestRow,
+    bestCol,
+    bestTrainPct: bestTrain.pnlPct,
+    bestTestPct: bestTest.pnlPct,
+    ownTestPct: ownTest.pnlPct,
+  });
+  return {
+    splitAt: split * 1000,
+    bestRow,
+    bestCol,
+    bestTrainPct: bestTrain.pnlPct,
+    bestTestPct: bestTest.pnlPct,
+    ownTrainPct: ownTrain.pnlPct,
+    ownTestPct: ownTest.pnlPct,
+    summary,
+  };
+}
+
 export async function priceGrid(
   runId: string,
   variants: Variants,
   price: (variant: Variant) => Promise<Metrics> | Metrics,
   costs: { readonly approx: string | null; readonly credits: () => number },
+  holdout?: HoldoutPricing,
 ): Promise<WhatIf | null> {
   const cells: (WhatIfCell | null)[] = [];
   let holdPct: number | null = null;
@@ -244,7 +357,17 @@ export async function priceGrid(
     await promise;
   }
   if (holdPct === null) return null;
-  return { runId, rows: variants.rows, cols: variants.cols, cells, holdPct, approx: costs.approx, credits: costs.credits() };
+  const holdoutResult = holdout === undefined ? null : await scoreHoldout(variants, holdout);
+  return {
+    runId,
+    rows: variants.rows,
+    cols: variants.cols,
+    cells,
+    holdPct,
+    ...(holdoutResult === null ? {} : { holdout: holdoutResult }),
+    approx: costs.approx,
+    credits: costs.credits(),
+  };
 }
 
 /** Under this many points above its neighbours, a best cell is never called far from them. */

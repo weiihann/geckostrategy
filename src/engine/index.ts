@@ -6,3 +6,5 @@ export type { PoolDepth, PoolTrade, QuoteInput } from "./costs";
 export { mergeNotes } from "./notes";
 export { DEFAULT_BASELINE_TRIALS, effectiveDepthUsd, randomBaseline } from "./baseline";
 export type { BaselineInput } from "./baseline";
+export { classifyRegime, formatSingleWinnerNote, periodSplits, singleWinningWindow, SPLIT_BOUNDARY_NOTE, splitRanges } from "./splits";
+export type { PeriodSplitsInput } from "./splits";

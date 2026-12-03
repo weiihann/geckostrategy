@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { WhatIf, WhatIfAxis } from "../core/api";
 import type { Plan } from "../core/strategy";
-import { standout, variantsFor, variantsOf, type Variants } from "./grid";
+import type { Metrics } from "../core/result";
+import { holdoutCut, holdoutLine, priceGrid, standout, variantsFor, variantsOf, type Variants } from "./grid";
 
 const NOW = new Date("2026-12-02T04:00:00Z");
 
@@ -98,5 +99,108 @@ describe("a best cell far from its neighbours", () => {
   test("is not said when the neighbours hold up, or when the best cell lost", () => {
     expect(standout(of([20, 22, 18, 25, 30, 21, 19, 24, 20]))).toBeNull();
     expect(standout(of([-5, -6, -7, -8, -1, -9, -4, -3, -2]))).toBeNull();
+  });
+});
+
+describe("60/40 holdout check on nearby values", () => {
+  const HOUR = 3_600;
+  const T0 = Date.UTC(2026, 8, 1) / 1000;
+  const metricsOf = (pnlPct: number, trades: number, holdPct = 0): Metrics => ({
+    pnlUsd: pnlPct * 10,
+    pnlPct,
+    realizedUsd: pnlPct * 10,
+    unrealizedUsd: 0,
+    maxInvestedUsd: 1000,
+    holdPct,
+    feesUsd: 0,
+    impactUsd: 0,
+    maxDrawdownPct: 0,
+    trades,
+    wins: pnlPct > 0 ? trades : 0,
+    losses: pnlPct < 0 ? trades : 0,
+    stopsHit: 0,
+    timeInMarketPct: trades > 0 ? 30 : 0,
+  });
+
+  test("holdoutCut splits at 60% on hour boundaries and returns null under 5 hours", () => {
+    expect(holdoutCut(T0, T0 + 4 * HOUR)).toBeNull();
+    expect(holdoutCut(T0, T0 + 100 * HOUR)).toBe(T0 + 60 * HOUR);
+    expect(holdoutCut(T0, T0 + 90 * 24 * HOUR)).toBe(T0 + 54 * 24 * HOUR);
+  });
+
+  test("fits strictly on the first 60% and scores the winner and trader's own cell on the last 40%", async () => {
+    const sentence = "buy WIF when the RSI hits 30 and sell when it hits 70";
+    const v = grid(sentence);
+    const split = T0 + 60 * HOUR;
+    const end = T0 + 100 * HOUR;
+    const seenLast40: string[] = [];
+
+    const result = await priceGrid(
+      "run-1",
+      v,
+      (variant) => metricsOf(variant.sentence.includes("25") && variant.sentence.includes("75") ? 8 : 2, 4, 1),
+      { approx: null, credits: () => 0 },
+      {
+        from: T0,
+        to: end,
+        price: (variant, from, to) => {
+          const isBestTrain = variant.sentence.includes("25") && variant.sentence.includes("75");
+          const isOwn = variant.sentence === sentence;
+          const isInactive = variant.sentence.includes("20") && variant.sentence.includes("60");
+          if (to === split) {
+            // Inactive cell made 0% with 0 trades; active cells traded, with 25/75 winning first 60% at +12%.
+            if (isInactive) return metricsOf(0, 0);
+            if (isBestTrain) return metricsOf(12, 3);
+            if (isOwn) return metricsOf(-2, 3);
+            return metricsOf(-5, 2);
+          }
+          seenLast40.push(variant.sentence);
+          if (isBestTrain) return metricsOf(-4, 2);
+          if (isOwn) return metricsOf(1, 2);
+          return metricsOf(99, 2);
+        },
+      },
+    );
+
+    expect(result?.holdout).toEqual({
+      splitAt: split * 1000,
+      bestRow: 1,
+      bestCol: 3,
+      bestTrainPct: 12,
+      bestTestPct: -4,
+      ownTrainPct: -2,
+      ownTestPct: 1,
+      summary: "Best on the first 60% was RSI buy 25 and RSI sell 75 (+12.0%). On the last 40% it made −4.0%. Yours made +1.0%.",
+    });
+    // Only the trader's own cell and the first-60% winner should be scored on the last 40%.
+    expect(seenLast40).toHaveLength(2);
+    expect(holdoutLine(result!)).toBe("Best on the first 60% was RSI buy 25 and RSI sell 75 (+12.0%). On the last 40% it made −4.0%. Yours made +1.0%.");
+  });
+
+  test("says so plainly when the trader's own settings were already best on the first 60%", async () => {
+    const sentence = "buy WIF when the RSI hits 30 and sell when it hits 70";
+    const v = grid(sentence);
+    const split = T0 + 60 * HOUR;
+    const end = T0 + 100 * HOUR;
+
+    const result = await priceGrid(
+      "run-2",
+      v,
+      () => metricsOf(5, 3, 0),
+      { approx: null, credits: () => 0 },
+      {
+        from: T0,
+        to: end,
+        price: (variant, from, to) => {
+          const isOwn = variant.sentence === sentence;
+          if (to === split) return isOwn ? metricsOf(14, 3) : metricsOf(3, 2);
+          return isOwn ? metricsOf(6, 2) : metricsOf(-1, 2);
+        },
+      },
+    );
+
+    expect(result?.holdout?.bestRow).toBe(v.rows.own);
+    expect(result?.holdout?.bestCol).toBe(v.cols.own);
+    expect(holdoutLine(result!)).toBe("Your settings were best on the first 60% (+14.0%). On the last 40% they made +6.0%.");
   });
 });

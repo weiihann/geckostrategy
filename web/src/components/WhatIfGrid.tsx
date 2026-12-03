@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { WhatIf, WhatIfCell } from "../../../src/core/api";
 import type { RunResult } from "../../../src/core/result";
 import { pct } from "../../../src/core/format";
-import { axisValue, standout } from "../../../src/whatif/grid";
+import { axisValue, holdoutLine, standout } from "../../../src/whatif/grid";
 import type { DataSource } from "../data/source";
 import { plural } from "../text";
 
@@ -61,6 +61,7 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
   }
   const grid = state.status === "ready" ? state.grid : null;
   const symbol = result.token.symbol;
+  const holdout = grid === null ? null : holdoutLine(grid);
   const say = grid === null ? null : standout(grid);
 
   return (
@@ -109,6 +110,7 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
               </>
             )}
           </p>
+          {holdout !== null && <p className="wi-holdout">{holdout}</p>}
           {say !== null && <p className="wi-say">{say}</p>}
           {grid?.approx && <p className="fine">{grid.approx}</p>}
         </>

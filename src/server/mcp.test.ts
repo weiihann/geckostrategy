@@ -63,6 +63,23 @@ const Summary = z.object({
     top_trade_share_pct: z.number().nullable(),
   }),
   baseline: z.object({ trials: z.number(), median_pct: z.number(), beat_pct: z.number() }).nullable(),
+  splits: z
+    .object({
+      boundary: z.string(),
+      single_winning_window: z.string().nullable(),
+      windows: z.array(
+        z.object({
+          from: z.string(),
+          to: z.string(),
+          regime: z.enum(["up", "down", "flat"]),
+          pnl_pct: z.number(),
+          buy_and_hold_pct: z.number(),
+          versus_hold_pct: z.number(),
+          trades: z.number(),
+        }),
+      ),
+    })
+    .nullable(),
   fills: z.array(z.object({ side: z.string(), tag: z.string().nullable() })),
   credits_spent: z.number(),
   attribution: z.string(),
@@ -112,6 +129,9 @@ describe("the MCP connector", () => {
     expect(summary.baseline?.trials).toBe(200);
     expect(summary.baseline?.beat_pct).toBeGreaterThanOrEqual(0);
     expect(summary.baseline?.beat_pct).toBeLessThanOrEqual(100);
+    expect(summary.splits).not.toBeNull();
+    expect(summary.splits?.windows).toHaveLength(3);
+    expect(summary.splits?.boundary).toContain("starts flat");
     expect(summary.fills.map((f) => [f.side, f.tag])).toEqual([
       ["buy", "early-buy"],
       ["sell", "time-exit"],

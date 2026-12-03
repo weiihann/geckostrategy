@@ -8,7 +8,7 @@ import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
 import { MINUTE_MAX_DAYS, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
-import { effectiveDepthUsd, fitPoolDepth, ledger, makeQuote, mergeNotes, randomBaseline, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
+import { effectiveDepthUsd, fitPoolDepth, ledger, makeQuote, mergeNotes, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
 import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
@@ -315,6 +315,12 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     feeBps: poolInfo.feeBps,
     depthUsd: effectiveDepthUsd(books.trades, liquidity),
   });
+  let splits = null;
+  try {
+    splits = await periodSplits({ decide, market: sim.market, size, quote, solUsd });
+  } catch (error) {
+    if (!(error instanceof ScriptError)) throw error;
+  }
   const result: RunResult = {
     id,
     engine: ENGINE,
@@ -330,6 +336,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     skips: books.skips,
     metrics: books.metrics,
     ...(baseline === null ? {} : { baseline }),
+    ...(splits === null ? {} : { splits }),
     notes,
     credits: api.spent,
     provenance: api.provenance(),

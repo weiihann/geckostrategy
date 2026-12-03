@@ -168,6 +168,23 @@ export interface Baseline {
   readonly beatPct: number;
 }
 
+/** Market move over one split window by buy-and-hold return: above +15% is up, below -15% is down, otherwise flat. */
+export type SplitRegime = "up" | "down" | "flat";
+
+/** One equal third of a run's period, evaluated starting flat at its open and marking any open position at its end. */
+export interface SplitWindow {
+  /** Unix milliseconds, inclusive. */
+  readonly from: number;
+  /** Unix milliseconds, exclusive. */
+  readonly to: number;
+  readonly regime: SplitRegime;
+  /** Plan return over this window, in percent of peak cash required inside the window. */
+  readonly pnlPct: number;
+  /** Buying at the first candle of this window and holding to its last, under the same fee and impact model. */
+  readonly holdPct: number;
+  readonly trades: number;
+}
+
 export interface RunResult {
   readonly id: string;
   /** Hash of the engine source, so a result names the code that made it. */
@@ -189,6 +206,8 @@ export interface RunResult {
   readonly metrics: Metrics;
   /** Deterministic random-entry baseline on the run's hourly candles. Absent when there are no trades or on older runs. */
   readonly baseline?: Baseline;
+  /** Three equal windows across the run's period, each starting flat. Absent on very short runs or older stored runs. */
+  readonly splits?: readonly SplitWindow[];
   readonly notes: readonly Note[];
   /** CoinGecko credits this run spent. Cached pages cost nothing. */
   readonly credits: number;

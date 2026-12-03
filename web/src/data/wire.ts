@@ -3,9 +3,9 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
+import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
 import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
-import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, SplitWindow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { PlanSchema } from "../../../src/core/strategy";
 
 const num = z.number();
@@ -98,6 +98,15 @@ const BaselineSchema: z.ZodType<Baseline> = z.object({
   beatPct: num,
 });
 
+const SplitWindowSchema: z.ZodType<SplitWindow> = z.object({
+  from: num,
+  to: num,
+  regime: z.enum(["up", "down", "flat"]),
+  pnlPct: num,
+  holdPct: num,
+  trades: num,
+});
+
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
@@ -131,6 +140,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
     timeInMarketPct: num,
   }),
   baseline: BaselineSchema.exactOptional(),
+  splits: z.array(SplitWindowSchema).exactOptional(),
   notes: z.array(NoteSchema),
   credits: num,
   provenance: z.array(EndpointUsageSchema).exactOptional(),
@@ -170,6 +180,17 @@ const WhatIfAxisSchema: z.ZodType<WhatIfAxis> = z.object({
   own: num,
 });
 
+const WhatIfHoldoutSchema: z.ZodType<WhatIfHoldout> = z.object({
+  splitAt: num,
+  bestRow: num,
+  bestCol: num,
+  bestTrainPct: num,
+  bestTestPct: num,
+  ownTrainPct: num,
+  ownTestPct: num,
+  summary: z.string(),
+});
+
 export const WhatIfResponseSchema: z.ZodType<WhatIfResponse> = z.object({
   grid: z
     .object({
@@ -178,6 +199,7 @@ export const WhatIfResponseSchema: z.ZodType<WhatIfResponse> = z.object({
       cols: WhatIfAxisSchema,
       cells: z.array(z.object({ sentence: z.string(), pnlPct: num, trades: num }).nullable()),
       holdPct: num,
+      holdout: WhatIfHoldoutSchema.nullable().exactOptional(),
       approx: z.string().nullable(),
       credits: num,
     })

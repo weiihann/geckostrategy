@@ -9,7 +9,7 @@ import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortRow } f
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, EndpointUsage, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Period, Plan } from "../../../../src/core/strategy";
-import { effectiveDepthUsd, ledger, makeQuote, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
+import { effectiveDepthUsd, ledger, makeQuote, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
 import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
 import { priceGrid, runOnHours, variantsFor, type OnHours } from "../../../../src/whatif/grid";
@@ -294,6 +294,13 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         feeBps: info.pool.feeBps,
         depthUsd: effectiveDepthUsd(sim.books.trades, liquidity),
       });
+      const fullMarket: Market = { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply), zoom: new Map() };
+      let splits = null;
+      try {
+        splits = await periodSplits({ decide, market: fullMarket, size, quote: pricing.quote, solUsd: sol });
+      } catch (error) {
+        if (!(error instanceof ScriptError)) throw error;
+      }
       const result: RunResult = {
         id,
         engine: ENGINE,
@@ -304,11 +311,12 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         period: { from: span.from * 1000, to: span.to * 1000 },
         candles,
         equity: sim.books.equity,
-        grossEquity: ledger(size, sim.intents, { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply), zoom: new Map() }, zeroCostQuote(pricing.quote), sol).equity,
+        grossEquity: ledger(size, sim.intents, fullMarket, zeroCostQuote(pricing.quote), sol).equity,
         trades: sim.books.trades,
         skips: sim.books.skips,
         metrics: sim.books.metrics,
         ...(baseline === null ? {} : { baseline }),
+        ...(splits === null ? {} : { splits }),
         notes,
         credits: 0,
         provenance,
@@ -333,16 +341,23 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       const sol = solPrice(unpackCandles(solFile));
       const span = { from: result.period.from / 1000, to: result.period.to / 1000 };
       const supply = supplyOf(token.info.supply);
+      const runWindow = async (plan: Plan, winFrom: number, winTo: number) => {
+        signal.throwIfAborted();
+        const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
+        const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
+        if (!hourly.some((c) => c[0] >= winFrom && c[0] < winTo)) return null;
+        return (await runOnHours(decide, { from: winFrom, to: winTo, hourly, supply }, size, pricing.quote, sol)).books.metrics;
+      };
       return priceGrid(
         result.id,
         variants,
         async ({ plan }) => {
-          signal.throwIfAborted();
-          const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
-          const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
-          return (await runOnHours(decide, { ...span, hourly, supply }, size, pricing.quote, sol)).books.metrics;
+          const metrics = await runWindow(plan, span.from, span.to);
+          if (metrics === null) throw new Error("No candles in run window.");
+          return metrics;
         },
         { approx: null, credits: () => 0 },
+        { from: span.from, to: span.to, price: ({ plan }, winFrom, winTo) => runWindow(plan, winFrom, winTo) },
       );
     },
 

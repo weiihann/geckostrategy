@@ -85,6 +85,23 @@ export interface WhatIfCell {
 }
 
 /**
+ * Out-of-sample check on the nearby-values grid: every cell is fit on the first 60% of the period, then the winner
+ * and the trader's own cell are scored on the last 40%, each window starting flat.
+ */
+export interface WhatIfHoldout {
+  /** Unix milliseconds of the 60/40 cut point. */
+  readonly splitAt: number;
+  readonly bestRow: number;
+  readonly bestCol: number;
+  readonly bestTrainPct: number;
+  readonly bestTestPct: number;
+  readonly ownTrainPct: number;
+  readonly ownTestPct: number;
+  /** Plain-language summary of the 60/40 check for UI and agent callers. */
+  readonly summary: string;
+}
+
+/**
  * The plan at every pair of nearby values: `cells[row * cols.values.length + col]`, null where the variant could not
  * run. `approx` says in one line what the cells price differently from a full run, or null when they price the same.
  */
@@ -95,6 +112,8 @@ export interface WhatIf {
   readonly cells: readonly (WhatIfCell | null)[];
   /** Buying at the first candle and holding to the last, under the same costs as the cells. */
   readonly holdPct: number;
+  /** Out-of-sample 60/40 holdout check on the grid. Absent on older responses or when the first 60% had no trades. */
+  readonly holdout?: WhatIfHoldout | null;
   readonly approx: string | null;
   readonly credits: number;
 }

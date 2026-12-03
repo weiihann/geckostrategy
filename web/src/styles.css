@@ -1383,3 +1383,119 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
   display: grid;
   gap: 10px;
 }
+
+/* Period split strip and What-If holdout line. */
+.period-split {
+  padding: 14px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ps-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ps-boundary {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.35;
+}
+.ps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ps-cell {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+.ps-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ps-dates {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ps-regime {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  flex: none;
+}
+.ps-regime.up {
+  background: var(--gain-soft);
+  color: var(--gain);
+}
+.ps-regime.down {
+  background: var(--loss-soft);
+  color: var(--loss);
+}
+.ps-regime.flat {
+  background: var(--well);
+  color: var(--ink-2);
+}
+.ps-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.ps-pnl {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.ps-hold {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.ps-trades {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.ps-note {
+  margin: 10px 0 0;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--cost-soft);
+  color: var(--cost-ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.wi-holdout {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--well);
+  font-size: 13.5px;
+  color: var(--ink);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .ps-grid {
+    grid-template-columns: 1fr;
+  }
+}

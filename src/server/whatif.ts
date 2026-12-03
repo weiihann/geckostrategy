@@ -38,21 +38,29 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
   const supply = token.supply.total === null ? null : { tokens: token.supply.total, kind: "total" as const };
   const quote = makeQuote({ feeBps: token.pool.feeBps, liquidityUsd: liquidity });
 
+  const runWindow = async (p: typeof plan, winFrom: number, winTo: number) => {
+    signal?.throwIfAborted();
+    if (!hourly.some((c) => c[0] >= winFrom && c[0] < winTo)) return null;
+    const base = { from: winFrom, to: winTo, hourly, supply };
+    if (p.kind === "rule") return (await runOnHours((m) => timeline(p.strategy, m, spend), base, size, quote, solUsd)).books.metrics;
+    const decide = defaultScriptPool().timelineFn(
+      p.script.source,
+      { minutes: null, spend: spendSpec, template: p.script.template !== undefined },
+      signal === undefined ? {} : { signal },
+    );
+    return (await runOnHours(decide, base, size, quote, solUsd)).books.metrics;
+  };
+
   const grid = await priceGrid(
     id,
     variants,
     async ({ plan: p }) => {
-      signal?.throwIfAborted();
-      const base = { from, to, hourly, supply };
-      if (p.kind === "rule") return (await runOnHours((m) => timeline(p.strategy, m, spend), base, size, quote, solUsd)).books.metrics;
-      const decide = defaultScriptPool().timelineFn(
-        p.script.source,
-        { minutes: null, spend: spendSpec, template: p.script.template !== undefined },
-        signal === undefined ? {} : { signal },
-      );
-      return (await runOnHours(decide, base, size, quote, solUsd)).books.metrics;
+      const metrics = await runWindow(p, from, to);
+      if (metrics === null) throw new Error("No candles in run window.");
+      return metrics;
     },
     { approx: APPROX, credits: () => api.spent },
+    { from, to, price: ({ plan: p }, winFrom, winTo) => runWindow(p, winFrom, winTo) },
   );
   return { grid };
 }
