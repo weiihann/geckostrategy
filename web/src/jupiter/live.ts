@@ -9,6 +9,7 @@ import {
   CancelStartedSchema,
   ChallengeResponseSchema,
   CraftedSchema,
+  OrderListingSchema,
   PlacedSchema,
   PricesSchema,
   ProxyErrorSchema,
@@ -23,6 +24,7 @@ import {
   type CraftRequest,
   type DcaOrderRequest,
   type OrderFamily,
+  type OrderListing,
   type Placed,
   type PriceOrderRequest,
   type Prices,
@@ -30,10 +32,11 @@ import {
   type Session,
   type Vault,
 } from "../../../src/core/jupiter";
+import { shortId } from "../../../src/core/format";
 import type { Size } from "../../../src/core/strategy";
 import { dollars } from "../text";
 import { JUPITER_MIN_USD, levelUsd, sizeText, type EntryLevel, type JupiterOrder } from "./plan";
-import type { Expectation } from "./inspect";
+import type { DepositExpectation, Expectation } from "./inspect";
 
 /** Orders wait this long. Jupiter needs an expiry and suggests 30 days for long-lived orders. */
 export const EXPIRY_DAYS = 30;
@@ -61,6 +64,8 @@ export interface JupiterApi {
   placePrice(token: string, body: PriceOrderRequest): Promise<Placed>;
   placeDca(token: string, body: DcaOrderRequest): Promise<Placed>;
   cancel(token: string, family: OrderFamily, id: string): Promise<CancelStarted>;
+  /** The wallet's orders of one family, newest first. */
+  orders(token: string, family: OrderFamily): Promise<OrderListing>;
   confirmCancel(token: string, family: OrderFamily, id: string, body: ConfirmCancelRequest): Promise<Placed>;
 }
 
@@ -91,6 +96,7 @@ export function jupiterApi(send: Send, base = "/api/jupiter"): JupiterApi {
     craft: (token: string, body: CraftRequest) => call("/deposit/craft", CraftedSchema, { token, body }),
     placePrice: (token: string, body: PriceOrderRequest) => call("/orders/price", PlacedSchema, { token, body }),
     placeDca: (token: string, body: DcaOrderRequest) => call("/orders/dca", PlacedSchema, { token, body }),
+    orders: (token: string, family: OrderFamily) => call(`/orders/${family}`, OrderListingSchema, { method: "GET", token }),
     cancel: (token: string, family: OrderFamily, id: string) => call(`/orders/${family}/cancel/${encodeURIComponent(id)}`, CancelStartedSchema, { token }),
     confirmCancel: (token: string, family: OrderFamily, id: string, body: ConfirmCancelRequest) =>
       call(`/orders/${family}/confirm-cancel/${encodeURIComponent(id)}`, PlacedSchema, { token, body }),
@@ -307,16 +313,21 @@ async function wallet<T>(step: Promise<T>): Promise<T> {
 }
 
 /**
- * Reads a base64 transaction from Jupiter, refuses it unless it does only what `expect` allows, then has the wallet
- * sign it and returns it signed, base64.
+ * Reads a base64 transaction from Jupiter and says why the wallet must not sign it, or null when it does only what
+ * `expect` allows. The drawer runs this before it asks Phantom for a signature.
  */
-export async function signBase64(signer: Signer, transaction: string, expect: Expectation): Promise<string> {
-  // web3.js and the reader load only when a transaction is signed, so the plan never downloads them.
+export async function refusalOf(transaction: string, expect: Expectation): Promise<string | null> {
+  // web3.js and the reader load only when a transaction is read, so the plan never downloads them.
   const [{ VersionedTransaction }, { inspect }] = await Promise.all([import("@solana/web3.js"), import("./inspect")]);
-  const tx = VersionedTransaction.deserialize(fromBase64(transaction));
-  const refusal = await inspect(tx, expect);
+  return inspect(VersionedTransaction.deserialize(fromBase64(transaction)), expect);
+}
+
+/** Reads a base64 transaction from Jupiter, refuses it unless it does only what `expect` allows, then has the wallet sign it and returns it signed, base64. */
+export async function signBase64(signer: Signer, transaction: string, expect: Expectation): Promise<string> {
+  const refusal = await refusalOf(transaction, expect);
   if (refusal !== null) throw new JupiterFailure("unsafe", refusal, null);
-  const signed = await wallet(signer.signTransaction(tx));
+  const { VersionedTransaction } = await import("@solana/web3.js");
+  const signed = await wallet(signer.signTransaction(VersionedTransaction.deserialize(fromBase64(transaction))));
   return toBase64(signed.serialize());
 }
 
@@ -335,10 +346,19 @@ export interface Steps {
   readonly onStep: (text: string) => void;
 }
 
-/** Opens the vault on first use, has the wallet sign the deposit, and creates the order with it. */
-export async function place({ api, signer, address, token, onStep }: Steps, ticket: Ticket): Promise<Placed> {
+/** A crafted deposit, with what its transaction may do before the wallet signs it. */
+export interface PreparedDeposit {
+  readonly crafted: Crafted;
+  readonly expectation: DepositExpectation;
+}
+
+/**
+ * Opens the vault on first use and crafts the deposit for the ticket's order, which must name that vault. Nothing is
+ * signed and no order exists yet.
+ */
+export async function prepare({ api, address, token, onStep }: Steps, ticket: Ticket): Promise<PreparedDeposit> {
   onStep("Opening your Jupiter vault");
-  await api.vault(token);
+  const { vaultPubkey } = await api.vault(token);
   onStep("Preparing the deposit");
   const o = ticket.order;
   const crafted = await api.craft(
@@ -347,19 +367,44 @@ export async function place({ api, signer, address, token, onStep }: Steps, tick
       ? { inputMint: o.inputMint, outputMint: o.outputMint, userAddress: address, amount: o.inputAmount, orderType: "price", orderSubType: ticket.order.orderType }
       : { inputMint: o.inputMint, outputMint: o.outputMint, userAddress: address, amount: o.inputAmount, orderType: "dca" },
   );
+  // The deposit goes where Jupiter said its vault is, or where it goes is not Jupiter's word.
+  if (crafted.receiverAddress !== vaultPubkey) {
+    throw new JupiterFailure("unsafe", `Jupiter crafted this deposit for ${shortId(crafted.receiverAddress)}, not the vault it opened for your wallet. Nothing was signed.`, null);
+  }
+  return {
+    crafted,
+    expectation: {
+      kind: "deposit",
+      wallet: address,
+      mint: o.inputMint,
+      amount: BigInt(o.inputAmount),
+      outputMint: o.outputMint,
+      vault: crafted.receiverAddress,
+      accounts: [crafted.inputTokenAccount, ...(crafted.outputTokenAccount === undefined ? [] : [crafted.outputTokenAccount])],
+    },
+  };
+}
+
+/** Has the wallet sign the crafted deposit, checked first, and creates the order with it. The deposit lands on chain in the same call. */
+export async function signAndPlace({ api, signer, address, token, onStep }: Steps, ticket: Ticket, { crafted, expectation }: PreparedDeposit): Promise<Placed> {
   onStep("Approve the deposit");
-  const depositSignedTx = await signBase64(signer, crafted.transaction, { kind: "deposit", wallet: address, mint: o.inputMint, amount: BigInt(o.inputAmount) });
+  const depositSignedTx = await signBase64(signer, crafted.transaction, expectation);
   onStep("Placing the order");
   const deposit = { depositRequestId: crafted.requestId, depositSignedTx, userPubkey: address };
   return ticket.family === "price" ? api.placePrice(token, { ...ticket.order, ...deposit }) : api.placeDca(token, { ...ticket.order, ...deposit });
 }
 
-/** Stops the order, then has the wallet sign the withdrawal that returns what the vault still holds. */
-export async function cancel({ api, signer, address, token, onStep }: Steps, family: OrderFamily, id: string): Promise<Placed> {
+/** Opens the vault on first use, has the wallet sign the deposit, and creates the order with it. */
+export async function place(steps: Steps, ticket: Ticket): Promise<Placed> {
+  return signAndPlace(steps, ticket, await prepare(steps, ticket));
+}
+
+/** Stops the order, funded in `mint`, then has the wallet sign the withdrawal that returns what the vault still holds to the wallet's account for it. */
+export async function cancel({ api, signer, address, token, onStep }: Steps, family: OrderFamily, id: string, mint: string): Promise<Placed> {
   onStep("Stopping the order");
   const started = await api.cancel(token, family, id);
   onStep("Approve the withdrawal");
-  const signedTransaction = await signBase64(signer, started.transaction, { kind: "withdrawal", wallet: address });
+  const signedTransaction = await signBase64(signer, started.transaction, { kind: "withdrawal", wallet: address, mint });
   onStep("Returning the funds to your wallet");
   return api.confirmCancel(token, family, id, { signedTransaction, cancelRequestId: started.requestId });
 }

@@ -36,14 +36,16 @@ describe("the mock flow, from sign-in to cancel", () => {
 
     // `place` runs the real inspect on the mock's deposit, so a deposit that failed the checks would throw here.
     const placed = await place(s, ticket);
-    expect(mock.orders()).toEqual([{ id: placed.id, family: ticket.family, inputMint: ticket.order.inputMint, inputAmount: ticket.order.inputAmount }]);
+    expect(mock.orders()).toEqual([{ id: placed.id, family: ticket.family, inputMint: ticket.order.inputMint, outputMint: ticket.order.outputMint, inputAmount: ticket.order.inputAmount }]);
+    expect((await mock.api.orders("mock-token", ticket.family)).orders).toEqual([{ id: placed.id, state: "open", inputMint: ticket.order.inputMint, outputMint: ticket.order.outputMint, inputAmount: ticket.order.inputAmount }]);
+    expect((await mock.api.orders("mock-token", ticket.family === "price" ? "dca" : "price")).orders).toEqual([]);
     expect(signed).toEqual([`message:Mock sign-in for ${MOCK_WALLET}. Nothing is sent to Jupiter.`, "transaction"]);
     expect(placed.txSignature).toMatch(/^mock-deposit-\d+$/);
 
-    const withdrawn = await cancel(s, ticket.family, placed.id);
+    const withdrawn = await cancel(s, ticket.family, placed.id, ticket.order.inputMint);
     expect(withdrawn.id).toBe(placed.id);
     expect(mock.orders()).toEqual([]);
-    expect(signed).toEqual([`message:Mock sign-in for ${MOCK_WALLET}. Nothing is sent to Jupiter.`, "transaction", "transaction"]);
+    expect((await mock.api.orders("mock-token", ticket.family)).orders).toEqual([]);
     expect(steps).toEqual([
       "Opening your Jupiter vault",
       "Preparing the deposit",
@@ -54,7 +56,7 @@ describe("the mock flow, from sign-in to cancel", () => {
       "Returning the funds to your wallet",
     ]);
 
-    const again = await cancel(s, ticket.family, placed.id).catch((e: unknown) => e);
+    const again = await cancel(s, ticket.family, placed.id, ticket.order.inputMint).catch((e: unknown) => e);
     expect(again).toBeInstanceOf(JupiterFailure);
   });
 
@@ -68,23 +70,24 @@ describe("the mock flow, from sign-in to cancel", () => {
 describe("chooseFlow", () => {
   /** An api that must never be asked for anything. */
   const refuse = () => Promise.reject(new Error("the server was called"));
-  const untouched: JupiterApi = { prices: refuse, challenge: refuse, verify: refuse, vault: refuse, craft: refuse, placePrice: refuse, placeDca: refuse, cancel: refuse, confirmCancel: refuse };
+  const untouched: JupiterApi = { prices: refuse, challenge: refuse, verify: refuse, vault: refuse, craft: refuse, placePrice: refuse, placeDca: refuse, orders: refuse, cancel: refuse, confirmCancel: refuse };
   const jupiterWith = (replies: () => Response) =>
     Object.assign(async () => replies(), { preconnect: () => {} });
-  const serverApi = (apiKey: string | null, reply: () => Response) => {
-    const server = jupiterRoutes({ apiKey, fetch: jupiterWith(reply) });
+  /** The server's routes on a Jupiter that answers `reply`, in mock mode or live, keyed or keyless. */
+  const serverApi = (mode: "mock" | "live", apiKey: string | null, reply: () => Response) => {
+    const server = jupiterRoutes({ mode, apiKey, fetch: jupiterWith(reply) });
     return jupiterApi((url, init) => Promise.resolve(server.request(url, init)), "");
   };
   const priced = () => Response.json({ [WIF]: { usdPrice: 2, decimals: 6 }, [SOL_MINT]: { usdPrice: 150, decimals: 9 } });
 
-  const cases: readonly [string, "demo" | "live", JupiterApi, JupiterFlow["kind"], "demo" | "no_key" | null][] = [
+  const cases: readonly [string, "demo" | "live", JupiterApi, JupiterFlow["kind"], "demo" | "server" | null][] = [
     ["demo data plays on the mock without asking the server", "demo", untouched, "mock", "demo"],
-    ["a live server without a key plays on the mock", "live", serverApi(null, priced), "mock", "no_key"],
-    ["a live server with a key runs the real flow, never the mock", "live", serverApi("k", priced), "live", null],
-    ["a live server whose Jupiter fails blocks rather than pretending", "live", serverApi("k", () => Response.json({ error: "down" }, { status: 500 })), "blocked", null],
-    ["a live server with a key and no price for the token blocks", "live", serverApi("k", () => Response.json({})), "blocked", null],
+    ["a server in mock mode plays on the mock, key or no key", "live", serverApi("mock", "k", priced), "mock", "server"],
+    ["a live server without a key runs the real flow too", "live", serverApi("live", null, priced), "live", null],
+    ["a live server with a key runs the real flow, never the mock", "live", serverApi("live", "k", priced), "live", null],
+    ["a live server whose Jupiter fails blocks rather than pretending", "live", serverApi("live", "k", () => Response.json({ error: "down" }, { status: 500 })), "blocked", null],
+    ["a live server with a key and no price for the token blocks", "live", serverApi("live", "k", () => Response.json({})), "blocked", null],
   ];
-
   test.each(cases)("%s", async (_, sourceKind, api, kind, why) => {
     const flow = await chooseFlow({ sourceKind, api, mint: WIF, lastPrice: LAST });
     expect(flow.kind).toBe(kind);

@@ -3,8 +3,10 @@ import { PublicKey } from "@solana/web3.js";
 import { SOL_MINT, USDC_MINT } from "../../../src/core/jupiter";
 import type { LevelOp } from "../../../src/core/strategy";
 import { jupiterRoutes } from "../../../src/server/jupiter";
-import { aboveSlippageBps, base58, crossedLevels, JupiterFailure, jupiterApi, place, signBase64, signIn, ticketCautions, ticketFor, triggerText, type Market, type Signer } from "./live";
-import { base64Of, transferChecked, txOf } from "./fakeTx";
+import { aboveSlippageBps, base58, crossedLevels, JupiterFailure, jupiterApi, place, prepare, refusalOf, signBase64, signIn, ticketCautions, ticketFor, triggerText, type JupiterApi, type Market, type Signer } from "./live";
+import { mockJupiter } from "./mock";
+import { base64Of, tokenAccountOf, transfer, transferChecked, txOf } from "./fakeTx";
+import type { DepositExpectation } from "./inspect";
 
 const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const WALLET = "BQ72nSv9f3PRyRKCBnHLVrerrv37CYTHm5h3s9VSGQDV";
@@ -199,7 +201,7 @@ test("base58 matches web3.js, leading zero bytes included", () => {
 
 describe("signBase64", () => {
   const deposit = base64Of(txOf(WALLET, [transferChecked(OTHER, USDC_MINT, VAULT, WALLET, 100_000_000n)]));
-  const expectation = { kind: "deposit", wallet: WALLET, mint: USDC_MINT, amount: 100_000_000n } as const;
+  const expectation: DepositExpectation = { kind: "deposit", wallet: WALLET, mint: USDC_MINT, amount: 100_000_000n, outputMint: WIF, vault: VAULT, accounts: [VAULT] };
 
   test("a deposit that matches the order reaches the wallet and comes back byte for byte", async () => {
     const { signer, asked } = phantom();
@@ -214,6 +216,21 @@ describe("signBase64", () => {
     expect(error instanceof JupiterFailure ? error.code : null).toBe("unsafe");
     expect(asked).toEqual([]);
   });
+
+  test("a withdrawal that returns the order's token to the wallet's own account reaches the wallet", async () => {
+    const { signer, asked } = phantom();
+    const withdrawal = base64Of(txOf(WALLET, [transfer(OTHER, await tokenAccountOf(WALLET, USDC_MINT), VAULT, 5n)]));
+    expect(await signBase64(signer, withdrawal, { kind: "withdrawal", wallet: WALLET, mint: USDC_MINT })).toBe(withdrawal);
+    expect(asked).toEqual(["transaction"]);
+  });
+
+  test("a withdrawal that returns the order's token anywhere but the wallet's own account never reaches the wallet", async () => {
+    const { signer, asked } = phantom();
+    const error = await signBase64(signer, base64Of(txOf(WALLET, [transfer(OTHER, OTHER, VAULT, 5n)])), { kind: "withdrawal", wallet: WALLET, mint: USDC_MINT }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JupiterFailure);
+    expect(error instanceof JupiterFailure ? error.code : null).toBe("unsafe");
+    expect(asked).toEqual([]);
+  });
 });
 
 test("the drawer's calls reach Jupiter through the server with the documented fields", async () => {
@@ -223,7 +240,7 @@ test("the drawer's calls reach Jupiter through the server with the documented fi
     Response.json({ type: "message", challenge: "Sign this message" }),
     Response.json({ authMode: "access_refresh", accessToken: "jwt", refreshToken: "r", expiresAt: "2026-12-02T00:15:00.000Z", tokenType: "Bearer" }),
     Response.json({ userPubkey: WALLET, vaultPubkey: VAULT, privyVaultId: "v" }),
-    Response.json({ transaction: depositTx, requestId: "req-1", receiverAddress: VAULT, mint: USDC_MINT, amount: "100000000", tokenDecimals: 6 }),
+    Response.json({ transaction: depositTx, requestId: "req-1", receiverAddress: VAULT, mint: USDC_MINT, amount: "100000000", tokenDecimals: 6, inputTokenAccount: VAULT }),
     Response.json({ id: "order-1", txSignature: "deposit-sig", depositConfirmed: true }),
   ];
   const jupiterFetch: typeof fetch = Object.assign(
@@ -235,7 +252,7 @@ test("the drawer's calls reach Jupiter through the server with the documented fi
     },
     { preconnect: () => {} },
   );
-  const server = jupiterRoutes({ apiKey: "k", fetch: jupiterFetch });
+  const server = jupiterRoutes({ mode: "live", apiKey: "k", fetch: jupiterFetch });
   const api = jupiterApi((url, init) => Promise.resolve(server.request(url, init)), "");
   const { signer, asked } = phantom();
 
@@ -244,11 +261,35 @@ test("the drawer's calls reach Jupiter through the server with the documented fi
   const ticket = ticketFor({ kind: "limit_buy", entry: { usd: 1.5, op: "touch" } }, usd100, market, NOW);
   const placed = await place({ api, signer, address: WALLET, token: session.accessToken, onStep: (s) => steps.push(s) }, ticket);
 
-  expect(placed).toEqual({ id: "order-1", txSignature: "deposit-sig" });
+  expect(placed).toEqual({ id: "order-1", txSignature: "deposit-sig", depositConfirmed: true });
   expect(asked).toEqual(["message", "transaction"]);
   expect(sent[1]?.body).toEqual({ type: "message", walletPubkey: WALLET, signature: base58(new Uint8Array(64).fill(7)), authMode: "access_refresh" });
   expect(sent[3]?.body).toEqual({ inputMint: USDC_MINT, outputMint: WIF, userAddress: WALLET, amount: "100000000", orderType: "price", orderSubType: "single" });
   expect(sent[4]?.body).toEqual({ ...ticket.order, depositRequestId: "req-1", depositSignedTx: depositTx, userPubkey: WALLET });
   expect(sent.slice(2).map((s) => s.auth)).toEqual(["Bearer jwt", "Bearer jwt", "Bearer jwt"]);
   expect(steps).toEqual(["Opening your Jupiter vault", "Preparing the deposit", "Approve the deposit", "Placing the order"]);
+});
+
+test("prepare crafts the deposit and signs nothing, and refusalOf is the check before the wallet signs", async () => {
+  const mock = mockJupiter({ mint: WIF, lastPrice: 2 });
+  const { signer, asked } = phantom();
+  const steps: string[] = [];
+  const { crafted, expectation } = await prepare({ api: mock.api, signer, address: WALLET, token: "mock-token", onStep: (s) => steps.push(s) }, ticketFor({ kind: "limit_buy", entry: { usd: 1.5, op: "touch" } }, usd100, market, NOW));
+  expect(asked).toEqual([]);
+  expect(steps).toEqual(["Opening your Jupiter vault", "Preparing the deposit"]);
+  expect(expectation).toMatchObject({ kind: "deposit", wallet: WALLET, mint: USDC_MINT, amount: 100_000_000n, outputMint: WIF, vault: (await mock.api.vault("mock-token")).vaultPubkey });
+  expect(await refusalOf(crafted.transaction, expectation)).toBeNull();
+  expect(await refusalOf(crafted.transaction, { ...expectation, amount: 1n })).toBe("This deposit would move 100000000 units of the token from your wallet, more than the order's 1. GeckoStrategy stopped before asking Phantom to sign.");
+  expect(await refusalOf(crafted.transaction, { ...expectation, accounts: [OTHER] })).toContain("not to the order's account in Jupiter's vault");
+});
+
+test("a craft that names another vault than the one Jupiter opened for the wallet is refused before anything is signed", async () => {
+  const mock = mockJupiter({ mint: WIF, lastPrice: 2 });
+  const { signer, asked } = phantom();
+  const api: JupiterApi = { ...mock.api, craft: async (...args) => ({ ...(await mock.api.craft(...args)), receiverAddress: OTHER }) };
+  const error = await prepare({ api, signer, address: WALLET, token: "mock-token", onStep: () => {} }, ticketFor({ kind: "limit_buy", entry: { usd: 1.5, op: "touch" } }, usd100, market, NOW)).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(JupiterFailure);
+  expect(error instanceof JupiterFailure ? error.code : null).toBe("unsafe");
+  expect(error instanceof JupiterFailure ? error.message : "").toContain("not the vault it opened for your wallet");
+  expect(asked).toEqual([]);
 });

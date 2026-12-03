@@ -25,6 +25,8 @@ primary_region = "sin"
 [env]
   PORT = "8787"
   PUBLIC_URL = "https://geckostrategy.fly.dev"
+  # The drawer plays orders on a mock until this says "live".
+  JUPITER_MODE = "mock"
 
-# The server reads only COINGECKO_API_KEY and, for live Jupiter orders, JUPITER_API_KEY. Import just those:
+# The server reads COINGECKO_API_KEY and, optionally, JUPITER_API_KEY, which only raises Jupiter's keyless rate limit. Import just those:
 #   grep -E '^(COINGECKO|JUPITER)_API_KEY=' .env | fly secrets import
