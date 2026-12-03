@@ -297,4 +297,69 @@ describe("GET /api/run?script=", () => {
     open();
     await Promise.all([first.text(), second.text()]);
   });
+
+  test("answers /api/health while a slow script pass spins near the limit", async () => {
+    const deps = fixtureDeps((url) => {
+      const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
+      if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
+      if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
+      if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(hourly.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
+      if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
+      return null;
+    }, NOW);
+    const app = createApp(deps, { trustFlyClientIp: false, jupiter, publicOrigin: PUBLIC_ORIGIN });
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    try {
+      const spin: Script = {
+        ...script,
+        source: "export default function onBar(t) { let x = 0; while (true) x++; }",
+        summary: ["Spins until the pass time limit."],
+      };
+      const saved = await (await fetch(`${base}/api/scripts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(spin) })).json();
+
+      const runStart = performance.now();
+      const runRes = await fetch(`${base}/api/run?script=${saved.id}&pool=${POOL}`);
+      const reader = runRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let streamText = "";
+      // Wait until candles are loaded, right before the script pass begins.
+      while (!streamText.includes('"step":"candles"')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        streamText += decoder.decode(chunk.value, { stream: true });
+      }
+      const finishRun = (async () => {
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          streamText += decoder.decode(chunk.value, { stream: true });
+        }
+        return performance.now();
+      })();
+
+      // QuickJS's interrupt handler runs on wall time inside a worker thread, so fake timers cannot drive it.
+      await Bun.sleep(150);
+      const healthStart = performance.now();
+      const healthRes = await fetch(`${base}/api/health`);
+      const healthBody = await healthRes.json();
+      const healthDone = performance.now();
+      const runDone = await finishRun;
+
+      expect(healthRes.status).toBe(200);
+      expect(healthBody.ok).toBe(true);
+      expect(healthDone - healthStart).toBeLessThan(200);
+      // Health answered while the 2 s script pass was still running, not after it finished.
+      expect(healthDone - runStart).toBeLessThan(1_000);
+      expect(runDone - healthDone).toBeGreaterThan(1_000);
+      const outcome = outcomeOf(streamText);
+      expect(outcome.error?.code).toBe("script_error");
+      expect(outcome.error?.message).toContain("time limit of 2 s");
+    } finally {
+      server.stop(true);
+    }
+  });
 });

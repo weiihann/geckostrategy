@@ -130,13 +130,13 @@ export interface Simulated {
  * Calls `decide` until it answers `done`, fetching the finer candles it asks for. `decide` is a rule's `timeline` or a
  * script's, so both run on the same zoom loop.
  */
-export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (market: Market) => Timeline, base: Omit<Market, "zoom">): Promise<Simulated> {
+export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (market: Market) => Timeline | Promise<Timeline>, base: Omit<Market, "zoom">): Promise<Simulated> {
   const zoom = new Map<number, Zoom>();
   const market: Market = { ...base, zoom };
   let minute = 0;
   let second = 0;
   let unzoomed = 0;
-  let answer = decide(market);
+  let answer = await decide(market);
   while (answer.kind === "zoom") {
     const fresh = answer.requests.filter((r) => (r.timing === "minute" ? zoom.get(r.hour)?.minute : zoom.get(r.hour)?.second) == null);
     // Each round asks only for a timing not yet fetched, so a repeat means the loop would never end.
@@ -153,7 +153,7 @@ export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (ma
       if (r.timing === "minute") minute++;
       else second++;
     }
-    answer = decide(market);
+    answer = await decide(market);
   }
   return { answer, market, zoomed: { minute, second }, unzoomed };
 }
@@ -162,13 +162,9 @@ export async function simulate(api: CoinGeckoGet, pool: PoolAddress, decide: (ma
  * The SOL price at a unix ms from the deepest pool where wSOL is the base token: the close of the last hour that
  * opened by then, or the first close for a time before the data.
  */
-export async function solPrices(api: CoinGeckoGet, from: number, to: number): Promise<(tsMs: number) => number> {
-  const pools = must(await tokenPools(api, { token: WSOL }, { maxAgeMs: DAY_MS }), "SOL's pools");
-  const deepest = pools.filter((p) => p.baseToken === WSOL).sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0];
-  if (deepest === undefined) throw new UpstreamError("CoinGecko lists no pool that prices SOL.");
-  const candles = await poolCandles(api, deepest.pool, "hour", from - HOUR, to);
+export function solPriceAt(candles: readonly Candle[]): (tsMs: number) => number {
   const first = candles[0];
-  if (first === undefined) throw new UpstreamError("CoinGecko has no SOL candles for the period.");
+  if (first === undefined) return () => Number.NaN;
   return (tsMs) => {
     const t = tsMs / 1000;
     let lo = 0;
@@ -180,4 +176,17 @@ export async function solPrices(api: CoinGeckoGet, from: number, to: number): Pr
     }
     return candles[lo]?.[4] ?? first[4];
   };
+}
+
+export async function solCandles(api: CoinGeckoGet, from: number, to: number): Promise<Candle[]> {
+  const pools = must(await tokenPools(api, { token: WSOL }, { maxAgeMs: DAY_MS }), "SOL's pools");
+  const deepest = pools.filter((p) => p.baseToken === WSOL).sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0];
+  if (deepest === undefined) throw new UpstreamError("CoinGecko lists no pool that prices SOL.");
+  const candles = await poolCandles(api, deepest.pool, "hour", from - HOUR, to);
+  if (candles.length === 0) throw new UpstreamError("CoinGecko has no SOL candles for the period.");
+  return candles;
+}
+
+export async function solPrices(api: CoinGeckoGet, from: number, to: number): Promise<(tsMs: number) => number> {
+  return solPriceAt(await solCandles(api, from, to));
 }

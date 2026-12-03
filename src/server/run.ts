@@ -13,9 +13,8 @@ import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
-import { historyStart, MINUTE_HISTORY, scriptTimelineFn } from "../script/adapter";
+import { historyStart, MINUTE_HISTORY } from "../script/adapter";
 import { ScriptError } from "../script/error";
-import { loadQuickJS } from "../script/sandbox";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import {
@@ -29,12 +28,15 @@ import {
   poolCandles,
   resolvePeriod,
   simulate,
-  solPrices,
+  solCandles,
+  solPriceAt,
   tradingStopped,
   UpstreamError,
   type TradesWindow,
 } from "./market";
 import { RunResultSchema } from "./schemas";
+import { defaultScriptPool } from "./script-pool";
+import type { SpendSpec } from "./script-protocol";
 
 /** A run spends at most this many credits; a rule that fires on every hour for two years stops here, not at the plan's cap. */
 const RUN_BUDGET = 1_000;
@@ -121,7 +123,7 @@ export async function runPlan(deps: ServerDeps, request: RunRequest, onProgress:
   const api = meter(deps.api, RUN_BUDGET, signal === undefined ? {} : { signal });
   const emit = (p: Omit<Progress, "type">) => onProgress({ type: "progress", ...p });
   try {
-    return await run(deps, api, request, emit);
+    return await run(deps, api, request, emit, signal);
   } catch (error) {
     if (error instanceof ScriptError) return fail("script_error", error.message);
     if (error instanceof BudgetError && error.rateLimited) return fail("rate_limited", error.message);
@@ -130,7 +132,7 @@ export async function runPlan(deps: ServerDeps, request: RunRequest, onProgress:
   }
 }
 
-async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: Omit<Progress, "type">) => void): Promise<RunOutcome> {
+async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: Omit<Progress, "type">) => void, signal?: AbortSignal): Promise<RunOutcome> {
   const { plan, defaulted, pool } = request;
   const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
   const nowMs = deps.now();
@@ -195,12 +197,18 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   });
 
   const supply = coin.totalSupply === null ? null : { tokens: coin.totalSupply, kind: "total" as const };
-  const solUsd = size.currency === "SOL" ? await solPrices(api, span.from, span.to) : () => Number.NaN;
+  const sol = size.currency === "SOL" ? await solCandles(api, span.from, span.to) : null;
+  const solUsd = sol === null ? () => Number.NaN : solPriceAt(sol);
   const spend = sizeUsd(size, solUsd);
-  const decide: (market: Market) => Timeline =
+  const spendSpec: SpendSpec = sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
+  const decide: (market: Market) => Timeline | Promise<Timeline> =
     plan.kind === "rule"
       ? (m) => timeline(plan.strategy, m, spend)
-      : scriptTimelineFn(await loadQuickJS(), plan.script.source, { minutes, sizeUsd: spend, template: plan.script.template !== undefined });
+      : defaultScriptPool().timelineFn(
+          plan.script.source,
+          { minutes, spend: spendSpec, template: plan.script.template !== undefined },
+          signal === undefined ? {} : { signal },
+        );
   const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply });
   const zoomed = minutes === null ? sim.zoomed.minute : sim.zoomed.second;
   emit({
