@@ -36,11 +36,10 @@ Anything the parser can't express runs through the MCP connector at `/mcp`. The 
 ## How the numbers are made
 
 - **Prices.** Pool OHLCV from the CoinGecko API in USD. Hourly candles scan the period. Minute candles time each trigger. 15-second candles settle triggers that land in the same minute. On 2 Dec the API returned WIF minute candles from May 2024 and 15-second candles from May 2025.
-- **Fills.** A level order fills at the level, or at the candle open when price gaps through it. The fee comes from the pool, or 25 bps when the API has none. Price impact comes from the pool's own trades near the fill when CoinGecko has them, from April 2025 on, and from liquidity otherwise. Each fill says which method priced it.
-- **Conflicts.** When the take-profit and the stop both sit inside the finest candle, the stop wins and the trade is flagged.
-- **Context.** Every result shows buy-and-hold over the same period, total costs and the worst drawdown. A rule with fixed price levels gets a note that levels picked from a chart look better than they will next time.
-- **Market cap.** A market cap level converts to a price through the token's circulating supply from CoinGecko, or total supply when circulating is missing. The result says which.
-
+- **Fills.** A level order fills at the level, or at the candle open when price gaps through it. The fee comes from the pool, or 25 bps when the API has none. Price impact comes from the pool's own trades before the fill (15 minutes, else 1 hour) when CoinGecko has them from April 2025 on, and falls back to today's pool liquidity with a note otherwise. Each fill says which method priced it.
+- **Conflicts.** When the take-profit and the stop both sit inside the finest candle, the stop wins and the trade is flagged. Unzoomed fills whose trigger depends on whether a candle's extreme came before the move are also flagged as ambiguous.
+- **Accounting and context.** Returns and drawdown are measured on the peak cash the plan ever needed at risk, so a spot plan never shows a drawdown below -100%. Drawdown checks hourly lows while a position is held, and the before-costs curve reruns the same intents at zero fee and zero impact. Every result shows buy-and-hold, a 200-trial random-entry baseline matching the run's trade count and hold lengths, longest time underwater, worst trade, and top-trade gain share. Warnings flag chart-picked levels, small closed-trade samples, and concentrated gains.
+- **Market cap.** A market cap level converts to a price through the token's total supply from CoinGecko (or circulating supply when available in bundled data). The result says which.
 Every CoinGecko number carries "Data by CoinGecko API". Every number GeckoStrategy derives carries "GeckoStrategy computation".
 
 ## What happens to the first build

@@ -167,16 +167,15 @@ export function fitPoolDepth(trades: readonly PoolTrade[], usdPerSol: number): P
   return { ok: true, depthUsd: fit.depth * DEPTH_FACTOR * usdPerSol, trades: trades.length };
 }
 
-/** The depth the pool's trades near an intent give, in USD at the SOL price the intent's market price implies. */
+/** The depth the pool's trades at or before an intent give, in USD at the SOL price the intent's market price implies. */
 function tradeDepth(intent: Intent, feeRate: number, trades: readonly PoolTrade[]): PoolDepth {
-  // The window can reach past the fill, but a price after it, a pump for one, would misstate the SOL price at the fill.
-  // So the anchor is the newest trade at or before it, and with none the trades cannot price the order.
+  const past = trades.filter((t) => t.ts <= intent.ts);
   let anchor: PoolTrade | null = null;
-  for (const t of trades) if (t.ts <= intent.ts && (anchor === null || t.ts >= anchor.ts)) anchor = t;
+  for (const t of past) if (anchor === null || t.ts >= anchor.ts) anchor = t;
   if (anchor === null) return { ok: false, reason: "No pool trade came before the order to price it from." };
   // The anchor's mid in SOL is the same price as the candle level in USD, which gives the SOL price at the fill.
   const midSol = execPrice(anchor) / (1 + feeRate * side(anchor));
-  return fitPoolDepth(trades, intent.marketPrice / midSol);
+  return fitPoolDepth(past, intent.marketPrice / midSol);
 }
 
 /** Builds the quote function for one pool. Pure: the same intents and amounts always quote the same. */
@@ -209,5 +208,23 @@ function poolQuote(input: QuoteInput, feeRate: number): QuoteFn {
     if (liquidityUsd === null) return { kind: "refused", cause: "unpriced", text: "The pool has no liquidity to price this order against." };
     if (liquidityUsd <= 0) return { kind: "refused", cause: "no_depth", text: "The pool has no liquidity to price this order against." };
     return swap(intent, amount, feeRate, liquidityUsd / 2, { method: "liquidity", liquidityUsd });
+  };
+}
+
+/**
+ * Wraps a quote function so fillable swaps execute at market price with zero fee and zero impact, while still
+ * refusing orders the pool could not execute (drained, stopped, unpriced, or an entry buy over 5% of depth).
+ */
+export function zeroCostQuote(quote: QuoteFn): QuoteFn {
+  return (intent, amount) => {
+    const q = quote(intent, amount);
+    if (q.kind === "refused" && (intent.side === "buy" || q.cause !== "too_big")) return q;
+    return {
+      kind: "filled",
+      avgPrice: intent.marketPrice,
+      feeUsd: 0,
+      impactUsd: 0,
+      impact: q.kind === "filled" ? q.impact : { method: "liquidity", liquidityUsd: Number.POSITIVE_INFINITY },
+    };
   };
 }

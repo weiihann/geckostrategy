@@ -54,12 +54,19 @@ const textOf = (result: z.infer<typeof CallToolResultSchema>) => result.content.
 const Summary = z.object({
   run_id: z.string(),
   link: z.string(),
-  result: z.object({ trades: z.number(), pnl_pct: z.number(), buy_and_hold_pct: z.number() }),
+  result: z.object({
+    trades: z.number(),
+    pnl_pct: z.number(),
+    buy_and_hold_pct: z.number(),
+    max_underwater_hours: z.number().nullable(),
+    worst_trade_pct: z.number().nullable(),
+    top_trade_share_pct: z.number().nullable(),
+  }),
+  baseline: z.object({ trials: z.number(), median_pct: z.number(), beat_pct: z.number() }).nullable(),
   fills: z.array(z.object({ side: z.string(), tag: z.string().nullable() })),
   credits_spent: z.number(),
   attribution: z.string(),
 });
-
 const Cohort = z.object({
   run_id: z.string(),
   summary: z.object({ tested: z.number(), beat_holding: z.number(), survivorship_gap: z.string() }),
@@ -98,6 +105,13 @@ describe("the MCP connector", () => {
     // A 20% rise, less the fee and price impact on both swaps.
     expect(summary.result.pnl_pct).toBeGreaterThan(0);
     expect(summary.result.pnl_pct).toBeLessThan(20);
+    expect(summary.result.max_underwater_hours).toBeGreaterThanOrEqual(0);
+    expect(summary.result.worst_trade_pct).toBeGreaterThan(0);
+    expect(summary.result.top_trade_share_pct).toBe(100);
+    expect(summary.baseline).not.toBeNull();
+    expect(summary.baseline?.trials).toBe(200);
+    expect(summary.baseline?.beat_pct).toBeGreaterThanOrEqual(0);
+    expect(summary.baseline?.beat_pct).toBeLessThanOrEqual(100);
     expect(summary.fills.map((f) => [f.side, f.tag])).toEqual([
       ["buy", "early-buy"],
       ["sell", "time-exit"],

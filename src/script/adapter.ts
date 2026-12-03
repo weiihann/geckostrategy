@@ -165,7 +165,7 @@ function sellHits(pos: Position, live: readonly Live[], v: View): Sell[] {
           ? `The price opened at ${usd(open)}, below the ${o.pct}% trailing stop from the high of ${usd(hit.extreme)}${tagged(o)}`
           : `The price fell ${o.pct}% from the high of ${usd(hit.extreme)} to ${usd(hit.price)}${tagged(o)}`;
         // The high is taken to come before the low inside a candle; finer candles say otherwise.
-        out.push({ live: l, ...hit, reason: "trailing_stop", cls: "stop", level: hit.price, portion: "rest", text, undecided: high > pos.high, ambiguous: false });
+        out.push({ live: l, ...hit, reason: "trailing_stop", cls: "stop", level: hit.price, portion: "rest", text, undecided: !hit.gap && high > pos.high, ambiguous: false });
         break;
       }
       default:
@@ -267,7 +267,12 @@ function evaluate(st: State, live: readonly Live[], v: View): Plan {
   if (classes.has("stop")) inner = [inner.reduce((a, b) => (b.level > a.level ? b : a))];
   if (classes.has("tp")) inner.sort((a, b) => a.level - b.level);
   const hadInner = inner.length > 0;
-  if (inner.some((c) => c.undecided)) critical = true;
+  for (const c of inner) {
+    if (c.undecided) {
+      critical = true;
+      c.ambiguous = true;
+    }
+  }
 
   // A resting buy waits for a later candle than one that sold, as an entry does in the engine.
   const buy = buyHit(st, live, v, sells.length > 0 || hadInner || v.candle[0] <= st.closedAt);
@@ -333,6 +338,7 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
     pos.buys += 1;
     pos.high = Math.max(pos.high, buy.price);
     if (buy.live.order.tag !== undefined) pos.filled.push(buy.live.order.tag);
+    const ambiguous = buy.undecided;
     record(st, {
       position: pos.n,
       side: "buy",
@@ -345,8 +351,9 @@ function apply(st: State, live: readonly Live[], plan: Plan, v: View): boolean {
       portion: null,
       timing: v.timing,
       gap: buy.gap,
-      ambiguous: false,
+      ambiguous,
     });
+    if (ambiguous) st.ambiguous = true;
   }
   // A buy inside the candle may have come after the high, so that high does not count for a trailing stop.
   if (st.pos !== null && (buy === null || buy.atOpen)) st.pos.high = Math.max(st.pos.high, high);
@@ -474,7 +481,11 @@ export function scriptTimeline(open: () => Sandbox, market: Market, run: ScriptR
   const notes: Note[] = [];
   if (st.ambiguous) {
     const n = st.intents.filter((x) => x.ambiguous).length;
-    notes.push({ level: "warn", code: "ambiguous_candle", text: `${n} sell${n === 1 ? "" : "s"} sat in one candle with another trigger, and the engine took the stop.` });
+    notes.push({
+      level: "warn",
+      code: "ambiguous_candle",
+      text: `${n} fill${n === 1 ? "" : "s"} depended on price order inside one candle without finer data. Where a stop and take profit shared a candle, the stop won.`,
+    });
   }
   if (st.pos !== null) notes.push(STILL_HOLDING, MARKED_AT_EXIT);
   if (st.capped) notes.push({ level: "warn", code: "intents_capped", text: `The run stopped after ${MAX_INTENTS.toLocaleString("en-US")} buys and sells, the most one run makes.` });

@@ -7,9 +7,9 @@
 import type { Progress, WhatIf } from "../../../../src/core/api";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortRow } from "../../../../src/core/cohort";
 import { compactUsd } from "../../../../src/core/format";
-import { grossEquityOf, type Candle, type EndpointUsage, type Note, type RunOutcome, type RunResult, type TokenCandidate, type TokenInfo } from "../../../../src/core/result";
+import type { Candle, EndpointUsage, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Period, Plan } from "../../../../src/core/strategy";
-import { makeQuote, sizeUsd, timeline } from "../../../../src/engine";
+import { effectiveDepthUsd, ledger, makeQuote, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
 import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
 import { priceGrid, runOnHours, variantsFor, type OnHours } from "../../../../src/whatif/grid";
@@ -285,8 +285,17 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         { endpoint: "/onchain/networks/solana/pools/{pool}/ohlcv/hour", calls: 1, cached: 0, credits: 0, from: span.from * 1000, to: span.to * 1000, bundled: true },
         ...(token.depth ? [{ endpoint: "/onchain/networks/solana/pools/{pool}/trades/range", calls: 1, cached: 0, credits: 0, bundled: true }] : []),
       ];
+      const id = newId();
+      const baseline = randomBaseline({
+        seed: id,
+        candles,
+        trades: sim.books.trades,
+        pnlPct: sim.books.metrics.pnlPct,
+        feeBps: info.pool.feeBps,
+        depthUsd: effectiveDepthUsd(sim.books.trades, liquidity),
+      });
       const result: RunResult = {
-        id: newId(),
+        id,
         engine: ENGINE,
         createdAt: Date.now(),
         plan,
@@ -295,10 +304,11 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         period: { from: span.from * 1000, to: span.to * 1000 },
         candles,
         equity: sim.books.equity,
-        grossEquity: grossEquityOf(sim.books.equity, sim.books.trades),
+        grossEquity: ledger(size, sim.intents, { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply), zoom: new Map() }, zeroCostQuote(pricing.quote), sol).equity,
         trades: sim.books.trades,
         skips: sim.books.skips,
         metrics: sim.books.metrics,
+        ...(baseline === null ? {} : { baseline }),
         notes,
         credits: 0,
         provenance,

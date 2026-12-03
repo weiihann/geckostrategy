@@ -5,7 +5,7 @@
 import { z } from "zod";
 import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfResponse } from "../../../src/core/api";
 import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
-import type { Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { PlanSchema } from "../../../src/core/strategy";
 
 const num = z.number();
@@ -92,6 +92,12 @@ const EndpointUsageSchema: z.ZodType<EndpointUsage> = z.object({
   bundled: z.boolean().exactOptional(),
 });
 
+const BaselineSchema: z.ZodType<Baseline> = z.object({
+  trials: num,
+  medianPct: num,
+  beatPct: num,
+});
+
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
   engine: z.string(),
@@ -115,12 +121,16 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
     feesUsd: num,
     impactUsd: num,
     maxDrawdownPct: num,
+    maxUnderwaterHours: num.exactOptional(),
+    worstTradePct: nullableNum.exactOptional(),
+    topTradeSharePct: nullableNum.exactOptional(),
     trades: num,
     wins: num,
     losses: num,
     stopsHit: num,
     timeInMarketPct: num,
   }),
+  baseline: BaselineSchema.exactOptional(),
   notes: z.array(NoteSchema),
   credits: num,
   provenance: z.array(EndpointUsageSchema).exactOptional(),

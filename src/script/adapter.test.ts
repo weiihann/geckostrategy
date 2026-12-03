@@ -96,4 +96,20 @@ describe("a script's walk", () => {
     expect(tagAt(48)).toBe(`2 ${T0 + 86_400} 20 43.5 19.5 43.25`);
     expect(tagAt(71)?.startsWith("2 ")).toBe(true);
   });
+
+  test("unzoomed buyDip and trailingStop fills that rely on the bar's own high are marked ambiguous", async () => {
+    const source = `export default function onBar(t) {
+  if (t.positions === 0) t.buyDip(20, 1.5, { tag: "dip" });
+  if (t.position !== null) t.trailingStop(20, { tag: "trail" });
+}`;
+    // Hour 0: high 1.6 > 1.5, low 1.2 <= 1.28 -> buyDip fills at 1.28, undecided without zoom.
+    // Hour 1: high 2.0 > 1.28, low 1.5 <= 1.6 -> trailingStop fills at 1.6, undecided without zoom.
+    const market = marketOf(hours([candle(1.35, 1.6, 1.2, 1.3), candle(1.3, 2.0, 1.5, 1.8)]));
+    const { intents, notes } = settle(scriptTimelineFn(await loadQuickJS(), source, hourly), market);
+    expect(intents.map((i) => [i.side, i.tag, i.ambiguous])).toEqual([
+      ["buy", "dip", true],
+      ["sell", "trail", true],
+    ]);
+    expect(notes.map((n) => n.code)).toContain("ambiguous_candle");
+  });
 });

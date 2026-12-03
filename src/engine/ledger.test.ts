@@ -34,8 +34,8 @@ describe("ledger", () => {
     expect(l.metrics).toMatchObject({ pnlUsd: -200, pnlPct: -20, realizedUsd: -200, unrealizedUsd: 0, maxInvestedUsd: 1000, trades: 1, wins: 0, losses: 1, stopsHit: 1 });
     // Equity starts at 0, is up $20 at hour 1's close (1000 tokens at $1.02), then down $200 after the stop.
     expect(l.equity.map(([ts, usd]) => [(ts / 1000 - T0) / HOUR, Math.round(usd * 1e6) / 1e6])).toEqual([[0, 0], [1, 0], [2, 20], [3, -200], [4, -200]]);
-    // From the $20 peak to -$200 is $220 of the $1,000 invested.
-    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-22, 9);
+    // Account equity peaks at $1,020 at hour 1's close, then falls to $800 after the stop: -220 / 1020.
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo((-220 / 1020) * 100, 9);
     // Hold buys at the first close, $1, and sells at the last, $0.72.
     expect(l.metrics.holdPct).toBeCloseTo(-28, 9);
     expect(l.metrics.timeInMarketPct).toBeCloseTo(25, 9);
@@ -198,7 +198,7 @@ describe("ledger", () => {
     const l = ledger(s.size, t.intents, m, sellsTooBig, solAt20);
     expect(l.trades.map((x) => x.open)).toEqual([true]);
     expect(l.skips.map((x) => x.cause)).toEqual(causes);
-    expect(l.notes.map((n) => n.code)).toEqual(ledgerNotes);
+    expect(l.notes.filter((n) => n.code === "still_holding" || n.code === "marked_at_exit").map((n) => n.code)).toEqual(ledgerNotes);
     const codes = mergeNotes(t.notes, l.notes).map((n) => n.code);
     expect(codes.filter((c) => c === "still_holding" || c === "marked_at_exit").sort()).toEqual(["marked_at_exit", "still_holding"]);
   });
@@ -243,5 +243,85 @@ describe("ledger", () => {
     const { intents } = run(s, m, noCandles, solUsd);
     expect(intents.filter((i) => i.side === "sell").map((i) => [i.marketPrice, i.gap, i.text])).toEqual(sells);
     expect(ledger(s.size, intents, m, free, solUsd).trades[0]?.pnlPct).toBeCloseTo(pnlPct, 9);
+  });
+
+  test("repeating losses count the peak cash required, so pnlPct and drawdown stay bounded to -100%", () => {
+    // Three sequential buys at $1, each stopped out at $0.50 (-$500 each, -$1,500 total).
+    // Before the 3rd buy, cash is -$1,000, so funding the 3rd $1,000 buy requires $2,000 peak capital.
+    const s = strategy({ type: "price", op: "touch", usd: 1 }, [{ type: "loss_pct", pct: 50 }], { repeat: "every_time" });
+    const m = market(
+      hours([
+        candle(1.2, 1.2, 0.95, 1.0),
+        candle(0.5, 0.5, 0.5, 0.5),
+        candle(1.0, 1.0, 1.0, 1.0),
+        candle(0.5, 0.5, 0.5, 0.5),
+        candle(1.0, 1.0, 1.0, 1.0),
+        candle(0.5, 0.5, 0.5, 0.5),
+      ]),
+    );
+    const l = books(s, m);
+    expect(l.trades).toHaveLength(3);
+    expect(l.metrics.pnlUsd).toBeCloseTo(-1500, 9);
+    expect(l.metrics.maxInvestedUsd).toBeCloseTo(2000, 9);
+    expect(l.metrics.pnlPct).toBeCloseTo(-75, 9);
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-75, 9);
+    expect(l.metrics.maxDrawdownPct).toBeGreaterThanOrEqual(-100);
+  });
+
+  test("drawdown divides by peak account equity, so a 10x gain then 50% fall is -50%, not -500%", () => {
+    const s = strategy({ type: "at_start" }, []);
+    const m = market(hours([candle(1, 1, 1, 1), candle(1, 10, 1, 10), candle(10, 10, 5, 5)]));
+    const l = books(s, m);
+    expect(l.metrics.pnlUsd).toBeCloseTo(4000, 9);
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+  });
+
+  test("drawdown uses hourly lows while a position is held, not just closes", () => {
+    const s = strategy({ type: "at_start" }, []);
+    const m = market(hours([candle(1, 1.05, 0.98, 1), candle(1, 1.05, 0.5, 1.02)]));
+    const l = books(s, m);
+    expect(l.metrics.pnlUsd).toBeCloseTo(20, 9);
+    expect(l.metrics.maxDrawdownPct).toBeCloseTo(-50, 9);
+  });
+
+  test("computes maxUnderwaterHours, worstTradePct, and topTradeSharePct, and warns on small sample or concentrated gains", () => {
+    // Six closed trades: 1 big win (+80% = $800), 1 small win (+20% = $200), 4 losses (-10% each).
+    // Closed trades = 6 (>= 5, so no small_sample), but top trade makes 800 / 1000 = 80% > 60% -> concentrated_gains!
+    const s = strategy({ type: "price", op: "touch", usd: 1 }, [
+      { type: "gain_pct", pct: 20, portion: "rest" },
+      { type: "loss_pct", pct: 10 },
+    ], { repeat: "every_time" });
+    const m = market(
+      hours([
+        candle(1.1, 1.1, 0.95, 1.0),    // h0: buy #1 at $1
+        candle(1.8, 1.8, 1.8, 1.8),     // h1: gap up to $1.80 -> sell #1 (+80%, +$800)
+        candle(1.0, 1.0, 1.0, 1.0),     // h2: buy #2 at $1
+        candle(1.2, 1.2, 1.2, 1.2),     // h3: sell #2 at $1.20 (+20%, +$200) -> peak equity at h3 close ($2,000)
+        candle(1.0, 1.0, 1.0, 1.0),     // h4: buy #3 at $1
+        candle(0.9, 0.9, 0.9, 0.9),     // h5: stop #3 at $0.90 (-10%) -> underwater 1h (h5..h6)
+        candle(1.0, 1.0, 1.0, 1.0),     // h6: buy #4 at $1 -> underwater 2h
+        candle(0.85, 0.85, 0.85, 0.85), // h7: gap stop #4 at $0.85 (-15%) -> underwater 3h
+        candle(1.0, 1.0, 1.0, 1.0),     // h8: buy #5 at $1 -> underwater 4h
+        candle(0.9, 0.9, 0.9, 0.9),     // h9: stop #5 at $0.90 (-10%) -> underwater 5h
+        candle(1.0, 1.0, 1.0, 1.0),     // h10: buy #6 at $1 -> underwater 6h
+        candle(0.9, 0.9, 0.9, 0.9),     // h11: stop #6 at $0.90 (-10%) -> underwater 7h (from h4 close = h5 to h11 close = h12)
+      ]),
+    );
+    const l = books(s, m);
+    expect(l.trades).toHaveLength(6);
+    expect(l.metrics.worstTradePct).toBeCloseTo(-15, 9);
+    expect(l.metrics.topTradeSharePct).toBeCloseTo(80, 9);
+    expect(l.metrics.maxUnderwaterHours).toBe(7);
+    expect(l.notes.map((n) => n.code)).toContain("concentrated_gains");
+    expect(l.notes.map((n) => n.code)).not.toContain("small_sample");
+
+    // Fewer than 5 closed trades emits a small_sample warning.
+    const small = books(
+      strategy({ type: "at_start" }, [{ type: "loss_pct", pct: 10 }]),
+      market(hours([candle(1, 1, 1, 1), candle(0.9, 0.9, 0.9, 0.9)])),
+    );
+    expect(small.metrics.worstTradePct).toBeCloseTo(-10, 9);
+    expect(small.metrics.topTradeSharePct).toBeNull();
+    expect(small.notes.find((n) => n.code === "small_sample")?.level).toBe("warn");
   });
 });

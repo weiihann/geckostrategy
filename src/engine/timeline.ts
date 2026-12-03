@@ -237,7 +237,7 @@ function exitCandidates(ctx: Context, pos: Position, v: View): Sell[] {
           level: hit.price,
           portion: "rest",
           text,
-          undecided: candle[2] > pos.high,
+          undecided: !hit.gap && candle[2] > pos.high,
           ambiguous: false,
         });
         return;
@@ -378,7 +378,12 @@ function evaluate(ctx: Context, st: State, v: View): Plan {
   // Take profits stack in level order because the price passes the nearer one first.
   if (classes.has("tp")) inner.sort((a, b) => a.level - b.level);
   const hadInner = inner.length > 0;
-  if (inner.some((c) => c.undecided)) critical = true;
+  for (const c of inner) {
+    if (c.undecided) {
+      critical = true;
+      c.ambiguous = true;
+    }
+  }
   const soldAtOpen = st.pos === null ? 1 : soldAfter(st.pos.sold, sells);
   const held = soldAtOpen < CLOSED ? st.pos : null;
   const e = ctx.strategy.entry;
@@ -459,6 +464,7 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
   pos.usd += usd;
   pos.tokens += usd / buy.price;
   pos.high = Math.max(pos.high, buy.price);
+  const ambiguous = buy.kind === "entry" && buy.undecided;
   record(st, {
     position: pos.n,
     side: "buy",
@@ -469,8 +475,9 @@ function fireBuy(ctx: Context, st: State, buy: Buy, ts: number, timing: Timing):
     portion: null,
     timing,
     gap: buy.gap,
-    ambiguous: false,
+    ambiguous,
   });
+  if (ambiguous) st.ambiguous = true;
 }
 
 /** Records one intent, and ends the run at the most intents one run makes, so no rule can run without end. */
@@ -729,7 +736,7 @@ export const timeline: TimelineFn = (strategy, market, spend) => {
     notes.unshift({
       level: "warn",
       code: "ambiguous_candle",
-      text: `${n} sell${n === 1 ? "" : "s"} sat in one candle with another trigger. The engine took the stop, or the take profit when no stop was in it.`,
+      text: `${n} fill${n === 1 ? "" : "s"} depended on price order inside one candle without finer data. Where a stop and take profit shared a candle, the stop won.`,
     });
   }
   if (strategy.entry.type === "at_start" && st.positions > 0) {

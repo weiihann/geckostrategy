@@ -126,6 +126,13 @@ describe("makeQuote on the pool's trades", () => {
     expect(q.avgPrice / (mid14 * 100)).toBeCloseTo(1 + 1000 / 85_000, 6);
   });
 
+  test("trades after the fill are ignored when fitting depth", () => {
+    // Only 5 trades before ts (too few to fit), and 25 trades after ts. Must not use the post-fill trades.
+    const mixed = rows.map((r, i) => ({ ...r, ts: i < 5 ? ts - (5 - i) : ts + 1 + i }));
+    const q = makeQuote({ feeBps: 0, liquidityUsd: null, trades: new Map([[ts, mixed]]) })(intent("buy", marketPrice, ts), { usd: 1000 });
+    expect(q.kind).toBe("refused");
+  });
+
   test("an intent with no trades near it falls back to liquidity", () => {
     const q = quote(intent("buy", marketPrice, ts + 1), { usd: 1000 });
     expect(q.kind === "filled" && q.impact.method).toBe("liquidity");

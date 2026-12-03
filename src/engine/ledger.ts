@@ -10,7 +10,7 @@
  * would return, through the same quote with reason `period_end`: a gain nobody could collect is not counted.
  */
 import { utc } from "../core/format";
-import type { Candle, Fill, Metrics, Skip, Trade } from "../core/result";
+import type { Candle, Fill, Metrics, Note, Skip, Trade } from "../core/result";
 import type { Size } from "../core/strategy";
 import type { Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
@@ -97,9 +97,9 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   const books = new Map<number, Book>();
   const skips: Skip[] = [];
   const fills: Fill[] = [];
-  /** Cost of every token held right now, across positions. */
-  let invested = 0;
-  let maxInvestedUsd = 0;
+  /** Cumulative net cash flow from fills, and the peak cash ever required to fund buys without margin. */
+  let netCash = 0;
+  let peakCapitalUsd = 0;
 
   for (const intent of intents) {
     let book = books.get(intent.position);
@@ -133,8 +133,8 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       book.costUsd += usd;
       book.heldBasis += usd;
       book.firstTs ??= intent.ts;
-      invested += usd;
-      maxInvestedUsd = Math.max(maxInvestedUsd, invested);
+      netCash -= usd;
+      peakCapitalUsd = Math.max(peakCapitalUsd, -netCash);
       continue;
     }
     if (book.tokens <= EMPTY) continue;
@@ -155,7 +155,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     book.valueUsd += usd - q.feeUsd;
     book.realizedUsd += usd - q.feeUsd - basisOut;
     book.lastSellTs = intent.ts;
-    invested -= basisOut;
+    netCash += usd - q.feeUsd;
   }
 
   const trades: Trade[] = [];
@@ -187,31 +187,50 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   }
 
   // Equity at every hourly close, cash plus the held tokens at that close, starting at 0 at the first open. The last
-  // point holds the exit value instead, so the curve ends where the trades do.
+  // point holds the exit value instead, so the curve ends where the trades do. Drawdown measures account equity
+  // (peakCapitalUsd + cash + held value) against its running peak, using hourly lows while a position is held, so a
+  // spot plan always stays in [-100%, 0%].
   const equity: (readonly [number, number])[] = [];
   let cash = 0;
   let held = 0;
-  let peak = 0;
-  let drawdownUsd = 0;
+  let peakEquity = peakCapitalUsd;
+  let peakTs = candles[0] === undefined ? 0 : candles[0][0] * 1000;
+  let maxUnderwaterMs = 0;
+  let maxDrawdownPct = 0;
+  const recordDd = (eq: number): void => {
+    if (peakEquity <= 0) return;
+    const dd = ((Math.max(0, eq) - peakEquity) / peakEquity) * 100;
+    if (dd < maxDrawdownPct) maxDrawdownPct = dd;
+  };
   let k = 0;
   for (const [i, c] of candles.entries()) {
     const closeMs = (c[0] + HOUR) * 1000;
-    while (k < fills.length && (fills[k]!.ts < closeMs || i === candles.length - 1)) {
+    const isLast = i === candles.length - 1;
+    if (equity.length === 0) equity.push([c[0] * 1000, 0]);
+    while (k < fills.length && (fills[k]!.ts < closeMs || isLast)) {
       const f = fills[k]!;
       if (f.side === "buy") {
         cash -= f.tokens * f.avgPrice + f.feeUsd;
         held += f.tokens;
       } else {
         cash += f.usd - f.feeUsd;
-        held -= f.tokens;
+        held = Math.max(0, held - f.tokens);
+        if (held <= EMPTY) held = 0;
+        recordDd(peakCapitalUsd + cash + held * f.marketPrice);
       }
       k++;
     }
-    if (equity.length === 0) equity.push([c[0] * 1000, 0]);
-    const value = cash + (i === candles.length - 1 ? markedUsd : held * c[4]);
+    if (held > EMPTY) recordDd(peakCapitalUsd + cash + held * c[3]);
+    const value = cash + (isLast ? markedUsd : held * c[4]);
     equity.push([closeMs, value]);
-    peak = Math.max(peak, value);
-    drawdownUsd = Math.min(drawdownUsd, value - peak);
+    const closeEquity = Math.max(0, peakCapitalUsd + value);
+    recordDd(closeEquity);
+    if (closeEquity + EMPTY >= peakEquity) {
+      peakEquity = Math.max(peakEquity, closeEquity);
+      peakTs = closeMs;
+    } else if (peakCapitalUsd > 0) {
+      maxUnderwaterMs = Math.max(maxUnderwaterMs, closeMs - peakTs);
+    }
   }
 
   let pnlUsd = 0;
@@ -221,28 +240,43 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   let losses = 0;
   let stopsHit = 0;
   let heldMs = 0;
+  let closedTrades = 0;
+  let worstTradePct: number | null = null;
+  let positiveGainsUsd = 0;
+  let bestGainUsd = 0;
   for (const t of trades) {
     pnlUsd += t.pnlUsd;
     heldMs += t.heldMs;
-    if (t.pnlUsd > 0) wins++;
+    if (!t.open) closedTrades++;
+    if (t.pnlUsd > 0) {
+      wins++;
+      positiveGainsUsd += t.pnlUsd;
+      if (t.pnlUsd > bestGainUsd) bestGainUsd = t.pnlUsd;
+    }
     if (t.pnlUsd < 0) losses++;
+    if (worstTradePct === null || t.pnlPct < worstTradePct) worstTradePct = t.pnlPct;
     stopsHit += t.sells.filter((f) => f.reason === "stop" || f.reason === "trailing_stop").length;
   }
   for (const book of books.values()) {
     realizedUsd += book.realizedUsd;
     unrealizedUsd += book.unrealizedUsd;
   }
+  const topTradeSharePct = positiveGainsUsd > 0 ? (bestGainUsd / positiveGainsUsd) * 100 : null;
+  const maxUnderwaterHours = maxUnderwaterMs / (HOUR * 1000);
 
   const metrics: Metrics = {
     pnlUsd,
-    pnlPct: maxInvestedUsd > 0 ? (pnlUsd / maxInvestedUsd) * 100 : 0,
+    pnlPct: peakCapitalUsd > 0 ? (pnlUsd / peakCapitalUsd) * 100 : 0,
     realizedUsd,
     unrealizedUsd,
-    maxInvestedUsd,
+    maxInvestedUsd: peakCapitalUsd,
     holdPct: hold(size, candles, quote, solUsd),
     feesUsd: fills.reduce((s, f) => s + f.feeUsd, 0),
     impactUsd: fills.reduce((s, f) => s + f.impactUsd, 0),
-    maxDrawdownPct: maxInvestedUsd > 0 ? (drawdownUsd / maxInvestedUsd) * 100 : 0,
+    maxDrawdownPct,
+    maxUnderwaterHours,
+    worstTradePct,
+    topTradeSharePct,
     trades: trades.length,
     wins,
     losses,
@@ -250,5 +284,23 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
     timeInMarketPct: periodMs > 0 ? Math.min(100, (heldMs / periodMs) * 100) : 0,
   };
   // The timeline names a position held at the end; one held only because its sell was refused is the ledger's to name.
-  return { trades, skips, equity, metrics, notes: stuckAtEnd ? [STILL_HOLDING, MARKED_AT_EXIT] : [] };
+  const notes: Note[] = stuckAtEnd ? [STILL_HOLDING, MARKED_AT_EXIT] : [];
+  if (trades.length > 0 && closedTrades < 5) {
+    notes.push({
+      level: "warn",
+      code: "small_sample",
+      text:
+        closedTrades === 0
+          ? "No trade has closed yet, so this result rests on an open position."
+          : `Only ${closedTrades} closed trade${closedTrades === 1 ? "" : "s"} in this period. Fewer than 5 is too small a sample to trust.`,
+    });
+  }
+  if (trades.length >= 2 && topTradeSharePct !== null && topTradeSharePct > 60) {
+    notes.push({
+      level: "warn",
+      code: "concentrated_gains",
+      text: `One trade made ${Math.round(topTradeSharePct)}% of the gains, so the result leans heavily on a single fill.`,
+    });
+  }
+  return { trades, skips, equity, metrics, notes };
 };

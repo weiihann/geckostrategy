@@ -3,7 +3,7 @@
  * engine, so it is parsed like any other input before anything trusts its shape.
  */
 import { z } from "zod";
-import type { Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
+import type { Baseline, Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, TokenInfo, Trade } from "../core/result";
 import { PlanSchema, type Defaulted } from "../core/strategy";
 
 const num = z.number();
@@ -80,6 +80,9 @@ const MetricsSchema: z.ZodType<Metrics> = z.object({
   feesUsd: num,
   impactUsd: num,
   maxDrawdownPct: num,
+  maxUnderwaterHours: num.exactOptional(),
+  worstTradePct: nullableNum.exactOptional(),
+  topTradeSharePct: nullableNum.exactOptional(),
   trades: num,
   wins: num,
   losses: num,
@@ -104,6 +107,12 @@ const EndpointUsageSchema: z.ZodType<EndpointUsage> = z.object({
   to: num.exactOptional(),
   bundled: z.boolean().exactOptional(),
 });
+const BaselineSchema: z.ZodType<Baseline> = z.object({
+  trials: num,
+  medianPct: num,
+  beatPct: num,
+});
+
 
 export const RunResultSchema: z.ZodType<RunResult> = z.object({
   id: z.string(),
@@ -119,6 +128,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   trades: z.array(TradeSchema),
   skips: z.array(SkipSchema),
   metrics: MetricsSchema,
+  baseline: BaselineSchema.exactOptional(),
   notes: z.array(NoteSchema),
   credits: num,
   provenance: z.array(EndpointUsageSchema).exactOptional(),

@@ -71,7 +71,7 @@ export interface Fill {
   readonly timing: "hour" | "minute" | "second";
   /** The price opened beyond the level, so the fill took the open. */
   readonly gap: boolean;
-  /** Two exits sat inside the finest candle, and the engine took the stop, else the take profit. */
+  /** Two exits shared the finest candle, or the fill depended on whether the candle's extreme came before the trigger. */
   readonly ambiguous: boolean;
 }
 
@@ -92,17 +92,24 @@ export interface Trade {
 
 export interface Metrics {
   readonly pnlUsd: number;
-  /** On the most USD the strategy had in the market at once. */
+  /** Return on `maxInvestedUsd`, the peak cash required to fund the plan without margin. */
   readonly pnlPct: number;
   readonly realizedUsd: number;
   readonly unrealizedUsd: number;
+  /** Peak cash in USD the plan ever needed at risk to fund its buys, accounting for prior realized losses. */
   readonly maxInvestedUsd: number;
   /** Buying at the first candle and holding to the last, after the same fee and impact. */
   readonly holdPct: number;
   readonly feesUsd: number;
   readonly impactUsd: number;
-  /** Largest fall of equity from a previous peak, as a negative percent. */
+  /** Largest percentage fall of account equity from its running peak, using hourly lows while held, bounded to [-100, 0]. */
   readonly maxDrawdownPct: number;
+  /** Longest stretch, in hours, that account equity stayed below its prior peak. */
+  readonly maxUnderwaterHours?: number;
+  /** Return of the worst trade, in percent. Null when there are no trades. */
+  readonly worstTradePct?: number | null;
+  /** Share of total positive trade gains earned by the single best winning trade, in percent (0 to 100). Null when no trade made money. */
+  readonly topTradeSharePct?: number | null;
   readonly trades: number;
   readonly wins: number;
   readonly losses: number;
@@ -148,6 +155,19 @@ export interface EndpointUsage {
   readonly bundled?: boolean;
 }
 
+/**
+ * Deterministic random-entry baseline: 200 trials with the same trade count and hold lengths on the run's hourly
+ * candles, priced with the same fee and depth model. Shows whether entry timing beat random market exposure.
+ */
+export interface Baseline {
+  /** Number of random-entry trials run. */
+  readonly trials: number;
+  /** Median return across trials, in percent of each trial's peak capital required. */
+  readonly medianPct: number;
+  /** Share of trials whose return the plan strictly beat, in percent (0 to 100). */
+  readonly beatPct: number;
+}
+
 export interface RunResult {
   readonly id: string;
   /** Hash of the engine source, so a result names the code that made it. */
@@ -162,11 +182,13 @@ export interface RunResult {
   readonly candles: readonly Candle[];
   /** `[unix ms, USD]`: cash plus the marked position, starting at 0. */
   readonly equity: readonly (readonly [number, number])[];
-  /** `[unix ms, USD]`: equity before fees and price impact, derived from `equity` and the fills. */
+  /** `[unix ms, USD]`: equity from rerunning the same intents at zero fee and zero impact. */
   readonly grossEquity?: readonly (readonly [number, number])[];
   readonly trades: readonly Trade[];
   readonly skips: readonly Skip[];
   readonly metrics: Metrics;
+  /** Deterministic random-entry baseline on the run's hourly candles. Absent when there are no trades or on older runs. */
+  readonly baseline?: Baseline;
   readonly notes: readonly Note[];
   /** CoinGecko credits this run spent. Cached pages cost nothing. */
   readonly credits: number;
@@ -175,8 +197,8 @@ export interface RunResult {
 }
 
 /**
- * Equity before fees and price impact, derived from net equity by adding back cumulative fill fees and impact.
- * Uses the same fill-to-bar boundary as the ledger (`fill.ts < ts`, plus any remaining fills on the last point).
+ * Additive approximation of before-costs equity for older stored runs that lack `result.grossEquity`.
+ * New runs compute `grossEquity` directly by rerunning the ledger at zero fee and zero impact.
  */
 export function grossEquityOf(
   equity: readonly (readonly [number, number])[],

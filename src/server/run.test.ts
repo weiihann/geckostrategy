@@ -223,6 +223,32 @@ describe("the trades a fill's impact is fitted from", () => {
     expect(tradeQueries.map((q) => q.to - q.from).sort((a, b) => a - b)).toEqual([16 * 60_000, 16 * 60_000, 61 * 60_000, 61 * 60_000]);
   });
 
+  test("never widens past the fill time when prior trades cannot fit, and warns that it fell back to today's liquidity", async () => {
+    // No trades before any fill, only trades in the hour after. The engine must never ask for or fit from future trades.
+    const { deps, tradeQueries } = scene({
+      hourly: HOURLY,
+      minutes: (h) => (h === hour(3) ? MINUTES : []),
+      trades: (from, to) => {
+        // Trades exist only in the hour AFTER each fill, never in the hour before either fill.
+        const buyTs = (hour(0) + 3_600) * 1000;
+        const sellTs = (hour(3) + 20 * 60) * 1000;
+        if (from >= buyTs && from < buyTs + 3_600_000 && to > buyTs + 60_000) return tradesFrom(from, TOKEN, QUOTE);
+        if (from >= sellTs && to > sellTs + 60_000) return tradesFrom(from, TOKEN, QUOTE);
+        return [];
+      },
+    });
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const fills = outcome.result.trades.flatMap((t) => [...t.buys, ...t.sells]);
+    expect(fills.map((f) => f.impact.method)).toEqual(["liquidity", "liquidity"]);
+    // No query starts at any fill time (no post-fill window).
+    const fillTimes = new Set(fills.map((f) => f.ts));
+    expect(tradeQueries.filter((q) => fillTimes.has(q.from))).toHaveLength(0);
+    const fallback = outcome.result.notes.find((n) => n.code === "impact_fallback");
+    expect(fallback?.level).toBe("info");
+    expect(fallback?.text).toContain("liquidity today");
+  });
+
   test("a past period whose last hour was quiet is not taken for a pool that stopped, so today's drained reserve does not value it", async () => {
     const oct1 = Date.UTC(2026, 9, 1) / 1000;
     const traded: Candle[] = [
@@ -244,26 +270,36 @@ describe("the trades a fill's impact is fitted from", () => {
 });
 
 describe("gross equity and provenance", () => {
-  test("gross minus net equals cumulative fees plus impact at each point", async () => {
+  test("gross equity reruns the plan at zero fee and zero impact instead of adding costs back", async () => {
+    // 10% take profit on $1,000 at $1 -> $1.10: true zero-cost profit is exactly $100, whereas adding back entry
+    // costs understates compounding by the 10% gain missed on the entry fee and impact.
     const { deps } = fixture();
     const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
     if (!outcome.ok) throw new Error(outcome.error.message);
-    const { equity, grossEquity, trades, metrics } = outcome.result;
+    const { equity, grossEquity } = outcome.result;
     expect(grossEquity).toBeDefined();
     expect(grossEquity).toHaveLength(equity.length);
+    expect(grossEquity!.at(-1)![1]).toBeCloseTo(100, 6);
+    expect(grossEquity!.at(-1)![1]).toBeGreaterThan(equity.at(-1)![1]);
+  });
 
-    const fills = trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
-    const last = equity.length - 1;
-    for (let i = 0; i < equity.length; i++) {
-      const [ts, net] = equity[i]!;
-      const [gts, gross] = grossEquity![i]!;
-      expect(gts).toBe(ts);
-      const cum = fills
-        .filter((f) => f.ts < ts || i === last)
-        .reduce((s, f) => s + f.feeUsd + f.impactUsd, 0);
-      expect(gross - net).toBeCloseTo(cum, 10);
-    }
-    expect(grossEquity!.at(-1)![1] - equity.at(-1)![1]).toBeCloseTo(metrics.feesUsd + metrics.impactUsd, 10);
+  test("gross equity on a drained pool still loses 100% before costs", async () => {
+    // Bought at $1 on hour 0 close (with 25 bps fee), then price collapses and the pool has $0.50 left.
+    const rugHourly: Candle[] = [
+      [hour(0), 1, 1.01, 0.99, 1, 100],
+      [hour(1), 0.001, 0.001, 0.001, 0.001, 100],
+    ];
+    const { deps } = scene({
+      hourly: rugHourly,
+      trades: (from) => (from < hour(1) * 1000 ? tradesFrom(from, TOKEN, QUOTE) : []),
+      reserveUsd: "0.5",
+      now: T0 + 2.5 * 3_600_000,
+    });
+    const hold: Strategy = { ...strategy, exits: [] };
+    const outcome = await runPlan(deps, { plan: rule(hold), defaulted: [], pool: poolAddress.parse(POOL) }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(outcome.result.equity.at(-1)![1]).toBeCloseTo(-1000, 6);
+    expect(outcome.result.grossEquity!.at(-1)![1]).toBeCloseTo(-1000, 6);
   });
 
   test("provenance counts calls, cached, and credits on a fixture run, and a reopened run keeps its provenance", async () => {

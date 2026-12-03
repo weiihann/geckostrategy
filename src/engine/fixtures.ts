@@ -102,7 +102,7 @@ export function settle(decide: (market: Market) => Timeline, base: Omit<Market, 
   const market: Market = { ...base, zoom };
   const rounds: ZoomRequest[][] = [];
   for (let t = decide(market); ; t = decide(market)) {
-    if (t.kind === "done") return { intents: t.intents, market, rounds };
+    if (t.kind === "done") return { intents: t.intents, notes: t.notes, market, rounds };
     const round = rounds.push([...t.requests]) - 1;
     for (const r of t.requests) {
       const had = zoom.get(r.hour);

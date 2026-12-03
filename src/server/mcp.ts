@@ -111,10 +111,21 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
       losses: m.losses,
       stops_hit: m.stopsHit,
       max_drawdown_pct: cents(m.maxDrawdownPct),
+      max_underwater_hours: m.maxUnderwaterHours === undefined ? null : Math.round(m.maxUnderwaterHours * 10) / 10,
+      worst_trade_pct: m.worstTradePct === undefined || m.worstTradePct === null ? null : cents(m.worstTradePct),
+      top_trade_share_pct: m.topTradeSharePct === undefined || m.topTradeSharePct === null ? null : cents(m.topTradeSharePct),
       time_in_market_pct: cents(m.timeInMarketPct),
       fees_usd: cents(m.feesUsd),
       impact_usd: cents(m.impactUsd),
     },
+    baseline:
+      result.baseline === undefined
+        ? null
+        : {
+            trials: result.baseline.trials,
+            median_pct: cents(result.baseline.medianPct),
+            beat_pct: cents(result.baseline.beatPct),
+          },
     fills: fills.slice(0, FIRST_FILLS).map((f) => ({
       side: f.side,
       at: iso(f.ts),

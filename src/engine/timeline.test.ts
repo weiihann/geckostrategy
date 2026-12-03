@@ -222,14 +222,28 @@ describe("timeline", () => {
     expect(r.intents[1]?.text).toBe("The price fell 20% from the high of $1.50 to $1.20");
   });
 
-  test("a trailing stop in the candle that makes the high assumes the high came first", () => {
+  test("a trailing stop in the candle that makes the high is marked ambiguous when unzoomed, and settled by minute candles", () => {
     const s = strategy({ type: "at_start" }, [{ type: "trailing_pct", pct: 20 }]);
-    const m = market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.5, 1, 1.4)]));
-    const r = run(s, m);
-    expect(brief(r.intents)).toEqual([
+    const unzoomed = run(s, market(hours([candle(1, 1.1, 0.95, 1), candle(1, 1.5, 1, 1.4)])));
+    expect(brief(unzoomed.intents)).toEqual([
       ["buy", 1, 1, "entry", false, false],
-      ["sell", 1, 1.2, "trailing_stop", false, false],
+      ["sell", 1, 1.2, "trailing_stop", false, true],
     ]);
+    expect(unzoomed.notes.map((n) => n.code)).toContain("ambiguous_candle");
+
+    // With minute candles showing the high at minute 10 and the drop at minute 40, the fill is unambiguous.
+    const ms = minutes(1, 1, [
+      [5, 1, 1.2, 1, 1.2],
+      [7, 1.2, 1.35, 1.2, 1.35],
+      [10, 1.35, 1.5, 1.35, 1.45],
+      [40, 1.45, 1.45, 1.0, 1.4],
+    ]);
+    const settled = run(s, market(withMinutes(1, hours([candle(1, 1.1, 0.95, 1), candle(0, 0, 0, 0)]), ms), zoomed(1, ms)));
+    expect(brief(settled.intents)).toEqual([
+      ["buy", 1, 1, "entry", false, false],
+      ["sell", atMinute(1, 40), 1.2, "trailing_stop", false, false],
+    ]);
+    expect(settled.notes.map((n) => n.code)).not.toContain("ambiguous_candle");
   });
 
   test("a computed level reads to four decimals in the fill text", () => {
@@ -495,10 +509,11 @@ describe("timeline", () => {
     expect(r.intents[0]?.text).toBe("The price fell 20% from the 24-hour high of $1.50 to $1.20");
   });
 
-  test("a drop from the high in the candle that makes the high assumes the high came first", () => {
+  test("a drop from the high in the candle that makes the high is marked ambiguous when unzoomed", () => {
     const s = strategy({ type: "drop_from_high", pct: 20, lookback_hours: 24 }, []);
     const r = run(s, market(hours([candle(1.4, 1.5, 1.3, 1.35), candle(1.35, 1.6, 1.2, 1.3)])));
-    expect(brief(r.intents)).toEqual([["buy", 1, 1.28, "entry", false, false]]);
+    expect(brief(r.intents)).toEqual([["buy", 1, 1.28, "entry", false, true]]);
+    expect(r.notes.map((n) => n.code)).toContain("ambiguous_candle");
   });
 
   test("a rise within the window fires above the level", () => {
@@ -509,10 +524,11 @@ describe("timeline", () => {
     expect(r.intents[0]?.text).toBe("The price rose 30% from the 12-hour low of $0.80 to $1.04");
   });
 
-  test("a rise in the candle that makes the low assumes the low came first", () => {
+  test("a rise in the candle that makes the low is marked ambiguous when unzoomed", () => {
     const s = strategy({ type: "rise_within", pct: 30, within_hours: 12 }, []);
     const r = run(s, market(hours([candle(1, 1, 0.8, 0.9), candle(0.9, 1.2, 0.7, 1.1)])));
-    expect(brief(r.intents)).toEqual([["buy", 1, 0.91, "entry", false, false]]);
+    expect(brief(r.intents)).toEqual([["buy", 1, 0.91, "entry", false, true]]);
+    expect(r.notes.map((n) => n.code)).toContain("ambiguous_candle");
   });
 
   test("a scheduled buy at an open comes first, and a stop inside that hour waits for the next candle", () => {
