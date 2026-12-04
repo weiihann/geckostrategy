@@ -1,12 +1,16 @@
 /**
- * What one client may ask of the server: a few runs at once, a share of CoinGecko credits an hour, and a few script
+ * What one client may ask of the server: one run at a time, a share of CoinGecko credits an hour, and a few script
  * posts or Jupiter calls a minute. Keyed by client IP and kept in memory: a restart forgets them, and the month's
  * cap in the client's SQLite is what survives it.
  */
 import { meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 
 export interface LimitOptions {
-  /** Runs one client may have going at once. */
+  /**
+   * Runs one client may have going at once. A run takes one of two script runners that every visitor shares, and the
+   * shipped programs need it for under half a second, so a second run from one address would only keep another
+   * visitor waiting.
+   */
   readonly concurrent: number;
   /** CoinGecko credits one client's requests may spend in a clock hour. Cached pages cost nothing. */
   readonly creditsPerHour: number;
@@ -18,12 +22,11 @@ export interface LimitOptions {
   readonly solanaPerMinute: number;
 }
 
-export const DEFAULT_LIMITS: LimitOptions = { concurrent: 2, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60, solanaPerMinute: 30 };
+export const DEFAULT_LIMITS: LimitOptions = { concurrent: 1, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60, solanaPerMinute: 30 };
 
 export type Slot = { readonly ok: true; release(): void } | { readonly ok: false; readonly message: string };
 
 export interface ClientLimits {
-  /** Takes one of the client's slots for a run, or says why not. */
   start(ip: string): Slot;
   /** The client's view of CoinGecko for this hour, refusing calls past its credits. */
   api(ip: string): Meter;
@@ -86,7 +89,7 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
       const busy = running.get(ip) ?? 0;
       if (busy >= options.concurrent) {
         const going = busy === 1 ? "a run" : `${n(busy)} runs`;
-        return { ok: false, message: `This address already has ${going} going. Wait for one to finish, then try again.` };
+        return { ok: false, message: `This address already has ${going} going. Wait for ${busy === 1 ? "it" : "one"} to finish, then try again.` };
       }
       running.set(ip, busy + 1);
       let released = false;

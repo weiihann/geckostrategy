@@ -7,8 +7,9 @@ import type { Candle } from "../core/result";
 import type { Script, Strategy } from "../core/strategy";
 import { encodeParam } from "../core/strategy";
 import { createApp } from "./app";
-import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, tokenData, type Answer } from "./fixture";
 import { DEFAULT_LIMITS, type LimitOptions } from "./limits";
+import { PASS_GRACE_MS } from "./script-pool";
 import { openSavedStore, type HeldOptions, type SavedStore } from "./store";
 
 const POOL = "P".repeat(43);
@@ -63,17 +64,16 @@ function outcomeOf(stream: string): { ok: boolean; result?: { id: string }; erro
 }
 
 describe("per-client limits", () => {
-  test("a third run at once from one address ends at once with a rate_limited outcome, while another address still runs", async () => {
+  test("a second run at once from one address ends at once with its reason, while another address still runs", async () => {
     const { request, open } = harness();
     const first = await request(runPath);
-    const second = await request(runPath);
-    const third = outcomeOf(await (await request(runPath)).text());
-    expect(third.error?.code).toBe("rate_limited");
-    expect(third.error?.message).toContain("already has 2 runs going");
+    const second = outcomeOf(await (await request(runPath)).text());
+    expect(second.error).toEqual({ code: "rate_limited", message: "This address already has a run going. Wait for it to finish, then try again." });
     const elsewhere = await request(runPath, {}, "10.0.0.2");
     open();
-    await Promise.all([first.text(), second.text()]);
-    expect(outcomeOf(await elsewhere.text()).error?.code).not.toBe("rate_limited");
+    const [firstText, elsewhereText] = await Promise.all([first.text(), elsewhere.text()]);
+    expect(outcomeOf(elsewhereText).error?.code).not.toBe("rate_limited");
+    expect(outcomeOf(firstText).error?.code).not.toBe("rate_limited");
     expect(outcomeOf(await (await request(runPath)).text()).error?.code).not.toBe("rate_limited");
   });
 
@@ -217,18 +217,39 @@ describe("GET /api/run?script=", () => {
   const hour0 = Math.floor(NOW / 3_600_000) * 3_600 - 24 * 3_600;
   const hourly: Candle[] = Array.from({ length: 24 }, (_, i): Candle => [hour0 + i * 3_600, 1, 1.01, 0.99, 1, 100]);
 
-  /** A pool with a day of flat candles and no trades, enough for a script to reach its third bar. */
+  /** The pool's pages: a day of flat candles and no trades, enough for a script to reach its third bar. */
+  const pages: Answer = (url) => {
+    const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
+    if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
+    if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
+    if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(hourly.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
+    if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
+    return null;
+  };
+
   function scene(store?: SavedStore) {
-    const deps = fixtureDeps((url) => {
-      const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
-      if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
-      if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
-      if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(hourly.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
-      if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
-      return null;
-    }, NOW);
+    const deps = fixtureDeps(pages, NOW);
     const app = createApp(store === undefined ? deps : { ...deps, store }, { trustFlyClientIp: false, jupiter, publicOrigin: PUBLIC_ORIGIN });
     return (path: string, init: RequestInit = {}) => app.request(path, init, { ip: "10.0.0.9" });
+  }
+
+  /**
+   * The same scene on a real socket, so a run takes real time on the shared worker pool and each request comes from
+   * the address it names, as Fly's proxy reports it.
+   */
+  function served() {
+    const app = createApp(fixtureDeps(pages, NOW), { trustFlyClientIp: true, jupiter, publicOrigin: PUBLIC_ORIGIN });
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    return {
+      base,
+      request: (path: string, ip: string, init: RequestInit = {}) =>
+        fetch(`${base}${path}`, { ...init, headers: { "fly-client-ip": ip, ...(init.body === undefined ? {} : { "content-type": "application/json" }) } }),
+      close: () => server.stop(true),
+    };
   }
 
   test("runs a posted script and streams its failure as a script_error that names the bar and the order", async () => {
@@ -289,32 +310,20 @@ describe("GET /api/run?script=", () => {
     }
   });
 
-  test("script runs share the address's run slots with rules", async () => {
+  test("a script run and a rule run share the address's one slot", async () => {
     const { request, open } = harness();
     const { id } = await (await post(request, JSON.stringify(script))).json();
-    const first = await request(runPath);
-    const second = await request(`/api/run?script=${id}&pool=${POOL}`);
-    const third = outcomeOf(await (await request(`/api/run?script=${id}&pool=${POOL}`)).text());
-    expect(third.error?.code).toBe("rate_limited");
+    const rule = await request(runPath);
+    const refused = outcomeOf(await (await request(`/api/run?script=${id}&pool=${POOL}`)).text());
+    expect(refused.error).toEqual({ code: "rate_limited", message: "This address already has a run going. Wait for it to finish, then try again." });
     open();
-    await Promise.all([first.text(), second.text()]);
+    await rule.text();
+    expect(outcomeOf(await (await request(`/api/run?script=${id}&pool=${POOL}`)).text()).error?.code).not.toBe("rate_limited");
   });
 
   test("answers /api/health while a slow script pass spins near the limit", async () => {
-    const deps = fixtureDeps((url) => {
-      const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
-      if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: NOW - 86_400_000 * 30, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "100000" });
-      if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
-      if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(hourly.filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
-      if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
-      return null;
-    }, NOW);
-    const app = createApp(deps, { trustFlyClientIp: false, jupiter, publicOrigin: PUBLIC_ORIGIN });
-    const server = Bun.serve({
-      port: 0,
-      fetch: (req, srv) => app.fetch(req, { ip: srv.requestIP(req)?.address }),
-    });
-    const base = `http://127.0.0.1:${server.port}`;
+    const site = served();
+    const base = site.base;
     try {
       const spin: Script = {
         ...script,
@@ -361,7 +370,42 @@ describe("GET /api/run?script=", () => {
       expect(outcome.error?.code).toBe("script_error");
       expect(outcome.error?.message).toContain("time limit of 2 s");
     } finally {
-      server.stop(true);
+      site.close();
+    }
+  });
+
+  test("runaway runs free both workers when they time out, so the next run starts at once", async () => {
+    const site = served();
+    try {
+      const spin: Script = { ...script, source: "export default function onBar(t) { let x = 0; while (true) x++; }", summary: ["Spins until the pass time limit."] };
+      const quiet: Script = { ...script, source: "export default function onBar(t) {}", summary: ["Never trades."] };
+      const posted = async (body: Script): Promise<string> => {
+        const { id } = await (await site.request("/api/scripts", "10.0.0.9", { method: "POST", body: JSON.stringify(body) })).json();
+        return id;
+      };
+      const [spinId, quietId] = await Promise.all([posted(spin), posted(quiet)]);
+
+      const start = performance.now();
+      const runaways = ["10.0.0.1", "10.0.0.2"].map((ip) => site.request(`/api/run?script=${spinId}&pool=${POOL}`, ip).then((r) => r.text()));
+      // While its first run spins, the same address cannot start another, and hears why at once.
+      const again = outcomeOf(await site.request(`/api/run?script=${spinId}&pool=${POOL}`, "10.0.0.1").then((r) => r.text()));
+      expect(again.error).toEqual({ code: "rate_limited", message: "This address already has a run going. Wait for it to finish, then try again." });
+      const streams = await Promise.all(runaways);
+      const freed = performance.now();
+      for (const stream of streams) {
+        const outcome = outcomeOf(stream);
+        expect(outcome.error?.code).toBe("script_error");
+        expect(outcome.error?.message).toContain("time limit of 2 s");
+      }
+      // Each pass spun to its 2 s limit on a worker of its own, so both workers were busy until now.
+      expect(freed - start).toBeGreaterThan(1_900);
+      expect(freed - start).toBeLessThan(2_000 + PASS_GRACE_MS + 1_000);
+      const next = outcomeOf(await site.request(`/api/run?script=${quietId}&pool=${POOL}`, "10.0.0.3").then((r) => r.text()));
+      expect(next.ok).toBe(true);
+      // Nothing of the runaways is left to finish: the quiet pass only waits for its own candles.
+      expect(performance.now() - freed).toBeLessThan(1_000);
+    } finally {
+      site.close();
     }
   });
 });

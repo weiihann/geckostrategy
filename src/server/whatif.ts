@@ -4,16 +4,20 @@ import { copyTimeline, makeQuote, sizeUsd, timeline } from "../engine";
 import type { QuoteFn } from "../engine/api";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
-import { historyStart } from "../script/adapter";
+import { historyStart, RUN_MS } from "../script/adapter";
 import { priceGrid, runOnHours, variantsFor } from "../whatif/grid";
 import type { ServerDeps } from "./deps";
 import { HOUR, HOUR_MS, poolCandles, solCandles, solPriceAt } from "./market";
 import { storedRun } from "./run";
-import { defaultScriptPool } from "./script-pool";
+import { defaultScriptPool, scriptBudget } from "./script-pool";
 import type { SpendSpec } from "./script-protocol";
 export const APPROX = "Cells time fills to the hour and price impact on the pool's liquidity. A click runs one in full.";
 
-export async function whatIf(deps: ServerDeps, id: string, sentence: string, signal?: AbortSignal): Promise<WhatIfResponse | null> {
+/**
+ * The run's plan at nearby values of two settings. `runMs` is the script time the whole grid may spend, the same as
+ * one run's: a program that uses it up leaves the cells it did not reach unrun, and the grid says from which.
+ */
+export async function whatIf(deps: ServerDeps, id: string, sentence: string, signal?: AbortSignal, runMs: number = RUN_MS): Promise<WhatIfResponse | null> {
   const stored = storedRun(deps, id);
   if (stored === null) return null;
   const { plan, token } = stored;
@@ -37,6 +41,8 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
   const spendSpec: SpendSpec = sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
   const supply = token.supply.total === null ? null : { tokens: token.supply.total, kind: "total" as const };
   const quote = makeQuote({ feeBps: token.pool.feeBps, liquidityUsd: liquidity });
+  // Every program the grid runs draws from one budget, so the grid costs at most one run's worth of runner time.
+  const budget = scriptBudget(runMs);
 
   const runWindow = async (p: typeof plan, winFrom: number, winTo: number) => {
     signal?.throwIfAborted();
@@ -47,7 +53,7 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
     const decide = defaultScriptPool().timelineFn(
       p.script.source,
       { minutes: null, spend: spendSpec, template: p.script.template !== undefined },
-      signal === undefined ? {} : { signal },
+      { budget, ...(signal === undefined ? {} : { signal }) },
     );
     return (await runOnHours(decide, base, size, quote, solUsd)).books.metrics;
   };
@@ -62,6 +68,7 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
     },
     { approx: APPROX, credits: () => api.spent },
     { from, to, price: ({ plan: p }, winFrom, winTo) => runWindow(p, winFrom, winTo) },
+    () => budget.outOfTime,
   );
   return { grid };
 }

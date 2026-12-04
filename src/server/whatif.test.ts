@@ -5,6 +5,7 @@ import type { Candle } from "../core/result";
 import { poolAddress } from "../ingest/coingecko";
 import { parseStrategy } from "../parse";
 import { completePlan } from "../script/templates";
+import { WhatIfResponseSchema } from "../../web/src/data/wire";
 import { createApp } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
 import { runPlan } from "./run";
@@ -120,5 +121,24 @@ describe("the what-if grid on live data", () => {
     const url = `/api/whatif?run=${run.id}&say=${encodeURIComponent(RSI)}`;
     const [a, b] = await Promise.all([app.request(url), app.request(url)]);
     expect([a.status, b.status].sort()).toEqual([200, 429]);
+  });
+
+  test("a program that uses up the grid's script time leaves the cells it did not reach unrun, and the grid says from which", async () => {
+    const deps = scene();
+    const run = await fullRun(deps, RSI);
+    const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, checkRunMs: 150 });
+    const start = performance.now();
+    const answer = WhatIfResponseSchema.parse(await (await app.request(`/api/whatif?run=${run.id}&say=${encodeURIComponent(RSI)}`)).json());
+    // Without the budget the grid runs 25 cells and 27 holdout windows. The clock is the runner's own, so this waits on it.
+    expect(performance.now() - start).toBeLessThan(3_000);
+    const { grid } = answer;
+    if (grid === null) throw new Error("no grid");
+    const from = grid.timedOutFrom;
+    if (from === undefined) throw new Error("the grid did not run out of time");
+    expect(from).toBeGreaterThan(0);
+    expect(from).toBeLessThanOrEqual(grid.cells.length);
+    expect(grid.cells.slice(0, from).every((c) => c !== null)).toBe(true);
+    expect(grid.cells.slice(from).every((c) => c === null)).toBe(true);
+    expect(grid.holdout).toBeUndefined();
   });
 });

@@ -12,7 +12,7 @@ import { COHORT_BUDGET, type CohortResponse } from "../core/api";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortOrigin, type CohortRow, type CohortToken } from "../core/cohort";
 import { compactUsd, usdWholeAmount } from "../core/format";
 import type { Candle, PoolInfo, RunResult } from "../core/result";
-import { planBasics, type Plan } from "../core/strategy";
+import { planBasics, type Plan, type Script } from "../core/strategy";
 import { fitPoolDepth, makeQuote, sizeUsd, timeline } from "../engine";
 import type { Market, QuoteFn, Timeline } from "../engine/api";
 import { BudgetError, meter, type CoinGeckoGet } from "../ingest/client";
@@ -33,13 +33,13 @@ import {
   type PoolAddress,
   type TokenAddress,
 } from "../ingest/coingecko";
-import { historyStart } from "../script/adapter";
+import { historyStart, RUN_MS } from "../script/adapter";
 import { ScriptError } from "../script/error";
 import { runOnHours } from "../whatif/grid";
 import type { ServerDeps } from "./deps";
 import { CONCURRENCY, DAY, HOUR, HOUR_MS, mapConcurrent, must, poolCandles, solCandles, solPriceAt, UpstreamError } from "./market";
 import { storedRun } from "./run";
-import { defaultScriptPool } from "./script-pool";
+import { defaultScriptPool, OutOfTimeError, scriptBudget, type ScriptBudget } from "./script-pool";
 import type { SpendSpec } from "./script-protocol";
 import { deepestPool } from "./tokens";
 
@@ -80,6 +80,7 @@ export const APPROX = "Rows time fills to the hour and price impact on the depth
 export const LIMITS =
   "CoinGecko has no list of pools as they were when the period began, so both lists are today's: dead pools are under-counted, and a pool it no longer lists cannot be found.";
 const CAPPED = `The check stopped at its cap of ${COHORT_BUDGET.toLocaleString("en-US")} CoinGecko credits, so this token was not tested.`;
+const TOO_LONG = "The program ran too long to finish this check.";
 const ID_LENGTH = 20;
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -114,6 +115,8 @@ interface Setting {
   /** The trader's token's categories as GeckoTerminal names them, which a dead candidate has to share one of. Null when it has none. */
   readonly kind: readonly string[] | null;
   readonly symbol: string;
+  /** The script time every member's passes share. Null for a rule, which needs none. */
+  readonly budget: ScriptBudget | null;
   readonly decide: (market: Market) => Timeline | Promise<Timeline>;
 }
 
@@ -250,11 +253,30 @@ async function startDepth(api: CoinGeckoGet, pool: PoolAddress, fromMs: number):
 }
 
 /**
+ * A script program on the check's terms. All its passes draw from one budget, and go to the pool one at a time, so
+ * the check costs at most one run's worth of runner time and never holds both runners.
+ */
+function scriptSetting(script: Script, spend: SpendSpec, runMs: number, options: { readonly signal?: AbortSignal }): Pick<Setting, "budget" | "decide"> {
+  const budget = scriptBudget(runMs);
+  const decide = defaultScriptPool().timelineFn(script.source, { minutes: null, spend, template: script.template !== undefined }, { budget, ...options });
+  let last: Promise<unknown> = Promise.resolve();
+  return {
+    budget,
+    decide: (market) => {
+      const mine = last.then(() => decide(market));
+      last = mine.catch(() => undefined);
+      return mine;
+    },
+  };
+}
+
+/**
  * What testing the plan on one member found. A call that fails inside leaves a row that says why, except a client's
  * spent hour and a disconnect, which end the whole check.
  */
 async function test(s: Setting, m: Member): Promise<CohortRow> {
   try {
+    if (s.budget?.outOfTime === true) return untested(m, TOO_LONG);
     const pool = poolAddress.parse(m.pool.address);
     const createdAt = m.pool.createdAt ?? 0;
     const tooQuiet = `Traded under ${compactUsd(s.firstDayFloorUsd)} in the period's first day.`;
@@ -293,6 +315,7 @@ async function test(s: Setting, m: Member): Promise<CohortRow> {
   } catch (error) {
     if (error instanceof BudgetError && !error.rateLimited) return untested(m, CAPPED);
     if (error instanceof UpstreamError) return untested(m, error.message);
+    if (error instanceof OutOfTimeError) return untested(m, TOO_LONG);
     if (error instanceof ScriptError) return untested(m, `The program failed on this token: ${error.message}`);
     throw error;
   }
@@ -301,9 +324,10 @@ async function test(s: Setting, m: Member): Promise<CohortRow> {
 /**
  * The run's plan on a cohort of other Solana tokens of the same kind, or null when the run is unknown. A plan that
  * cannot move to other tokens answers a null cohort. `signal` aborts the calls not yet made, as when the client that
- * asked disconnects.
+ * asked disconnects. `runMs` is the script time the whole check may spend, the same as one run's. A program that uses
+ * it up leaves the tokens it did not reach untested, and the cohort says so.
  */
-export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSignal): Promise<CohortResponse | null> {
+export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSignal, runMs: number = RUN_MS): Promise<CohortResponse | null> {
   const run = storedRun(deps, id);
   if (run === null) return null;
   const { plan } = run;
@@ -361,10 +385,9 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
     firstDayFloorUsd: FIRST_DAY_ORDERS * sizeUsd(size, solUsd)(from * 1000),
     kind,
     symbol: run.token.symbol,
-    decide:
-      plan.kind === "rule"
-        ? (m) => timeline(plan.strategy, m, sizeUsd(size, solUsd))
-        : defaultScriptPool().timelineFn(plan.script.source, { minutes: null, spend: spendSpec, template: plan.script.template !== undefined }, signal === undefined ? {} : { signal }),
+    ...(plan.kind === "rule"
+      ? { budget: null, decide: (m: Market) => timeline(plan.strategy, m, sizeUsd(size, solUsd)) }
+      : scriptSetting(plan.script, spendSpec, runMs, signal === undefined ? {} : { signal })),
   };
   const rows = await mapConcurrent(members, CONCURRENCY, (m) => test(setting, m));
   const peers = list.filter((c) => c.origin === "traded").length;
@@ -395,6 +418,7 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
     approx: APPROX,
     credits: api.spent,
     provenance: api.provenance(),
+    ...(setting.budget?.outOfTime === true ? { timedOut: true as const } : {}),
   };
   return { cohort };
 }

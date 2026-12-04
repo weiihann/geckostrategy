@@ -132,6 +132,8 @@ export interface Cohort {
   /** CoinGecko credits the check spent. Cached pages cost nothing. */
   readonly credits: number;
   readonly provenance?: readonly EndpointUsage[];
+  /** The program ran out of its script time, so every row that says so was left untested. */
+  readonly timedOut?: true;
 }
 
 const median = (xs: readonly number[]): number | null => {

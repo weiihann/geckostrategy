@@ -139,6 +139,7 @@ export function cohortReport(cohort: Cohort, creditsSpent: number) {
     period: { from: iso(cohort.period.from), to: iso(cohort.period.to) },
     selection: cohort.selection,
     limits: cohort.limits,
+    ...(cohort.timedOut === undefined ? {} : { unfinished: "The program ran too long to finish this check, so the rows that say so were not tested." }),
     approximation: cohort.approx,
     summary: {
       tested: s.tested,

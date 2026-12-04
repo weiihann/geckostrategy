@@ -7,7 +7,7 @@ import { scriptTimelineFn } from "../script/adapter";
 import { ScriptError } from "../script/error";
 import { DEFAULT_MEMORY_BYTES, DEFAULT_STACK_BYTES, loadQuickJS } from "../script/sandbox";
 import { solPriceAt } from "./market";
-import { createScriptPool, type ScriptPool } from "./script-pool";
+import { createScriptPool, PASS_GRACE_MS, scriptBudget, type Runner, type ScriptPool, type SpawnRunner } from "./script-pool";
 import { WorkerRequestSchema, WorkerResponseSchema, type SpendSpec } from "./script-protocol";
 
 const HOUR = 3_600;
@@ -27,11 +27,33 @@ const MINUTES_HOUR3: Candle[] = Array.from({ length: 60 }, (_, m): Candle => {
 const SOL_CANDLES: Candle[] = Array.from({ length: 12 }, (_, i): Candle => [hour(i - 1), 150 + i * 5, 155 + i * 5, 148 + i * 5, 152 + i * 5, 1000]);
 
 const pools: ScriptPool[] = [];
-function makePool(maxWorkers = 2, workerUrl?: URL): ScriptPool {
-  const pool = createScriptPool(maxWorkers, workerUrl);
+function makePool(maxWorkers = 2, spawn?: SpawnRunner): ScriptPool {
+  const pool = spawn === undefined ? createScriptPool(maxWorkers) : createScriptPool(maxWorkers, spawn);
   pools.push(pool);
   return pool;
 }
+
+/** A runner that answers each request with what `answer` gives for its id, stays silent when that is undefined, and counts its kills. */
+function fakeSpawn(answer: (id: number) => unknown): { spawn: SpawnRunner; kills: () => number } {
+  let kills = 0;
+  const spawn: SpawnRunner = (onMessage) => ({
+    send: (message) => {
+      const parsed = WorkerRequestSchema.safeParse(message);
+      if (!parsed.success) return;
+      const reply = answer(parsed.data.id);
+      if (reply !== undefined) queueMicrotask(() => onMessage(reply));
+    },
+    kill: () => {
+      kills += 1;
+    },
+    ref: () => {},
+    unref: () => {},
+    exited: new Promise<number>(() => {}),
+  });
+  return { spawn, kills: () => kills };
+}
+
+const okReply = (id: number) => ({ kind: "ok", id, timeline: { kind: "done", intents: [], notes: [] }, elapsedMs: 1 });
 
 afterEach(() => {
   while (pools.length > 0) pools.pop()!.close();
@@ -122,7 +144,7 @@ describe("script worker pool limits, concurrency, and cancellation", () => {
   test("enforces per-pass and total run time limits across passes", async () => {
     const pool = makePool(1);
     const spin = "export default function onBar(t) { let x = 0; while (true) x++; }";
-    const decide = pool.timelineFn(spin, { minutes: null, spend: { kind: "usd", amount: 100 } }, { passMs: 120, runMs: 500 });
+    const decide = pool.timelineFn(spin, { minutes: null, spend: { kind: "usd", amount: 100 } }, { passMs: 120, budget: scriptBudget(500) });
     await expect(decide(market)).rejects.toMatchObject({ kind: "timeout", message: expect.stringContaining("0.12 s") });
 
     // Exhaust total runMs across zoom passes.
@@ -133,7 +155,7 @@ export default function onBar(t) {
   let s = 0;
   for (let i = 0; i < 40000; i++) s += i;
 }`;
-    const tight = pool.timelineFn(slowZoom, { minutes: null, spend: { kind: "usd", amount: 100 } }, { passMs: 100, runMs: 1 });
+    const tight = pool.timelineFn(slowZoom, { minutes: null, spend: { kind: "usd", amount: 100 } }, { passMs: 100, budget: scriptBudget(1) });
     await expect(tight(market)).rejects.toMatchObject({ kind: "timeout", message: expect.stringContaining("used its 0.001 s") });
   });
 
@@ -198,6 +220,38 @@ export default function onBar(t) {
     })(market);
     expect(next.kind).toBe("done");
   });
+
+  test("a pass that runs past its time limit frees its worker, so the next pass starts at once", async () => {
+    const pool = makePool(1);
+    const spin = "export default function onBar(t) { let x = 0; while (true) x++; }";
+    const quiet = "export default function onBar(t) { if (t.positions === 0) t.buy(); }";
+    const start = performance.now();
+    await expect(pool.timelineFn(spin, { minutes: null, spend: { kind: "usd", amount: 100 } }, { passMs: 300 })(market)).rejects.toMatchObject({ kind: "timeout", message: expect.stringContaining("time limit of 0.3 s") });
+    // The worker answered just past the limit, well before the pool would have replaced it.
+    const freed = performance.now();
+    expect(freed - start).toBeLessThan(300 + PASS_GRACE_MS);
+    expect((await pool.timelineFn(quiet, { minutes: null, spend: { kind: "usd", amount: 100 } })(market)).kind).toBe("done");
+    // A warm worker runs this pass in about 25 ms, so nothing of the runaway was still running.
+    expect(performance.now() - freed).toBeLessThan(300);
+  });
+
+  test("a runner still busy past its pass's time limit is killed and replaced, and the pass ends with its timeout", async () => {
+    // The deadline is measured against the clock, so this test waits on the clock too.
+    // A runner that never answers its first pass, as one inside a long native call does not.
+    const fake = fakeSpawn((id) => (id === 1 ? undefined : okReply(id)));
+    const pool = makePool(1, fake.spawn);
+    const limits = { ms: 50, timeoutMessage: "The pass ran past 50 ms.", memoryBytes: DEFAULT_MEMORY_BYTES, stackBytes: DEFAULT_STACK_BYTES };
+    const pass = (ms: number) => pool.runPass({ source: "", market, minutes: null, spend: { kind: "usd", amount: 100 }, template: false, limits: { ...limits, ms } });
+    const start = performance.now();
+    await expect(pass(limits.ms)).rejects.toMatchObject({ kind: "timeout", message: "The pass ran past 50 ms." });
+    const cut = performance.now();
+    expect(cut - start).toBeGreaterThanOrEqual(50 + PASS_GRACE_MS - 10);
+    expect(cut - start).toBeLessThan(50 + PASS_GRACE_MS + 500);
+    expect(fake.kills()).toBe(1);
+    // The stalled runner is gone, so the next pass runs on a fresh one without waiting for it.
+    expect((await pass(5_000)).timeline.kind).toBe("done");
+    expect(performance.now() - cut).toBeLessThan(1_000);
+  });
 });
 
 describe("worker protocol zod boundary", () => {
@@ -218,18 +272,40 @@ describe("worker protocol zod boundary", () => {
     expect(WorkerResponseSchema.safeParse({ kind: "ok", id: 1, timeline: { kind: "done", intents: [{}], notes: [] }, elapsedMs: 1 }).success).toBe(false);
   });
 
-  test("rejects and replaces a worker that sends an invalid response message", async () => {
-    const badWorkerUrl = URL.createObjectURL(
-      new Blob(["self.onmessage = () => { self.postMessage({ kind: 'bogus', id: 1 }); };"], { type: "application/typescript" }),
-    );
-    try {
-      const pool = makePool(1, new URL(badWorkerUrl));
-      const market: Market = { from: hour(0), to: hour(10), hourly: HOURLY, zoom: new Map(), supply: null };
-      await expect(
-        pool.timelineFn("export default function onBar(t) {}", { minutes: null, spend: { kind: "usd", amount: 100 } })(market),
-      ).rejects.toThrow("invalid message");
-    } finally {
-      URL.revokeObjectURL(badWorkerUrl);
-    }
+  test("rejects and replaces a runner that sends an invalid response message", async () => {
+    const fake = fakeSpawn((id) => (id === 1 ? { kind: "bogus", id } : okReply(id)));
+    const pool = makePool(1, fake.spawn);
+    const market: Market = { from: hour(0), to: hour(10), hourly: HOURLY, zoom: new Map(), supply: null };
+    await expect(
+      pool.timelineFn("export default function onBar(t) {}", { minutes: null, spend: { kind: "usd", amount: 100 } })(market),
+    ).rejects.toThrow("invalid message");
+    expect(fake.kills()).toBe(1);
+    expect((await pool.timelineFn("export default function onBar(t) {}", { minutes: null, spend: { kind: "usd", amount: 100 } })(market)).kind).toBe("done");
+  });
+
+  test("a runner that exits in the middle of a pass fails that pass, and the next pass runs on a new one", async () => {
+    let started = 0;
+    const spawn: SpawnRunner = (onMessage) => {
+      started += 1;
+      const first = started === 1;
+      const exited = Promise.withResolvers<number>();
+      const runner: Runner = {
+        send: (message) => {
+          const parsed = WorkerRequestSchema.safeParse(message);
+          if (!first && parsed.success) queueMicrotask(() => onMessage(okReply(parsed.data.id)));
+        },
+        kill: () => {},
+        ref: () => {},
+        unref: () => {},
+        exited: exited.promise,
+      };
+      if (first) queueMicrotask(() => exited.resolve(1));
+      return runner;
+    };
+    const pool = makePool(1, spawn);
+    const market: Market = { from: hour(0), to: hour(10), hourly: HOURLY, zoom: new Map(), supply: null };
+    const decide = (source: string) => pool.timelineFn(source, { minutes: null, spend: { kind: "usd", amount: 100 } })(market);
+    await expect(decide("export default function onBar(t) { let x = 0; while (true) x++; }")).rejects.toThrow("exited unexpectedly");
+    expect((await decide("export default function onBar(t) {}")).kind).toBe("done");
   });
 });

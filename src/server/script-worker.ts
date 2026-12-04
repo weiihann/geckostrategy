@@ -1,27 +1,41 @@
 /**
- * Bun Worker entry point for running one QuickJS script pass off the HTTP server's main thread.
+ * Entry point of a script runner: a `bun` child process the server starts to run QuickJS script passes off its own
+ * thread. Each request arrives on the IPC channel the server started the process with and is answered on it. The
+ * process exits when that channel closes, which is the server going away.
  */
-import type { QuickJSWASMModule } from "quickjs-emscripten-core";
+import variant from "@jitl/quickjs-wasmfile-release-sync";
+import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSWASMModule } from "quickjs-emscripten-core";
 import { sizeUsd } from "../engine";
 import type { Market } from "../engine/api";
 import { scriptTimeline } from "../script/adapter";
 import { ScriptError } from "../script/error";
-import { loadQuickJS, openSandbox, type Limits } from "../script/sandbox";
+import { openSandbox, type Limits } from "../script/sandbox";
 import { solPriceAt } from "./market";
 import { WorkerRequestSchema, type WorkerResponse } from "./script-protocol";
 
-declare var self: Worker;
+/**
+ * The most memory a runner's QuickJS may take from the machine. QuickJS's own quota counts what a script asks for,
+ * not the room its allocator needs to serve it: a loop filling 10,000-element arrays fails at the 32 MB quota only
+ * after growing to 2 GB, the most a 32-bit WebAssembly memory holds. A program that keeps 25 MB of data needs 45 MB.
+ * Past this size the allocator refuses a block, and the script fails as out of memory.
+ */
+export const WORKER_MEMORY_BYTES = 96 * 1024 * 1024;
+const WASM_PAGE = 65_536;
+/** What the module starts with. Every shipped program runs inside it. */
+const INITIAL_BYTES = 16 * 1024 * 1024;
 
 let quickjs: Promise<QuickJSWASMModule> | null = null;
 
 function reply(message: WorkerResponse): void {
-  self.postMessage(message);
+  process.send?.(message);
 }
 
-self.onmessage = async (event: MessageEvent<unknown>) => {
-  const parsed = WorkerRequestSchema.safeParse(event.data);
+process.on("disconnect", () => process.exit(0));
+
+process.on("message", async (message: unknown) => {
+  const parsed = WorkerRequestSchema.safeParse(message);
   if (!parsed.success) {
-    const rawId = typeof event.data === "object" && event.data !== null && "id" in event.data && typeof event.data.id === "number" ? event.data.id : -1;
+    const rawId = typeof message === "object" && message !== null && "id" in message && typeof message.id === "number" ? message.id : -1;
     if (Number.isInteger(rawId) && rawId >= 0) {
       reply({ kind: "error", id: rawId, message: `Invalid worker request: ${parsed.error.issues[0]?.message ?? "invalid"}`, elapsedMs: 0 });
     }
@@ -30,7 +44,10 @@ self.onmessage = async (event: MessageEvent<unknown>) => {
   const req = parsed.data;
   let started: number | null = null;
   try {
-    const qjs = await (quickjs ??= loadQuickJS().catch((err) => {
+    // A memory with a ceiling, which the module otherwise grows to 2 GB.
+    const qjs = await (quickjs ??= newQuickJSWASMModuleFromVariant(
+      newVariant(variant, { wasmMemory: new WebAssembly.Memory({ initial: INITIAL_BYTES / WASM_PAGE, maximum: WORKER_MEMORY_BYTES / WASM_PAGE }) }),
+    ).catch((err) => {
       quickjs = null;
       throw err;
     }));
@@ -66,4 +83,4 @@ self.onmessage = async (event: MessageEvent<unknown>) => {
     }
     reply({ kind: "error", id: req.id, message: error instanceof Error ? error.message : String(error), elapsedMs });
   }
-};
+});

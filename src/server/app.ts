@@ -9,6 +9,7 @@ import { CopyAskSchema, CopyWindowSchema, decodeParam, PeriodSchema, ScriptSchem
 import { BudgetError, CancelledError, meter } from "../ingest/client";
 import { poolAddress, tokenAddress, walletAddress } from "../ingest/coingecko";
 import { log } from "../ingest/log";
+import { RUN_MS } from "../script/adapter";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import { clientLimits, DEFAULT_LIMITS, type LimitOptions } from "./limits";
@@ -35,6 +36,8 @@ export interface AppOptions {
   readonly limits?: LimitOptions;
   /** Quiet time after which a stream sends a comment, so proxies and Bun keep it open. */
   readonly heartbeatMs?: number;
+  /** Script time one what-if grid or a similar-tokens check may spend over all its passes. A run's by default. */
+  readonly checkRunMs?: number;
 }
 
 /** What Bun.serve passes with each request: the peer's address. */
@@ -96,6 +99,7 @@ function streamRun(
 export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Bindings: Bindings }> {
   const engine = engineHash();
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+  const checkRunMs = options.checkRunMs ?? RUN_MS;
   const limits = clientLimits(deps.api, options.limits ?? DEFAULT_LIMITS, deps.now);
   const scripts = heldScripts(options.held ?? HELD_SCRIPTS, deps.now);
   const app = new Hono<{ Bindings: Bindings }>();
@@ -275,7 +279,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     const slot = limits.admit(ip);
     if (!slot.ok) return tooMany(c, slot.message);
     try {
-      const answer = await whatIf(scoped(ip), id, say, c.req.raw.signal);
+      const answer = await whatIf(scoped(ip), id, say, c.req.raw.signal, checkRunMs);
       return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies WhatIfResponse);
     } finally {
       slot.release();
@@ -289,7 +293,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     const slot = limits.admit(ip);
     if (!slot.ok) return tooMany(c, slot.message);
     try {
-      const answer = await checkCohort(scoped(ip), id, c.req.raw.signal);
+      const answer = await checkCohort(scoped(ip), id, c.req.raw.signal, checkRunMs);
       return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies CohortResponse);
     } finally {
       slot.release();

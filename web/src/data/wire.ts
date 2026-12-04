@@ -228,6 +228,7 @@ export const WhatIfResponseSchema: z.ZodType<WhatIfResponse> = z.object({
       cells: z.array(z.object({ sentence: z.string(), pnlPct: num, trades: num }).nullable()),
       holdPct: num,
       holdout: WhatIfHoldoutSchema.nullable().exactOptional(),
+      timedOutFrom: num.int().nonnegative().exactOptional(),
       approx: z.string().nullable(),
       credits: num,
     })
@@ -273,6 +274,7 @@ export const CohortSchema: z.ZodType<Cohort> = z.object({
   approx: z.string().nullable(),
   credits: num,
   provenance: z.array(EndpointUsageSchema).exactOptional(),
+  timedOut: z.literal(true).exactOptional(),
 });
 
 export const CohortResponseSchema: z.ZodType<CohortResponse> = z.object({ cohort: CohortSchema.nullable() });

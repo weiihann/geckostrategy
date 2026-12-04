@@ -25,10 +25,12 @@ import type { CopyWindow } from "./strategy";
  * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
  * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
  *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
- *                    run slot, counts toward the client's hourly credits, and spends at most WHATIF_BUDGET credits.
+ *                    run slot, counts toward the client's hourly credits, spends at most WHATIF_BUDGET credits, and gives
+ *                    its programs one run's worth of script time. The grid names the first cell that had none left.
  * GET  /api/cohort?run=<run id>                               -> CohortResponse, 404 when the run is unknown. The run's plan
  *                    on a cohort of other Solana tokens, dead ones included where CoinGecko lists them. It takes a run slot,
- *                    counts toward the client's hourly credits, and spends at most COHORT_BUDGET credits. The cohort is
+ *                    counts toward the client's hourly credits, spends at most COHORT_BUDGET credits, and gives its program
+ *                    one run's worth of script time. The cohort is
  *                    null when the plan cannot move to other tokens (cohortRefusal in cohort.ts).
  * Each stream event is the default `message` event, with one JSON object as its data.
  * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it. A copy's
@@ -123,6 +125,8 @@ export interface WhatIf {
   readonly holdPct: number;
   /** Out-of-sample 60/40 holdout check on the grid. Absent on older responses or when the first 60% had no trades. */
   readonly holdout?: WhatIfHoldout | null;
+  /** The first cell the program had no script time left for. It and every cell after it were not run. Absent when every cell ran. */
+  readonly timedOutFrom?: number;
   readonly approx: string | null;
   readonly credits: number;
 }

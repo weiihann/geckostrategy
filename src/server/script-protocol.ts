@@ -1,5 +1,5 @@
 /**
- * Typed, Zod-checked message boundary between the HTTP server thread and the QuickJS script workers.
+ * Typed, Zod-checked message boundary between the server and its script runner processes.
  */
 import { z } from "zod";
 import type { Candle } from "../core/result";

@@ -329,15 +329,21 @@ async function scoreHoldout(variants: Variants, holdout: HoldoutPricing): Promis
   };
 }
 
+/**
+ * Prices every cell of the grid. `stopped` is asked after each cell: once it says so, as when the program ran out
+ * of its script time, the cells from there on are left null and `timedOutFrom` names the first, and no holdout runs.
+ */
 export async function priceGrid(
   runId: string,
   variants: Variants,
   price: (variant: Variant) => Promise<Metrics> | Metrics,
   costs: { readonly approx: string | null; readonly credits: () => number },
   holdout?: HoldoutPricing,
+  stopped?: () => boolean,
 ): Promise<WhatIf | null> {
   const cells: (WhatIfCell | null)[] = [];
   let holdPct: number | null = null;
+  let timedOutFrom: number | null = null;
   for (const variant of variants.cells) {
     if (variant === null) {
       cells.push(null);
@@ -351,13 +357,20 @@ export async function priceGrid(
       if (!(error instanceof ScriptError)) throw error;
       cells.push(null);
     }
+    if (stopped?.() === true) {
+      timedOutFrom = cells.length;
+      cells.push(...variants.cells.slice(cells.length).map(() => null));
+      break;
+    }
     // A pause between cells, so a page or a server answering other requests is never held for the whole grid.
     const { promise, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, 0);
     await promise;
   }
   if (holdPct === null) return null;
-  const holdoutResult = holdout === undefined ? null : await scoreHoldout(variants, holdout);
+  const holdoutResult = holdout === undefined || stopped?.() === true ? null : await scoreHoldout(variants, holdout);
+  // The holdout's windows draw on the same budget as the cells, so a holdout that did not come out may be the part that ran out.
+  if (timedOutFrom === null && holdoutResult === null && stopped?.() === true) timedOutFrom = cells.length;
   return {
     runId,
     rows: variants.rows,
@@ -365,6 +378,7 @@ export async function priceGrid(
     cells,
     holdPct,
     ...(holdoutResult === null ? {} : { holdout: holdoutResult }),
+    ...(timedOutFrom === null ? {} : { timedOutFrom }),
     approx: costs.approx,
     credits: costs.credits(),
   };

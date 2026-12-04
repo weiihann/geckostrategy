@@ -67,6 +67,7 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
     );
   }
   const grid = state.status === "ready" ? state.grid : null;
+  const notRunFrom = grid?.timedOutFrom ?? null;
   const symbol = result.token.symbol;
   const holdout = grid === null ? null : holdoutLine(grid);
   const say = grid === null ? null : standout(grid);
@@ -99,15 +100,23 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
                     <tr key={rv}>
                       <th scope="row" className={r === grid.rows.own ? "own" : undefined}>{axisValue(grid.rows, rv)}</th>
                       {grid.cols.values.map((cv, c) => {
-                        const cell = grid.cells[r * grid.cols.values.length + c] ?? null;
+                        const index = r * grid.cols.values.length + c;
+                        const cell = grid.cells[index] ?? null;
                         const own = r === grid.rows.own && c === grid.cols.own;
                         const where = `${grid.rows.label} ${axisValue(grid.rows, rv)}, ${grid.cols.label} ${axisValue(grid.cols, cv)}`;
-                        return <td key={cv}><Cell cell={cell} own={own} holdPct={grid.holdPct} where={where} onPick={onPick} /></td>;
+                        return <td key={cv}><Cell cell={cell} own={own} notRun={notRunFrom !== null && index >= notRunFrom} holdPct={grid.holdPct} where={where} onPick={onPick} /></td>;
                       })}
                     </tr>
                   ))}
             </tbody>
           </table>
+          {grid !== null && notRunFrom !== null && (
+            <p className="fine">
+              {notRunFrom === grid.cells.length
+                ? "The program ran too long to finish this grid, so the 60/40 check did not run."
+                : `The program ran too long to finish this grid. ${plural(grid.cells.length - notRunFrom, "cell")} ${grid.cells.length - notRunFrom === 1 ? "was" : "were"} not run.`}
+            </p>
+          )}
           <p className="fine wi-legend">
             {grid === null ? "\u00a0" : (
               <>
@@ -126,8 +135,13 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
   );
 }
 
-function Cell({ cell, own, holdPct, where, onPick }: { cell: WhatIfCell | null; own: boolean; holdPct: number; where: string; onPick: (sentence: string) => void }) {
-  if (cell === null) return <span className="wi-cell none" title={`${where}, could not run`}>{"\u2013"}</span>;
+function Cell({ cell, own, notRun, holdPct, where, onPick }: { cell: WhatIfCell | null; own: boolean; notRun: boolean; holdPct: number; where: string; onPick: (sentence: string) => void }) {
+  // A cell the program never reached reads differently from one it failed in.
+  if (cell === null) {
+    return notRun
+      ? <span className="wi-cell none" title={`${where}, not run: the program ran out of time`}>Not run</span>
+      : <span className="wi-cell none" title={`${where}, could not run`}>{"\u2013"}</span>;
+  }
   const { tone, beatsHold } = classifyWhatIfCell(cell.pnlPct, holdPct);
   const vsHold = cell.pnlPct - holdPct;
   const label = `${where}, ${pct(cell.pnlPct)}, ${Math.abs(vsHold).toFixed(1)} points ${vsHold < 0 ? "below" : "above"} holding, ${plural(cell.trades, "trade")}${own ? ". Yours" : ""}`;

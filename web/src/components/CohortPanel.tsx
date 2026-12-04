@@ -85,6 +85,7 @@ export function CohortPanel({ source, result, open, onOpenRow }: Props) {
         <div className="stat"><div className="l">Died in the period</div><div className={`v ${s.died > 0 ? "loss" : ""}`}>{int(s.died)}</div><div className="sub">of {int(s.tested)} tested</div></div>
       </div>
       <p className="cohort-gap">{s.gap}</p>
+      {cohort.timedOut === true && <p className="fine">The program ran too long to finish this check. The tokens it did not reach are marked below.</p>}
       <table className="cohort-rows">
         <thead>
           <tr><th scope="col">Token</th><th scope="col" className="num">Return</th><th scope="col" className="num">Holding</th><th scope="col" className="num">Trades</th><th scope="col">Pool</th></tr>

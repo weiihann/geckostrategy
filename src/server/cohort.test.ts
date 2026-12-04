@@ -421,4 +421,27 @@ describe("GET /api/cohort", () => {
     const [first, second] = await Promise.all([app.request(`/api/cohort?run=${id}`), app.request(`/api/cohort?run=${id}`)]);
     expect([first.status, second.status].sort()).toEqual([200, 429]);
   });
+
+  test("a program that uses up the check's script time leaves the tokens it did not reach untested, and the cohort says so", async () => {
+    const many = peers(60);
+    const { deps } = scene({ days: 45, specs: [SOURCE, ...many], categories: CATEGORIES, members: { "solana-meme-coins": ["src", ...coinsOf(many)] }, empty: [] });
+    const sentence = "buy SRC when the hourly RSI drops under 30, sell when it gets back above 50, over the last 30 days";
+    const parsed = parseStrategy(sentence, { now: new Date((T0 + 45 * DAY) * 1000) });
+    const done = completePlan(parsed.draft, parsed.assumed);
+    if (!done.ok || done.plan.kind !== "script") throw new Error("the sentence does not complete as a program");
+    const own = await runPlan(deps, { plan: done.plan, defaulted: done.defaulted, pool: SOURCE.pool }, () => {});
+    if (!own.ok) throw new Error(own.error.message);
+    const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, checkRunMs: 60 });
+    const start = performance.now();
+    const response = await app.request(`/api/cohort?run=${own.result.id}`);
+    // Without the budget the check runs its program on all 61 tokens. The clock is the runner's own, so this waits on it.
+    expect(performance.now() - start).toBeLessThan(10_000);
+    const { cohort } = CohortResponseSchema.parse(await response.json());
+    if (cohort === null) throw new Error("no cohort");
+    expect(cohort.timedOut).toBe(true);
+    expect(cohort.rows.filter((r) => r.kind === "tested").length).toBeGreaterThan(0);
+    const missed = cohort.rows.filter((r) => r.kind === "untested");
+    expect(missed.length).toBeGreaterThan(0);
+    expect(missed.every((r) => r.why === "The program ran too long to finish this check.")).toBe(true);
+  });
 });
