@@ -45,4 +45,21 @@ describe("copy timeline", () => {
     expect(intents).toEqual([]);
     expect(notes.map((n) => n.code)).toEqual(["copy_late"]);
   });
+
+test("swaps a copy can't replay are counted and said, never dropped in silence", () => {
+  const m = market(hours(Array.from({ length: 8 }, () => candle(1, 1, 1, 1))));
+  // Two swaps inside the first hour leave the sell, which the flat copy ignores. Two buys inside a later hour leave
+  // one buy, which the flat copy takes.
+  const { intents, notes } = copyTimeline([buy(at(1, 5)), sell(at(1, 40)), buy(at(3, 1)), buy(at(3, 50))], m);
+  expect(intents.map((i) => [i.side, (i.ts / 1000 - T0) / HOUR])).toEqual([["buy", 4]]);
+  const unfilled = notes.find((n) => n.code === "copy_unfilled");
+  expect(unfilled?.text).toBe("2 swaps landed in the same hour as a later one and one swap repeated the side the copy was already on, so their copies never filled.");
+});
+
+test("a merged swap alone is named in the singular", () => {
+  const m = market(hours(Array.from({ length: 8 }, () => candle(1, 1, 1, 1))));
+  const { intents, notes } = copyTimeline([buy(at(1, 5)), buy(at(1, 40))], m);
+  expect(intents.map((i) => i.side)).toEqual(["buy"]);
+  expect(notes.find((n) => n.code === "copy_unfilled")?.text).toBe("One swap landed in the same hour as a later one, so its copy never filled.");
+});
 });

@@ -26,19 +26,21 @@ const dayOf = (date: string) => dayShort(Date.parse(`${date}T00:00:00Z`));
 /** A copy fills on minute bars when its window is short enough for minute candles, as the server decides. */
 const minuteFills = (window: CopyWindow) => (Date.parse(window.to) - Date.parse(window.from)) / DAY_MS + 1 <= MINUTE_MAX_DAYS;
 
-/** What the read found and how the copy differs from the wallet, one plain sentence each. */
-export function copyLines(copy: CopyPlan): string[] {
+/** What the read found and how the copy differs from the wallet, one plain sentence each. `filled` is how many of the copied swaps the copy replayed; it is unknown until the run is done. */
+export function copyLines(copy: CopyPlan, filled?: number): string[] {
   const { read } = copy;
-  const lines = [
-    read.cut
-      ? `Copied the first ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens. The wallet traded more than the cap allows, so later ones were left out.`
-      : `Copied ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens.`,
-  ];
+  const readLine = read.cut
+    ? `Read the first ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens. The wallet traded more than the cap allows, so later ones were left out.`
+    : `Read ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens.`;
+  const lines = [filled === undefined || filled === read.copied ? readLine : `${readLine} The copy filled ${plural(filled, "of them")}.`];
   if (read.first !== null && read.last !== null) lines.push(`The swaps read run from ${dayShort(read.first)} to ${dayShort(read.last)}.`);
   if (read.skippedCurve > 0) lines.push(`Skipped ${plural(read.skippedCurve, "more swap")} on the pump.fun bonding curve, which has no candles to fill on.`);
   lines.push(`A copy fills at the next ${minuteFills(copy.window) ? "minute" : "hour"}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST);
   return lines;
 }
+
+/** How many copied swaps the copy replayed: every buy and sell it made, and every order the pool refused. */
+const filledOf = (result: RunResult): number => result.trades.reduce((n, t) => n + t.buys.length + t.sells.length, 0) + result.skips.length;
 
 type Lookup =
   | { readonly status: "idle" }
@@ -157,7 +159,7 @@ interface CardProps {
 /** The left card of a copy: whose swaps, which token, and what the copy could and couldn't repeat. */
 export function CopyCard({ ask, result, compact }: CardProps) {
   const plan = result !== null && result.plan.kind === "copy" ? result.plan.copy : null;
-  const lines = plan === null ? [`A copy fills at the next ${minuteFills(ask.window) ? "minute" : "hour"}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST] : copyLines(plan);
+  const lines = plan === null ? [`A copy fills at the next ${minuteFills(ask.window) ? "minute" : "hour"}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST] : copyLines(plan, result === null ? undefined : filledOf(result));
   return (
     <section className={compact ? "card copy-card compact" : "card copy-card"} aria-label={`Copy of ${shortId(ask.wallet)}`}>
       <h2 className="copy-name">Copy of <span className="copy-addr">{shortId(ask.wallet)}</span></h2>

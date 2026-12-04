@@ -21,6 +21,10 @@ export function copyTimeline(actions: readonly CopyAction[], market: Market): Ex
 
   /** The last swap before each bar's open, keyed by bar index in time order. */
   const last = new Map<number, CopyAction>();
+  /** Swaps that share a bar with a later one, so only the later one says whether to hold. */
+  let merged = 0;
+  /** Swaps that repeat the side the copy is already on: a buy while holding, or a sell while flat. */
+  let repeated = 0;
   let late = 0;
   let i = 0;
   for (const action of [...actions].sort((a, b) => a.ts - b.ts)) {
@@ -32,6 +36,7 @@ export function copyTimeline(actions: readonly CopyAction[], market: Market): Ex
       late++;
       continue;
     }
+    if (last.has(i)) merged++;
     last.set(i, action);
   }
 
@@ -56,13 +61,23 @@ export function copyTimeline(actions: readonly CopyAction[], market: Market): Ex
     } else if (action.side === "sell" && holding) {
       holding = false;
       intents.push({ ...shared, position, side: "sell", text: `The wallet sold at ${utc(action.ts)}`, portion: "rest" });
+    } else {
+      repeated++;
     }
   }
-
   const notes: Note[] = [];
   const first = [...last.values()][0];
   if (first?.side === "sell") {
     notes.push({ level: "info", code: "copy_flat_start", text: "A copy starts flat, so a token the wallet already held is only bought at its next purchase." });
+  }
+  const unfilled = [
+    merged === 0 ? "" : `${merged === 1 ? "one swap" : `${merged} swaps`} landed in the same ${byMinute ? "minute" : "hour"} as a later one`,
+    repeated === 0 ? "" : `${repeated === 1 ? "one swap" : `${repeated} swaps`} repeated the side the copy was already on`,
+  ].filter(Boolean);
+  if (unfilled.length > 0) {
+    const n = merged + repeated;
+    const reasons = unfilled.join(" and ");
+    notes.push({ level: "info", code: "copy_unfilled", text: `${reasons[0]!.toUpperCase()}${reasons.slice(1)}, so ${n === 1 ? "its copy" : "their copies"} never filled.` });
   }
   if (late > 0) {
     notes.push({
