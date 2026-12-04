@@ -680,13 +680,17 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     </div>
                   </div>
                 </div>
-                <div className="hero-slot-group" data-off={sageMode ? undefined : "true"} inert={sageMode ? undefined : true}>
+                <div className="hero-slot-group" data-off={sageMode && sageStage.kind === "idle" ? undefined : "true"} inert={sageMode && sageStage.kind === "idle" ? undefined : true}>
                   <SageDisclosure onPick={(idea) => startSageIdea(idea, idea.prompt)} />
+                </div>
+                <div className="hero-slot-group" data-off={sageMode && sageStage.kind !== "idle" ? undefined : "true"} inert={sageMode && sageStage.kind !== "idle" ? undefined : true}>
+                  {(sageStage.kind === "thinking" || sageStage.kind === "writing") && <SageStreamCard stage={sageStage} />}
+                  {sageStage.kind === "nomatch" && <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />}
                 </div>
               </div>
             )}
-            {sageMode && (sageStage.kind === "thinking" || sageStage.kind === "writing") && <SageStreamCard stage={sageStage} />}
-            {sageMode && sageStage.kind === "nomatch" && <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />}
+            {!home && sageMode && (sageStage.kind === "thinking" || sageStage.kind === "writing") && <SageStreamCard stage={sageStage} />}
+            {!home && sageMode && sageStage.kind === "nomatch" && <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />}
           </div>
           )}
           {front.kind === "lab" && !home && (
