@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Leaf } from "lucide-react";
 import type { ParseResult, Span } from "../../../src/core/parse";
+import { shortId } from "../../../src/core/format";
 import type { Draft } from "../../../src/core/strategy";
-import { suggest } from "../../../src/parse";
+import { parseCopy, suggest } from "../../../src/parse";
 import { int } from "../text";
 import { ConnectAgent } from "./ConnectAgent";
 
@@ -21,8 +22,9 @@ function exitTone(draft: Draft, span: Span): "tp" | "stop" | "time" {
   return "tp";
 }
 
-/** At the same start, a refusal wins over a span and a span over an unread word. */
+/** At the same start, a refusal wins over a span and a span over an unread word. A Copy line is a command, not a rule, so it carries no marks. */
 export function segments(text: string, parsed: ParseResult): Segment[] {
+  if (parseCopy(text) !== null) return [];
   const all = [
     ...parsed.refusals.map((r) => ({ start: r.start, end: r.end, cls: "refused", rank: 0 })),
     ...parsed.spans.map((s) => ({ start: s.start, end: s.end, cls: s.role === "exit" ? exitTone(parsed.draft, s) : s.role, rank: 1 })),
@@ -39,8 +41,11 @@ export function segments(text: string, parsed: ParseResult): Segment[] {
   return out;
 }
 
+/** The line under the box. A Copy line says where Enter takes it instead of the rule reader's complaint. */
 export function statusText(value: string, parsed: ParseResult, canRun: boolean): string {
   if (value.trim() === "") return "";
+  const copy = parseCopy(value);
+  if (copy !== null) return `Opens Copy a wallet for ${shortId(copy)}`;
   if (parsed.refusals.length > 0) return "Can't read part of this";
   for (const q of parsed.questions) return q;
   if (!canRun) return "Needs a token and a trigger";
@@ -57,9 +62,9 @@ export interface ComposerFocus {
 
 export function shouldShowGhost(
   focus: ComposerFocus,
-  opts: { readonly value: string; readonly sageMode: boolean; readonly settled: boolean; readonly hasRefusals: boolean },
+  opts: { readonly value: string; readonly sageMode: boolean; readonly settled: boolean; readonly hasRefusals: boolean; readonly isCopy?: boolean },
 ): boolean {
-  return focus.focused && focus.dirty && focus.caretAtEnd && !opts.sageMode && !opts.settled && !opts.hasRefusals && opts.value.trim() !== "";
+  return focus.focused && focus.dirty && focus.caretAtEnd && !opts.sageMode && !opts.settled && !opts.hasRefusals && opts.isCopy !== true && opts.value.trim() !== "";
 }
 
 interface Props {
@@ -100,9 +105,10 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
   }, [value]);
 
   const untinted = plain || sageMode;
-  const ghost = shouldShowGhost(focus, { value, sageMode, settled, hasRefusals: parsed.refusals.length > 0 }) ? (suggest(value)[0] ?? "") : "";
-  const segs = untinted ? [] : segments(value, parsed);
-  const refusalReason = !untinted && parsed.refusals.length > 0 ? parsed.refusals.map((r) => r.reason).join(" ") : null;
+  const copy = parseCopy(value) !== null;
+  const ghost = shouldShowGhost(focus, { value, sageMode, settled, hasRefusals: parsed.refusals.length > 0, isCopy: copy }) ? (suggest(value)[0] ?? "") : "";
+  const segs = untinted || copy ? [] : segments(value, parsed);
+  const refusalReason = !untinted && !copy && parsed.refusals.length > 0 ? parsed.refusals.map((r) => r.reason).join(" ") : null;
   const nodes: ReactNode[] = [];
   let pos = 0;
   for (const s of segs) {
@@ -173,7 +179,7 @@ export function Composer({ value, parsed, canRun, askAgent, hero, placeholder, p
         />
         <div className="cfoot">
           <div className="cstatus-wrap">
-            <span className={!untinted && parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
+            <span className={!untinted && !copy && parsed.refusals.length > 0 ? "cstatus bad" : "cstatus"} role="status">
               {untinted ? null : statusText(value, parsed, canRun)}
             </span>
             {ghost && <span className="tabhint"><kbd>Tab</kbd> to accept</span>}
