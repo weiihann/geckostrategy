@@ -34,8 +34,12 @@ export interface ClientLimits {
   spent(ip: string): string | null;
   /** The hour's check, then a slot: what a run needs before it starts. */
   admit(ip: string): Slot;
-  /** A slot for a Nearby values grid or a Similar tokens check. One per client, apart from the run slot, so a check never blocks a run and a client can't stack checks on the shared runners. */
-  admitCheck(ip: string): Slot;
+  /**
+   * A slot for a Nearby values grid or a Similar tokens check: one per client for each, apart from the run slot. The
+   * page loads a grid on its own after every result, and a trader may switch to the tokens while it loads, so the
+   * two never wait on each other. One of each is what keeps a client from stacking checks on the shared runners.
+   */
+  admitCheck(ip: string, kind: CheckKind): Slot;
   /** Counts one script post toward the client's minute: why it may not post, or null when it may. */
   post(ip: string): string | null;
   /** Counts one Jupiter call toward the client's minute: why it may not call, or null when it may. */
@@ -44,6 +48,8 @@ export interface ClientLimits {
   solana(ip: string): string | null;
 }
 
+/** The two checks a result page runs beside its run. */
+export type CheckKind = "grid" | "cohort";
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 /** Past this many clients, entries from earlier windows are dropped, so the map never grows without bound. */
@@ -80,7 +86,10 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
     };
   };
   const takeRun = slotTaker(options.concurrent, (busy) => `This address already has ${busy === 1 ? "a run" : `${n(busy)} runs`} going. Wait for ${busy === 1 ? "it" : "one"} to finish, then try again.`);
-  const takeCheck = slotTaker(1, () => "This address already has a check going. Wait for it to finish, then try again.");
+  const takeCheck: Record<CheckKind, (ip: string) => Slot> = {
+    grid: slotTaker(1, () => "This address already has a Nearby values grid going. Wait for it to finish, then try again."),
+    cohort: slotTaker(1, () => "This address already has a Similar tokens check going. Wait for it to finish, then try again."),
+  };
   const hours = new Map<string, { window: number; meter: Meter }>();
   const minutes = new Map<string, { window: number; posts: number; calls: number; solana: number }>();
   const hourMessage = () =>
@@ -117,7 +126,9 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
       if (hourly(ip).spent >= options.creditsPerHour) return { ok: false, message: hourMessage() };
       return takeRun(ip);
     },
-    admitCheck: takeCheck,
+    admitCheck(ip, kind) {
+      return takeCheck[kind](ip);
+    },
     post(ip) {
       const m = thisMinute(ip);
       if (m.posts >= options.scriptPostsPerMinute) {

@@ -271,14 +271,15 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     app.route("/api/solana", options.solana);
   }
 
-  // The grid and the similar-tokens check take a check slot, not a run slot. Each draws every pass of its programs
-  // from one run's worth of script time, so one check per client is what keeps the shared runners free for others,
-  // while the run a visitor asks for next is never refused behind a check they already started.
+  // The grid and the similar-tokens check take a check slot each, not a run slot. Each draws every pass of its
+  // programs from one run's worth of script time, so one of each per client is what keeps the shared runners free for
+  // others. They are separate slots because the page loads a grid on its own after every result, and a trader may
+  // switch to the tokens while it loads. The run a visitor asks for next is never refused behind either.
   app.get("/api/whatif", async (c) => {
     const id = c.req.query("run") ?? "";
     const say = c.req.query("say") ?? "";
     if (id === "" || say.trim() === "" || say.length > MAX_SENTENCE) return c.json({ error: `run must be a run id and say its sentence, at most ${MAX_SENTENCE} characters.` }, 400);
-    const slot = limits.admitCheck(ipOf(c));
+    const slot = limits.admitCheck(ipOf(c), "grid");
     if (!slot.ok) return tooMany(c, slot.message);
     try {
       const answer = await whatIf(scoped(ipOf(c)), id, say, c.req.raw.signal, checkRunMs);
@@ -291,7 +292,7 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
   app.get("/api/cohort", async (c) => {
     const id = c.req.query("run") ?? "";
     if (id === "") return c.json({ error: "run must be a run id." }, 400);
-    const slot = limits.admitCheck(ipOf(c));
+    const slot = limits.admitCheck(ipOf(c), "cohort");
     if (!slot.ok) return tooMany(c, slot.message);
     try {
       const answer = await checkCohort(scoped(ipOf(c)), id, c.req.raw.signal, checkRunMs);

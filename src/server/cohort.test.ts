@@ -415,14 +415,22 @@ describe("GET /api/cohort", () => {
     expect((await app.request("/api/cohort")).status).toBe(400);
   });
 
-  test("takes a check slot, not a run slot: one check per client, and the refusal names a check", async () => {
+  test("takes a check slot, not a run slot: one check per client, and the refusal names the check", async () => {
     const { deps, id } = await setup();
     const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, limits: { ...DEFAULT_LIMITS, concurrent: 1 } });
     const [first, second, third] = await Promise.all([app.request(`/api/cohort?run=${id}`), app.request(`/api/cohort?run=${id}`), app.request(`/api/cohort?run=${id}`)]);
     expect([first.status, second.status, third.status].sort()).toEqual([200, 429, 429]);
     const refused = [first, second, third].find((r) => r.status === 429);
-    expect(await refused?.json()).toEqual({ error: "This address already has a check going. Wait for it to finish, then try again." });
+    expect(await refused?.json()).toEqual({ error: "This address already has a Similar tokens check going. Wait for it to finish, then try again." });
     expect((await app.request(`/api/cohort?run=${id}`)).status).toBe(200);
+  });
+
+  test("a Nearby values grid and a Similar tokens check from one client do not wait on each other", async () => {
+    const { deps, id } = await setup();
+    const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, limits: { ...DEFAULT_LIMITS, concurrent: 1 } });
+    const grid = app.request(`/api/whatif?run=${id}&say=${encodeURIComponent(sentenceOn(SOURCE.symbol, 30))}`);
+    const tokens = app.request(`/api/cohort?run=${id}`);
+    expect([(await grid).status, (await tokens).status]).toEqual([200, 200]);
   });
 
   test("a program that uses up the check's script time leaves the tokens it did not reach untested, and the cohort says so", async () => {
