@@ -415,11 +415,11 @@ describe("GET /api/cohort", () => {
     expect((await app.request("/api/cohort")).status).toBe(400);
   });
 
-  test("takes a run slot like a run", async () => {
+  test("takes no run slot, so two checks beside a one-run limit both answer", async () => {
     const { deps, id } = await setup();
     const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, limits: { ...DEFAULT_LIMITS, concurrent: 1 } });
     const [first, second] = await Promise.all([app.request(`/api/cohort?run=${id}`), app.request(`/api/cohort?run=${id}`)]);
-    expect([first.status, second.status].sort()).toEqual([200, 429]);
+    expect([first.status, second.status]).toEqual([200, 200]);
   });
 
   test("a program that uses up the check's script time leaves the tokens it did not reach untested, and the cohort says so", async () => {
