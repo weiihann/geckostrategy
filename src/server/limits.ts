@@ -34,6 +34,8 @@ export interface ClientLimits {
   spent(ip: string): string | null;
   /** The hour's check, then a slot: what a run needs before it starts. */
   admit(ip: string): Slot;
+  /** A slot for a Nearby values grid or a Similar tokens check. One per client, apart from the run slot, so a check never blocks a run and a client can't stack checks on the shared runners. */
+  admitCheck(ip: string): Slot;
   /** Counts one script post toward the client's minute: why it may not post, or null when it may. */
   post(ip: string): string | null;
   /** Counts one Jupiter call toward the client's minute: why it may not call, or null when it may. */
@@ -57,7 +59,28 @@ function prune<T extends { readonly window: number }>(map: Map<string, T>, windo
 }
 
 export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () => number): ClientLimits {
-  const running = new Map<string, number>();
+  /** Counters and a release for one kind of slot per client. `message` says why a client may not take another. */
+  const slotTaker = (max: number, message: (busy: number) => string) => {
+    const held = new Map<string, number>();
+    return (ip: string): Slot => {
+      const busy = held.get(ip) ?? 0;
+      if (busy >= max) return { ok: false, message: message(busy) };
+      held.set(ip, busy + 1);
+      let released = false;
+      return {
+        ok: true,
+        release() {
+          if (released) return;
+          released = true;
+          const left = (held.get(ip) ?? 1) - 1;
+          if (left === 0) held.delete(ip);
+          else held.set(ip, left);
+        },
+      };
+    };
+  };
+  const takeRun = slotTaker(options.concurrent, (busy) => `This address already has ${busy === 1 ? "a run" : `${n(busy)} runs`} going. Wait for ${busy === 1 ? "it" : "one"} to finish, then try again.`);
+  const takeCheck = slotTaker(1, () => "This address already has a check going. Wait for it to finish, then try again.");
   const hours = new Map<string, { window: number; meter: Meter }>();
   const minutes = new Map<string, { window: number; posts: number; calls: number; solana: number }>();
   const hourMessage = () =>
@@ -85,33 +108,16 @@ export function clientLimits(api: CoinGeckoGet, options: LimitOptions, now: () =
   }
 
   return {
-    start(ip) {
-      const busy = running.get(ip) ?? 0;
-      if (busy >= options.concurrent) {
-        const going = busy === 1 ? "a run" : `${n(busy)} runs`;
-        return { ok: false, message: `This address already has ${going} going. Wait for ${busy === 1 ? "it" : "one"} to finish, then try again.` };
-      }
-      running.set(ip, busy + 1);
-      let released = false;
-      return {
-        ok: true,
-        release() {
-          if (released) return;
-          released = true;
-          const left = (running.get(ip) ?? 1) - 1;
-          if (left === 0) running.delete(ip);
-          else running.set(ip, left);
-        },
-      };
-    },
+    start: takeRun,
     api: hourly,
     spent(ip) {
       return hourly(ip).spent >= options.creditsPerHour ? hourMessage() : null;
     },
     admit(ip) {
       if (hourly(ip).spent >= options.creditsPerHour) return { ok: false, message: hourMessage() };
-      return this.start(ip);
+      return takeRun(ip);
     },
+    admitCheck: takeCheck,
     post(ip) {
       const m = thisMinute(ip);
       if (m.posts >= options.scriptPostsPerMinute) {

@@ -271,21 +271,34 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     app.route("/api/solana", options.solana);
   }
 
-  // The grid and the similar-tokens check take no run slot. Each already draws every pass of its programs from one
-  // run's worth of script time, and a visitor's single slot would refuse the run they ask for next while these load.
+  // The grid and the similar-tokens check take a check slot, not a run slot. Each draws every pass of its programs
+  // from one run's worth of script time, so one check per client is what keeps the shared runners free for others,
+  // while the run a visitor asks for next is never refused behind a check they already started.
   app.get("/api/whatif", async (c) => {
     const id = c.req.query("run") ?? "";
     const say = c.req.query("say") ?? "";
     if (id === "" || say.trim() === "" || say.length > MAX_SENTENCE) return c.json({ error: `run must be a run id and say its sentence, at most ${MAX_SENTENCE} characters.` }, 400);
-    const answer = await whatIf(scoped(ipOf(c)), id, say, c.req.raw.signal, checkRunMs);
-    return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies WhatIfResponse);
+    const slot = limits.admitCheck(ipOf(c));
+    if (!slot.ok) return tooMany(c, slot.message);
+    try {
+      const answer = await whatIf(scoped(ipOf(c)), id, say, c.req.raw.signal, checkRunMs);
+      return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies WhatIfResponse);
+    } finally {
+      slot.release();
+    }
   });
 
   app.get("/api/cohort", async (c) => {
     const id = c.req.query("run") ?? "";
     if (id === "") return c.json({ error: "run must be a run id." }, 400);
-    const answer = await checkCohort(scoped(ipOf(c)), id, c.req.raw.signal, checkRunMs);
-    return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies CohortResponse);
+    const slot = limits.admitCheck(ipOf(c));
+    if (!slot.ok) return tooMany(c, slot.message);
+    try {
+      const answer = await checkCohort(scoped(ipOf(c)), id, c.req.raw.signal, checkRunMs);
+      return answer === null ? c.json({ error: "No run with that id." }, 404) : c.json(answer satisfies CohortResponse);
+    } finally {
+      slot.release();
+    }
   });
 
   app.get("/api/runs/:id", (c) => {

@@ -114,13 +114,17 @@ describe("the what-if grid on live data", () => {
     expect((await app.request(`/api/whatif?run=${run.id}`)).status).toBe(400);
   });
 
-  test("takes no run slot, so two loads beside a one-run limit both answer", async () => {
+  test("takes a check slot, not a run slot: one check per client, and the refusal names a check", async () => {
     const deps = scene();
     const run = await fullRun(deps, RSI);
     const app = createApp(deps, { trustFlyClientIp: false, jupiter: new Hono(), publicOrigin: null, limits: { concurrent: 1, creditsPerHour: 2_500, scriptPostsPerMinute: 30, jupiterPerMinute: 60, solanaPerMinute: 30 } });
     const url = `/api/whatif?run=${run.id}&say=${encodeURIComponent(RSI)}`;
-    const [a, b] = await Promise.all([app.request(url), app.request(url)]);
-    expect([a.status, b.status]).toEqual([200, 200]);
+    const [a, b, c] = await Promise.all([app.request(url), app.request(url), app.request(url)]);
+    expect([a.status, b.status, c.status].sort()).toEqual([200, 429, 429]);
+    const refused = [a, b, c].find((r) => r.status === 429);
+    expect(await refused?.json()).toEqual({ error: "This address already has a check going. Wait for it to finish, then try again." });
+    // The slot is released when the check ends, so the same client can ask again.
+    expect((await app.request(url)).status).toBe(200);
   });
 
   test("a program that uses up the grid's script time leaves the cells it did not reach unrun, and the grid says from which", async () => {
