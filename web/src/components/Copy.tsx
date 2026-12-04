@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { tooManyTrades, type TopTrader, type TopTraders, type WalletLookup } from "../../../src/core/api";
 import { compactUsd, shortId, usdWholeAmount } from "../../../src/core/format";
@@ -35,17 +35,36 @@ const dayOf = (date: string) => dayShort(Date.parse(`${date}T00:00:00Z`));
 /** A copy fills on minute bars when its window is short enough for minute candles, as the server decides. */
 const minuteFills = (window: CopyWindow) => (Date.parse(window.to) - Date.parse(window.from)) / DAY_MS + 1 <= MINUTE_MAX_DAYS;
 
-/** What the read found and how the copy differs from the wallet, one plain sentence each. `filled` is how many of the copied swaps the copy replayed; it is unknown until the run is done. */
-export function copyLines(copy: CopyPlan, filled?: number): string[] {
+/** What the read found and how the copy differs from the wallet, one plain sentence each. `filled` is how many of the copied swaps the copy replayed, and `timing` the bars its fills used. */
+export function copyLines(copy: CopyPlan, filled?: number, timing: "minute" | "hour" = minuteFills(copy.window) ? "minute" : "hour"): string[] {
   const { read } = copy;
   const readLine = read.cut
     ? `Read the first ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens. The wallet traded more than the cap allows, so later ones were left out.`
     : `Read ${plural(read.copied, "swap")} and skipped ${read.skippedPairs} that were between two other tokens.`;
-  const lines = [filled === undefined || filled === read.copied ? readLine : `${readLine} The copy filled ${plural(filled, "of them")}.`];
+  const lines = [filled === undefined || filled === read.copied ? readLine : `${readLine} The copy filled ${int(filled)} of them.`];
   if (read.first !== null && read.last !== null) lines.push(`The swaps read run from ${dayShort(read.first)} to ${dayShort(read.last)}.`);
   if (read.skippedCurve > 0) lines.push(`Skipped ${plural(read.skippedCurve, "more swap")} on the pump.fun bonding curve, which has no candles to fill on.`);
-  lines.push(`A copy fills at the next ${minuteFills(copy.window) ? "minute" : "hour"}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST);
+  lines.push(`A copy fills at the next ${timing}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST);
   return lines;
+}
+
+/** What the card reads off a finished copy: when it ran and the bars its fills used. A whole RunResult satisfies it. */
+export interface CopyRunView {
+  readonly period: { readonly from: number; readonly to: number };
+  readonly trades: readonly { readonly buys: readonly { readonly timing: string }[]; readonly sells: readonly { readonly timing: string }[] }[];
+}
+
+/**
+ * The span and the bars a copy's card names. A finished run starts when its pool's candles start, which can be later
+ * than the window asked for, and fills on the bars the server loaded, so the card reads both off the run. While the
+ * run is still loading it says what was asked for.
+ */
+export function copyFacts(ask: CopyAsk, result: CopyRunView | null): { readonly from: string; readonly to: string; readonly timing: "minute" | "hour" } {
+  const asked = { from: ask.window.from, to: ask.window.to, timing: minuteFills(ask.window) ? ("minute" as const) : ("hour" as const) };
+  if (result === null) return asked;
+  const firstFill = result.trades.flatMap((t) => [...t.buys, ...t.sells])[0];
+  const timing = firstFill === undefined ? asked.timing : firstFill.timing === "hour" ? "hour" : "minute";
+  return { from: new Date(result.period.from).toISOString().slice(0, 10), to: new Date(result.period.to).toISOString().slice(0, 10), timing };
 }
 
 /** How many copied swaps the copy replayed: every buy and sell it made, and every order the pool refused. */
@@ -285,6 +304,43 @@ interface ListProps {
   readonly onCopy: (trader: TopTrader) => void;
 }
 
+/**
+ * The first and last of a list's rows that are in view, counting from 1. A row less than half in view does not count, so
+ * the sliver of a row at the list's edge never does.
+ */
+function rowsInList(list: HTMLUListElement): [number, number] {
+  const box = list.getBoundingClientRect();
+  const rows = Array.from(list.children);
+  const shown = rows.filter((row) => {
+    const r = row.getBoundingClientRect();
+    return Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) > r.height / 2;
+  });
+  return shown.length === 0 ? [0, 0] : [rows.indexOf(shown[0]!) + 1, rows.indexOf(shown.at(-1)!) + 1];
+}
+
+/** What `rowsInList` reads off a list, kept current while the list scrolls, resizes or changes its rows. */
+function useRowsInList(list: RefObject<HTMLUListElement | null>, rows: number): [number, number] {
+  const [shown, setShown] = useState<[number, number]>([1, rows]);
+  useLayoutEffect(() => {
+    const ul = list.current;
+    if (ul === null) return;
+    const measure = () => {
+      const next = rowsInList(ul);
+      setShown((prev) => (prev[0] === next[0] && prev[1] === next[1] ? prev : next));
+    };
+    measure();
+    ul.addEventListener("scroll", measure, { passive: true });
+    // The list's height follows the window's, and a wider or narrower list wraps its rows differently.
+    const size = new ResizeObserver(measure);
+    size.observe(ul);
+    return () => {
+      ul.removeEventListener("scroll", measure);
+      size.disconnect();
+    };
+  }, [list, rows]);
+  return shown;
+}
+
 /** A token's top traders as the trader reads them: whose wallets, what each made by itself, how much each traded, whether the last 30 days hold anything to copy, and a Copy that starts from it. */
 function TraderList({ entry, data, onChange, onCopy }: ListProps) {
   // People who bought are the rows a copy can start from. When none of the ones read has a buy there, the list says so.
@@ -297,19 +353,22 @@ function TraderList({ entry, data, onChange, onCopy }: ListProps) {
       : read.every((t) => t.last30d?.count === 0)
         ? `None of ${who} traded this token in the last 30 days.`
         : `Nothing to copy from ${who} in the last 30 days.`;
+  const total = data.traders.length;
+  const list = useRef<HTMLUListElement>(null);
+  const [first, last] = useRowsInList(list, total);
   return (
     <section className="copy-traders" aria-label={`Top traders of ${entry.symbol}`}>
       <div className="traders-head">
         <Disc image={entry.image} symbol={entry.symbol} size="lg" />
         <div className="ttext">
           <div className="tname">{entry.symbol} <span className="tk">{entry.name}</span></div>
-          <div className="tmeta">{plural(data.traders.length, "wallet")}</div>
+          <div className="tmeta">{first === 1 && last === total ? plural(total, "wallet") : `Showing ${first} to ${last} of ${total} wallets.${last < total ? " Scroll for more." : ""}`}</div>
         </div>
         <button type="button" className="traders-change" onClick={onChange}>Change</button>
       </div>
       <p className="traders-note">{data.source}</p>
       <p className="traders-note">{TRADER_ORDER}</p>
-      <ul className="traders">
+      <ul className="traders" ref={list}>
         {data.traders.map((t) => (
           <TraderRow key={t.address} trader={t} symbol={entry.symbol} onCopy={onCopy} />
         ))}
@@ -389,7 +448,8 @@ interface CardProps {
 /** The left card of a copy: whose swaps, which token, and what the copy could and couldn't repeat. */
 export function CopyCard({ ask, result, compact }: CardProps) {
   const plan = result !== null && result.plan.kind === "copy" ? result.plan.copy : null;
-  const lines = plan === null ? [`A copy fills at the next ${minuteFills(ask.window) ? "minute" : "hour"}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST] : copyLines(plan, result === null ? undefined : filledOf(result));
+  const facts = copyFacts(ask, result);
+  const lines = plan === null ? [`A copy fills at the next ${facts.timing}'s open, so its price differs from the wallet's.`, SIZING, BACKTEST] : copyLines(plan, result === null ? undefined : filledOf(result), facts.timing);
   return (
     <section className={compact ? "card copy-card compact" : "card copy-card"} aria-label={`Copy of ${shortId(ask.wallet)}`}>
       <h2 className="copy-name">Copy of <span className="copy-addr">{shortId(ask.wallet)}</span></h2>
@@ -409,8 +469,8 @@ export function CopyCard({ ask, result, compact }: CardProps) {
         ))}
       </ol>
       <div className="card-meta">
-        <span className="def">{dayOf(ask.window.from)} to {dayOf(ask.window.to)}</span>
-        <span className="def">{minuteFills(ask.window) ? "Minute" : "Hourly"}</span>
+        <span className="def">{dayOf(facts.from)} to {dayOf(facts.to)}</span>
+        <span className="def">{facts.timing === "minute" ? "Minute" : "Hourly"}</span>
       </div>
     </section>
   );

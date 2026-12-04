@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { periodFor } from "./Copy";
+import { copyFacts, periodFor } from "./Copy";
+import type { CopyAsk } from "../../../src/core/strategy";
 
 describe("periodFor", () => {
   const now = new Date("2026-12-04T18:37:00Z");
@@ -10,5 +11,24 @@ describe("periodFor", () => {
     expect(periodFor(Date.parse("2026-11-21T00:00:00Z"), now)).toBe(14);
     expect(periodFor(Date.parse("2026-11-20T23:59:00Z"), now)).toBe(30);
     expect(periodFor(Date.parse("2026-11-05T00:00:00Z"), now)).toBe(30);
+  });
+});
+
+describe("what a copy's card says about its span and its fills", () => {
+  const ask: CopyAsk = { wallet: "CgeUtd1oycfGZHGgYetT7uB1S1mjRNjN2RJHozRNmVVr", window: { from: "2026-11-05", to: "2026-12-04" }, token: "t".repeat(43) };
+
+  test("while the copy runs, the card names the window that was asked for", () => {
+    expect(copyFacts(ask, null)).toEqual({ from: "2026-11-05", to: "2026-12-04", timing: "hour" });
+  });
+
+  test("once it has run, the card names the run's own span and the bars its fills used", () => {
+    // The pool is 18 days old, so the run starts on 16 Nov and loads minute candles, though 30 days were asked for.
+    const result = { period: { from: Date.parse("2026-11-16T00:00:00Z"), to: Date.parse("2026-12-04T00:00:00Z") }, trades: [{ buys: [{ timing: "minute" }], sells: [] }] };
+    expect(copyFacts(ask, result)).toEqual({ from: "2026-11-16", to: "2026-12-04", timing: "minute" });
+  });
+
+  test("a run with no fill keeps the bars the window implies", () => {
+    const result = { period: { from: Date.parse("2026-11-05T00:00:00Z"), to: Date.parse("2026-12-04T00:00:00Z") }, trades: [] };
+    expect(copyFacts(ask, result)).toEqual({ from: "2026-11-05", to: "2026-12-04", timing: "hour" });
   });
 });

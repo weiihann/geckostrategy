@@ -25,10 +25,10 @@ import type { CopyWindow } from "./strategy";
  * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
  * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
  *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
- *                    run slot, counts toward the client's hourly credits, spends at most WHATIF_BUDGET credits, and gives
+ *                    grid slot, one per client and apart from the run slot, counts toward the client's hourly credits, spends at most WHATIF_BUDGET credits, and gives
  *                    its programs one run's worth of script time. The grid names the first cell that had none left.
  * GET  /api/cohort?run=<run id>                               -> CohortResponse, 404 when the run is unknown. The run's plan
- *                    on a cohort of other Solana tokens, dead ones included where CoinGecko lists them. It takes a run slot,
+ *                    on a cohort of other Solana tokens, dead ones included where CoinGecko lists them. It takes a check slot of its own, apart from the run slot,
  *                    counts toward the client's hourly credits, spends at most COHORT_BUDGET credits, and gives its program
  *                    one run's worth of script time. The cohort is
  *                    null when the plan cannot move to other tokens (cohortRefusal in cohort.ts).
