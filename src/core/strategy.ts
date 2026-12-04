@@ -171,6 +171,8 @@ export const ScriptSchema = z.strictObject({
   timeframe: z.enum(["hour", "minute"]).optional(),
   /** The parameters a program built from the sentence came from. A model's program has none. */
   template: TemplateSchema.optional(),
+  /** Set on a program the trader wrote in the code editor. Absent when an AI agent posted it or the lab prepared it. */
+  author: z.literal("trader").optional(),
 });
 export type Script = z.infer<typeof ScriptSchema>;
 

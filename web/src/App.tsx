@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PanelLeft, X } from "lucide-react";
+import { Code2, PanelLeft, X } from "lucide-react";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, planOn, type CohortRow } from "../../src/core/cohort";
-import type { RunError, TokenCandidate } from "../../src/core/result";
+import type { RunError, RunResult, TokenCandidate } from "../../src/core/result";
 import type { Defaulted, Script } from "../../src/core/strategy";
 import { parseStrategy, setValue } from "../../src/parse";
 import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
@@ -10,6 +10,10 @@ import { phaseOf, routeOf, useLab, type Phase, type Tested } from "./useLab";
 import { labUrl, readLabUrl, restoreLabUrl } from "./labUrl";
 import { addHistoryEntry, deleteHistoryEntry, entryFromResult, readHistory, type HistoryEntry } from "./history";
 import { useResource, type Resource } from "./useResource";
+import { useDebounced } from "./useDebounced";
+import { draftFor, ownDraft, readDrafts, saveDraft, scriptOf, type EditorDraft } from "./editor/draft";
+import { problemOf } from "./editor/problem";
+import type { ScriptPlace } from "../../src/script/error";
 import { planContextOf, planJupiter } from "./jupiter/plan";
 import { Logo } from "./Logo";
 import { Sidebar } from "./components/Sidebar";
@@ -24,6 +28,7 @@ import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 import { JupiterDrawer } from "./components/JupiterDrawer";
 import { WalletButton } from "./components/WalletButton";
+import { EditorPane } from "./components/EditorPane";
 import { SageDisclosure, SageNoMatch, SageStreamCard, type SageStage } from "./components/SagePanel";
 
 const PLACEHOLDER = "What trading idea should we test?";
@@ -133,14 +138,8 @@ function ProblemStage({ error, onRetry, onBack }: { error: RunError; onRetry: ()
   );
 }
 
-function useDebounced<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const id = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(id);
-  }, [value, ms]);
-  return settled;
-}
+/** What the page shows: the lab, or the code editor on a draft. `problem` is the failure its last run came back with. */
+type Front = { readonly kind: "lab" } | { readonly kind: "editor"; readonly draft: EditorDraft; readonly problem: ScriptPlace | null };
 
 interface Props {
   readonly source: DataSource;
@@ -158,6 +157,8 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const [restoring, setRestoring] = useState<boolean>(() => initialLink !== null);
   const [replayState, setReplayState] = useState<{ readonly origin: ReplayOrigin; readonly seq: number }>({ origin: "reopened", seq: 0 });
   const [drawer, setDrawer] = useState(false);
+  const [front, setFront] = useState<Front>({ kind: "lab" });
+  const [referenceOpen, setReferenceOpen] = useState(false);
   const [sageMode, setSageMode] = useState(false);
   const [sageStage, setSageStage] = useState<SageStage>({ kind: "idle" });
   const [sageWash, setSageWash] = useState<{ active: boolean; x: number; y: number; entering: boolean }>({
@@ -199,12 +200,12 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const { parsed, completion } = lab;
   const shown = lab.script;
   const phase: Phase = phaseOf(lab);
-  const home = phase === "home" && !restoring;
+  const home = phase === "home" && !restoring && front.kind === "lab";
   const token = shown ? shown.script.token : parsed.draft.token;
   const route = useMemo(() => routeOf(lab.text, parsed, completion), [lab.text, parsed, completion]);
 
   // Typing on home does not show a strategy card or chart, so token lookup waits until a run is shown.
-  const lookupToken = home ? null : token;
+  const lookupToken = home || front.kind === "editor" ? null : token;
   const searchFor = useDebounced(lookupToken, SEARCH_DEBOUNCE_MS);
   const found = useResource(
     (): Promise<readonly TokenCandidate[]> => (searchFor === null ? Promise.resolve([]) : source.searchTokens(searchFor)),
@@ -212,7 +213,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   );
   const candidates: Resource<readonly TokenCandidate[]> = searchFor === lookupToken ? found : { status: "loading", retry: found.retry };
   useEffect(() => {
-    if (home || candidates.status !== "ready") return;
+    if (home || front.kind === "editor" || candidates.status !== "ready") return;
     if (!candidates.data.some((k) => k.pool.address === lab.pool)) lab.setPool(candidates.data[0]?.pool.address ?? null);
   }, [home, candidates, lab]);
   const clearSageTimers = useCallback(() => {
@@ -338,6 +339,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const reopenFromSearch = useCallback(
     async (search: string, mode: "push" | "pop") => {
       const link = readLabUrl(search);
+      setFront({ kind: "lab" });
       if (!link) {
         openToken.current += 1;
         setOpeningId(null);
@@ -394,6 +396,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
 
   const onNewStrategy = useCallback(() => {
     openToken.current += 1;
+    setFront({ kind: "lab" });
     setOpeningId(null);
     setRestoring(false);
     if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
@@ -432,7 +435,59 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
     [source.kind, lab],
   );
 
+  /** Opens the editor on a draft, saved at once so a trip back or a reload finds it. */
+  const openEditor = useCallback(
+    (draft: EditorDraft) => {
+      saveDraft(source.kind, draft);
+      setFront({ kind: "editor", draft, problem: null });
+    },
+    [source.kind],
+  );
+
+  const writeCode = useCallback(() => openEditor(ownDraft(readDrafts(source.kind))), [openEditor, source.kind]);
+
+  const editCode = useCallback(
+    (run: RunResult) => {
+      if (run.plan.kind !== "script") return;
+      openEditor(draftFor(readDrafts(source.kind), { id: run.id, pool: run.token.pool.address }, run.plan.script));
+    },
+    [openEditor, source.kind],
+  );
+
+  const onDraftChange = useCallback(
+    (draft: EditorDraft) => {
+      const next = { ...draft, at: Date.now() };
+      saveDraft(source.kind, next);
+      setFront((current) => (current.kind === "editor" ? { ...current, draft: next } : current));
+    },
+    [source.kind],
+  );
+
+  /** Runs the open draft. A result goes to the lab. A failure comes back to the editor, at its line when it names one. */
+  const runEditor = useCallback(async () => {
+    if (front.kind !== "editor" || lab.run.status === "running") return;
+    const { draft } = front;
+    const built = scriptOf(draft);
+    if (!built.ok) {
+      setFront({ kind: "editor", draft, problem: { line: null, column: null, bar: null, text: built.problem } });
+      return;
+    }
+    const outcome = await lab.runScript({ text: built.script.summary.join(" "), script: built.script, defaulted: [] }, draft.pool);
+    if (outcome === null) return;
+    if (outcome.ok) {
+      saveDraft(source.kind, { ...draft, produced: outcome.result.id });
+      setFront({ kind: "lab" });
+      return;
+    }
+    lab.dismiss();
+    setFront({ kind: "editor", draft, problem: problemOf(outcome.error) });
+  }, [front, lab, source.kind]);
+
   const skipped = !shown && route.kind === "plan" ? route.unread : [];
+  const program = completion.ok && completion.plan.kind === "script" ? completion.plan.script : null;
+  /** The script run on screen, outside Sage mode, when its program can go back to the editor. */
+  const shownResult = !sageMode && phase === "result" && lab.current !== null ? lab.current.result : null;
+  const editable = shownResult !== null && shownResult.plan.kind === "script" ? { run: shownResult, script: shownResult.plan.script } : null;
   const cardHint: ReactNode = skipped.length > 0 ? (
     <p className="skipped">Skipped {skipped.map((w) => `"${w}"`).join(", ")}.</p>
   ) : null;
@@ -513,7 +568,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
         onSelect={onSelectEntry}
         onDelete={onDeleteEntry}
       />
-      <div className="app" data-phase={phase}>
+      <div className="app" data-phase={phase} data-front={front.kind}>
         <Header
           kind={source.kind}
           home={home}
@@ -532,6 +587,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
             </div>
           )}
           {/* One wrapper in every phase, so the composer keeps its focus across state transitions. */}
+          {front.kind === "lab" && (
           <div className={home ? "hero-block" : undefined}>
             {home && (
               <div className="hero-mark">
@@ -575,11 +631,17 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     </button>
                   ))}
                 </div>
-                <ConnectAgent />
+                <div className="home-actions">
+                  <button type="button" className="home-link" onClick={writeCode} onPointerEnter={() => void import("./editor/lazy")}>
+                    <Code2 size={14} aria-hidden="true" />Write code
+                  </button>
+                  <ConnectAgent />
+                </div>
               </div>
             )}
           </div>
-          {!home && (
+          )}
+          {front.kind === "lab" && !home && (
             <div className="lab">
               <div className="left">
                 {restoring && lab.current === null ? (
@@ -598,6 +660,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     onPool={onScriptPool}
                     onPicker={lab.setPickerOpen}
                     onChange={onScriptChange}
+                    onEdit={editable === null ? null : () => editCode(editable.run)}
                   />
                 ) : (
                   <StrategyCard
@@ -614,7 +677,8 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     onPicker={lab.setPickerOpen}
                     onEditValue={onEditValue}
                     hint={cardHint}
-                    program={completion.ok && completion.plan.kind === "script" ? completion.plan.script : null}
+                    program={program}
+                    onEdit={editable !== null && program !== null && editable.script.source === program.source ? () => editCode(editable.run) : null}
                   />
                 )}
               </div>
@@ -663,6 +727,21 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                 )}
               </div>
             </div>
+          )}
+          {front.kind === "editor" && (
+            <EditorPane
+              source={source}
+              draft={front.draft}
+              problem={front.problem}
+              running={lab.run.status === "running"}
+              steps={lab.run.status === "running" ? lab.run.steps : []}
+              referenceOpen={referenceOpen}
+              onChange={onDraftChange}
+              onRun={() => void runEditor()}
+              onCancel={lab.cancel}
+              onBack={() => setFront({ kind: "lab" })}
+              onToggleReference={() => setReferenceOpen((open) => !open)}
+            />
           )}
         </main>
         <footer className="foot">

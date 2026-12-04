@@ -216,7 +216,8 @@ export interface Lab {
   setPool(pool: string | null): void;
   setPickerOpen(open: boolean): void;
   runSentence(text: string, pool: string | null): Promise<void>;
-  runScript(shown: ShownScript, pool: string | null): Promise<void>;
+  /** Runs a script and settles the lab on its outcome. Resolves with that outcome, or with null when a later run or a cancel superseded it. */
+  runScript(shown: ShownScript, pool: string | null): Promise<RunOutcome | null>;
   open(tested: Tested): void;
   reset(): void;
   dismiss(): void;
@@ -243,7 +244,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   const [baseline, setBaseline] = useState<PinnedBaseline | null>(() => readBaseline(source.kind));
   const runToken = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const lastAttempt = useRef<(() => Promise<void>) | null>(null);
+  const lastAttempt = useRef<(() => Promise<unknown>) | null>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
   const script = useMemo((): ShownScript | null => {
@@ -288,7 +289,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
 
   const settle = useCallback(
     (token: number, nextText: string, outcome: RunOutcome, shown: ShownScript | null, pinOnSettle: boolean) => {
-      if (token !== runToken.current) return;
+      if (token !== runToken.current) return false;
       abortRef.current = null;
       if (outcome.ok) {
         const tested: Tested = { text: nextText, result: outcome.result };
@@ -304,20 +305,21 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
       } else {
         setRun({ status: "problem", error: outcome.error, script: shown });
       }
+      return true;
     },
     [source.kind],
   );
 
   /** Runs a plan and settles the lab on its outcome. `shown` is the program the card shows while it runs, for a script a model wrote. */
   const runAs = useCallback(
-    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null, pinOnSettle = false) => {
+    async (nextText: string, plan: Plan, defaulted: readonly Defaulted[], chosenPool: string | null, shown: ShownScript | null, pinOnSettle = false): Promise<RunOutcome | null> => {
       lastAttempt.current = () => runAs(nextText, plan, defaulted, chosenPool, shown, pinOnSettle);
       const { token, signal } = begin(nextText, plan.kind === "rule" ? "Testing the rule" : "Testing the script", shown);
       const outcome = await runPlan(plan, defaulted, chosenPool, progressFor(token), signal).catch((e: unknown): RunOutcome => ({
         ok: false,
         error: { code: "upstream", message: e instanceof Error ? e.message : "The run failed." },
       }));
-      settle(token, nextText, outcome, shown, pinOnSettle);
+      return settle(token, nextText, outcome, shown, pinOnSettle) ? outcome : null;
     },
     [begin, runPlan, progressFor, settle],
   );
@@ -333,9 +335,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   );
 
   const runScript = useCallback(
-    async (shown: ShownScript, preferred: string | null) => {
-      await runAs(shown.text, { kind: "script", script: shown.script }, shown.defaulted, preferred, shown);
-    },
+    (shown: ShownScript, preferred: string | null) => runAs(shown.text, { kind: "script", script: shown.script }, shown.defaulted, preferred, shown),
     [runAs],
   );
 

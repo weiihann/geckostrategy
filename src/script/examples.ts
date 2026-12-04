@@ -4,6 +4,8 @@ import { completePlan } from "./templates";
 
 /** Scripts on tokens in the demo bundle, so the app shows a script run without an AI agent. */
 export interface ExampleScript {
+  /** A few words for the example, as the code editor names it among its starters. */
+  readonly name: string;
   readonly prompt: string;
   readonly script: Script;
 }
@@ -11,17 +13,18 @@ export interface ExampleScript {
 const SIZE: Size = { amount: 1000, currency: "USD" };
 const PERIOD: Period = { type: "last_days", days: 90 };
 
-function fromPrompt(prompt: string): ExampleScript {
+function fromPrompt(name: string, prompt: string): ExampleScript {
   const parsed = parseStrategy(prompt, { now: new Date("2026-12-02T00:00:00Z") });
   const done = completePlan(parsed.draft, parsed.assumed);
   if (!done.ok || done.plan.kind !== "script" || parsed.refusals.length > 0) throw new Error(`The example "${prompt}" no longer reads as a template.`);
-  return { prompt, script: done.plan.script };
+  return { name, prompt, script: done.plan.script };
 }
 
 export const EXAMPLE_SCRIPTS: readonly ExampleScript[] = [
-  fromPrompt("Buy WIF when the hourly RSI drops under 30, sell when it gets back above 50."),
-  fromPrompt("Buy JUP when the 20-hour average crosses above the 50-hour average, sell when it crosses back below."),
+  fromPrompt("RSI dip", "Buy WIF when the hourly RSI drops under 30, sell when it gets back above 50."),
+  fromPrompt("Average cross", "Buy JUP when the 20-hour average crosses above the 50-hour average, sell when it crosses back below."),
   {
+    name: "Breakout",
     prompt: "Buy POPCAT when it breaks its 7-day high, with a 15% trailing stop, every time.",
     script: {
       token: "POPCAT",
@@ -43,6 +46,7 @@ export const EXAMPLE_SCRIPTS: readonly ExampleScript[] = [
     },
   },
   {
+    name: "Volume spike",
     prompt: "Buy BONK after a green hour with 3x its usual volume, sell a day later or 10% down.",
     script: {
       token: "BONK",

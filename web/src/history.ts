@@ -26,7 +26,7 @@ export function historyKey(kind: DataSource["kind"]): string {
   return `gs.history.v1.${kind}`;
 }
 
-function defaultStorage(): StorageLike | null {
+export function defaultStorage(): StorageLike | null {
   return typeof localStorage === "undefined" ? null : localStorage;
 }
 

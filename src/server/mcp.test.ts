@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Candle } from "../core/result";
+import { buildGuide } from "../script/guide";
 import { readLabUrl } from "../../web/src/labUrl";
 import { createApp } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
@@ -109,10 +110,11 @@ describe("the MCP connector", () => {
     expect(tools.map((t) => t.name).sort()).toEqual(["compare_runs", "describe_toolkit", "get_run", "run_program", "search_tokens", "test_cohort"]);
   });
 
-  test("describe_toolkit holds the whole toolkit", async () => {
+  test("describe_toolkit is exactly the guide built for a model, with the whole toolkit in it", async () => {
     const { call } = await connect();
     const text = textOf(await call("describe_toolkit", {}));
     expect(text).toContain(readFileSync("src/script/toolkit.ts", "utf8"));
+    expect(text).toBe(buildGuide(readFileSync("src/script/toolkit.ts", "utf8")));
   });
 
   test("run_program returns the result, the tagged fills and a link the lab restores", async () => {

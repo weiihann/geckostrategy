@@ -1,4 +1,4 @@
-import { SizeSchema } from "../../src/core/strategy";
+import { MINUTE_MAX_DAYS, SizeSchema } from "../../src/core/strategy";
 import type { Period, Size } from "../../src/core/strategy";
 import { usdAmount, usdWholeAmount } from "../../src/core/format";
 
@@ -32,3 +32,9 @@ export const PERIOD_CHOICES: readonly Period[] = [
   { type: "last_days", days: 365 },
   { type: "since_launch" },
 ];
+
+/** The periods on offer. A minute run covers at most MINUTE_MAX_DAYS days, so on minute bars only the ones that fit are. */
+export function periodChoices(timeframe: "hour" | "minute", current: Period): readonly Period[] {
+  const offered: readonly Period[] = timeframe === "minute" ? [{ type: "last_days", days: 7 }, { type: "last_days", days: MINUTE_MAX_DAYS }] : PERIOD_CHOICES;
+  return offered.some((p) => JSON.stringify(p) === JSON.stringify(current)) ? offered : [current, ...offered];
+}

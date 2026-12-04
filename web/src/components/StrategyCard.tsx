@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRight, Blocks, Clock, Code2, HelpCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Blocks, Clock, HelpCircle } from "lucide-react";
 import type { CardLine, CardPart, ParseResult } from "../../../src/core/parse";
 import type { Exit, Script } from "../../../src/core/strategy";
 import type { TokenCandidate } from "../../../src/core/result";
@@ -7,6 +7,7 @@ import { cardLines } from "../../../src/parse";
 import { completePlan } from "../../../src/script/templates";
 import type { Resource } from "../useResource";
 import { TokenBlock } from "./TokenBlock";
+import { CodeView } from "./CodeView";
 
 type ValuePart = Extract<CardPart, { kind: "value" }>;
 type Tone = "tok" | "entry" | "tp" | "stop" | "time" | "meta";
@@ -98,9 +99,11 @@ interface Props {
   readonly onEditValue: (path: string, value: string) => void;
   readonly hint: ReactNode;
   readonly program: Script | null;
+  /** Opens the program under the card in the code editor. Null unless the result ran that very program. */
+  readonly onEdit: (() => void) | null;
 }
 
-export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue, hint, program }: Props) {
+export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, onPool, onPicker, onEditValue, hint, program, onEdit }: Props) {
   const draft = parsed.draft;
   const token = draft.token;
   // Defaults show before the sentence is finished, so a missing token or buy is filled in to compute them.
@@ -137,12 +140,7 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
           <ul>{program.assumptions.map((a, i) => (<li key={i}>{a}</li>))}</ul>
         </div>
       )}
-      {program && (
-        <details className="code">
-          <summary><Code2 size={14} aria-hidden="true" />View code</summary>
-          <pre><code>{program.source}</code></pre>
-        </details>
-      )}
+      {program && <CodeView source={program.source} onEdit={onEdit} />}
       {parsed.questions.map((q) => (
         <div key={q} className="question" role="status"><HelpCircle size={15} aria-hidden="true" /><span>{q}</span></div>
       ))}
