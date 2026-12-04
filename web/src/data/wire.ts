@@ -3,7 +3,7 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WalletLookup, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
+import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, TopTraders, WalletLookup, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
 import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
 import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, SplitWindow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { CopyWindowSchema, PlanSchema } from "../../../src/core/strategy";
@@ -178,6 +178,12 @@ export const WalletLookupSchema: z.ZodType<WalletLookup> = z.object({
       skippedCurve: num,
     }),
   ),
+});
+
+export const TopTradersSchema: z.ZodType<TopTraders> = z.object({
+  token: z.string(),
+  traders: z.array(z.object({ address: z.string(), label: z.string().nullable(), realizedPnlUsd: num, buys: num, sells: num, bot: z.boolean(), last30d: z.object({ count: num, buys: num, lastBuy: nullableNum, more: z.boolean() }).nullable() })),
+  source: z.string(),
 });
 
 export const RunEventSchema: z.ZodType<RunEvent> = z.union([

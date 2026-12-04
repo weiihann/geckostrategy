@@ -3,16 +3,20 @@
  * of one token against SOL or a stablecoin into the buys and sells a copy repeats. The copy itself runs on the engine
  * like any plan; this module only reads and counts.
  */
-import type { WalletLookup, WalletToken } from "../core/api";
+import { NO_TOP_TRADERS, TOP_TRADER_SOURCE, looksAutomated, type RecentSwaps, type TopTrader, type TopTraders, type WalletLookup, type WalletToken } from "../core/api";
 import { shortId } from "../core/format";
 import { NOTHING_TO_COPY, type CopyAction, type CopyAsk, type CopyPlan, type CopyWindow } from "../core/strategy";
 import type { CoinGeckoGet } from "../ingest/client";
-import { allTokenDetails, tokenAddress, walletTrades, type ApiResult, type TokenAddress, type WalletAddress, type WalletSwap } from "../ingest/coingecko";
-import { HOUR_MS } from "./market";
+import { allTokenDetails, tokenAddress, tokenTopTraders, walletTrades, type ApiResult, type TokenAddress, type TopTraderRow, type WalletAddress, type WalletSwap } from "../ingest/coingecko";
+import { CONCURRENCY, HOUR_MS, mapConcurrent, must } from "./market";
 
 /** Calls one wallet lookup may make: pages of swaps, and one call for the names of the tokens it found. */
 export const WALLET_CALL_CAP = 12;
 const PAGE_CAP = WALLET_CALL_CAP - 1;
+/** People, most profitable first, whose last 30 days one lookup reads. One call each. */
+export const ACTIVITY_ROWS = 10;
+/** Calls one top-trader lookup may make: the ranking, then the last 30 days of `ACTIVITY_ROWS` wallets. */
+export const TRADER_CALL_CAP = 1 + ACTIVITY_ROWS;
 /** Rows a forward chunk aims to hold, under the page size of 300, so most chunks take one call. */
 const CHUNK_ROWS = 240;
 const MINUTE_MS = 60_000;
@@ -210,6 +214,51 @@ export async function resolveCopy(api: CoinGeckoGet, ask: CopyAsk & { readonly w
       actions: copies.actions,
     },
   };
+}
+
+/**
+ * What the wallet did with the token over the 30 days a Last 30 days copy reads, from one page. Null when CoinGecko
+ * did not answer, so the row says its activity was not checked. The window ends on the hour, so every lookup inside
+ * that hour asks for the same page and the cache answers the rest.
+ */
+async function recentSwaps(api: CoinGeckoGet, wallet: WalletAddress, token: TokenAddress, nowMs: number): Promise<RecentSwaps | null> {
+  const today = Math.floor(nowMs / DAY_MS) * DAY_MS;
+  const page = await walletTrades(api, { wallet, token, from: today - 29 * DAY_MS, to: Math.floor(nowMs / HOUR_MS) * HOUR_MS, cursor: undefined });
+  if (page.kind === "error") return null;
+  const rows = page.data.items;
+  // The copy's own rule says which swaps it repeats, and its actions come oldest first.
+  const buys = walletCopies(rows).get(token)?.actions.filter((a) => a.side === "buy") ?? [];
+  return { count: new Set(rows.map((r) => r.txHash)).size, buys: buys.length, lastBuy: buys.at(-1)?.ts ?? null, more: !page.data.exhausted };
+}
+
+/**
+ * The wallets CoinGecko ranks as a token's most profitable. People come before wallets that look automated, and among
+ * the people the ones with a buy to copy in the last 30 days come first, most profit first in each group. The last 30
+ * days of the `ACTIVITY_ROWS` most profitable people that bought are read, one call each. An empty list, with the
+ * reason in `source`, when CoinGecko has none for the token.
+ */
+export async function topTraders(api: CoinGeckoGet, token: TokenAddress, nowMs: number): Promise<TopTraders> {
+  // The ranking moves with prices, so the page is kept a day, not for good like a past window of swaps.
+  const ranked = await tokenTopTraders(api, { token }, { maxAgeMs: DAY_MS });
+  // CoinGecko answers 404 for a token it does not rank: one created before September 2023, a stablecoin or wrapped SOL.
+  const rows = ranked.kind === "ok" ? ranked.data : ranked.status === 404 ? [] : must<TopTraderRow[]>(ranked, "the token's top traders");
+  if (rows.length === 0) return { token, traders: [], source: NO_TOP_TRADERS };
+  const byProfit = rows.map((r) => ({ r, bot: looksAutomated(r.buys, r.sells) })).sort((a, b) => b.r.realizedPnlUsd - a.r.realizedPnlUsd);
+  // A wallet that never bought has nothing a copy follows, so its last 30 days are not read.
+  const people = byProfit.filter((x) => !x.bot && x.r.buys > 0).slice(0, ACTIVITY_ROWS);
+  const recent = new Map(await mapConcurrent(people, CONCURRENCY, async (x) => [x.r.address, await recentSwaps(api, x.r.address, token, nowMs)] as const));
+  // People with a buy to copy first, then the other people, then the ones that look automated. The sort is stable, so each group keeps its profit order.
+  const group = (x: (typeof byProfit)[number]) => (x.bot ? 2 : (recent.get(x.r.address)?.buys ?? 0) > 0 ? 0 : 1);
+  const traders: TopTrader[] = [...byProfit].sort((a, b) => group(a) - group(b)).map((x) => ({
+    address: x.r.address,
+    label: x.r.label,
+    realizedPnlUsd: x.r.realizedPnlUsd,
+    buys: x.r.buys,
+    sells: x.r.sells,
+    bot: x.bot,
+    last30d: x.bot ? null : (recent.get(x.r.address) ?? null),
+  }));
+  return { token, traders, source: TOP_TRADER_SOURCE };
 }
 
 /** Progress words for a read, such as "Read the swaps of CgeU…mVVr from Nov 28, 2026 to Dec 4, 2026". */

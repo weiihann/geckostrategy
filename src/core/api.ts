@@ -19,6 +19,9 @@ import type { CopyWindow } from "./strategy";
  *                                                              -> text/event-stream of RunEvent, ending with the outcome
  * GET  /api/wallet?address=<wallet>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD> -> WalletLookup, the tokens a copy could follow.
  *                    At most WALLET_CALL_CAP calls, counted toward the client's hourly credits.
+ * GET  /api/traders?token=<mint>                               -> TopTraders, the token's most profitable wallets, people first.
+ *                    At most TRADER_CALL_CAP calls: the ranking, kept a day, then the last 30 days of each of ACTIVITY_ROWS
+ *                    wallets, kept for the hour. Counted toward the client's hourly credits.
  * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
  * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
  *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
@@ -161,4 +164,74 @@ export interface WalletLookup {
   readonly transactions: number;
   /** Most traded first. */
   readonly tokens: readonly WalletToken[];
+}
+
+/** One wallet in a token's top-trader ranking. The counts and the profit are the wallet's whole record on the token. */
+export interface TopTrader {
+  readonly address: string;
+  /** CoinGecko's name or label for the address. Null when it has none. */
+  readonly label: string | null;
+  /** The wallet's own realized profit on the token, in USD. */
+  readonly realizedPnlUsd: number;
+  readonly buys: number;
+  readonly sells: number;
+  /** More trades than a person makes by hand. The wallet sinks below the others and is tagged. */
+  readonly bot: boolean;
+  /**
+   * The wallet's swaps of the token in the last 30 days. Null when they were not read: it never bought, it looks
+   * automated, it sits past the rows a lookup checks, or CoinGecko did not answer.
+   */
+  readonly last30d: RecentSwaps | null;
+}
+
+/**
+ * What the wallet did with the token over the 30 days a Last 30 days copy reads, from one page of its newest swaps
+ * that touch the token. `count` is the transactions among them. `buys` counts the ones a copy repeats, which is where
+ * a copy starts, and `lastBuy` is the newest of those, in unix ms. `more` says the page could not hold every swap, so
+ * both counts are minimums.
+ */
+export interface RecentSwaps {
+  readonly count: number;
+  readonly buys: number;
+  readonly lastBuy: number | null;
+  readonly more: boolean;
+}
+
+/** A token's most profitable wallets as CoinGecko ranks them: people first, and among them the ones still trading the token. `traders` is empty and `source` says why when CoinGecko has none for the token. */
+export interface TopTraders {
+  readonly token: string;
+  readonly traders: readonly TopTrader[];
+  /** Where the list comes from, or why there is none. */
+  readonly source: string;
+}
+
+/** Where the top traders come from, as the list tells the trader. */
+export const TOP_TRADER_SOURCE = "CoinGecko's ranking of this token's most profitable wallets. It shows winners only, in beta.";
+/** Why a token has no top traders. CoinGecko ranks tokens created after 1 September 2023, and no stablecoin or wrapped native token. */
+export const NO_TOP_TRADERS = "CoinGecko has no top traders for this token. It ranks tokens created after September 2023, and no stablecoins or wrapped SOL.";
+
+/**
+ * More trades on one token than a person makes by hand. Measured on 4 Dec 2026 on 350 wallets across seven tokens
+ * (docs/coingecko-endpoints.md): an address that trades tens of thousands of times on another token shows as few as
+ * 2,521 trades on one, and every wallet between 1,000 and 2,500 trades made at least 3.5 trades a day since its
+ * token launched.
+ */
+export const AUTOMATED_TRADES = 1_000;
+
+/**
+ * Trades on the token above which a copy is too many to copy in full. 2,500 is the fewest trades any address known to
+ * trade by program shows on a single token (measured on 4 Dec 2026, docs/coingecko-endpoints.md). A copy's read holds
+ * about 3,600 swap rows of every token the wallet traded, so a program that spreads its trades over many tokens hits
+ * that cap while its count on this one is still low.
+ */
+export const TOO_MANY_TRADES = 2_500;
+
+/** Whether a wallet's trades on a token are too many to be a person's own. */
+export function looksAutomated(buys: number, sells: number): boolean {
+  return buys + sells > AUTOMATED_TRADES;
+}
+
+/** Whether a copy of the wallet would be cut off, so its later swaps would be left out. */
+export function tooManyTrades(trader: Pick<TopTrader, "buys" | "sells">): boolean {
+  return trader.buys + trader.sells > TOO_MANY_TRADES;
 }

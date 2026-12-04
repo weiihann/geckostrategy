@@ -1,24 +1,33 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight } from "lucide-react";
-import type { WalletLookup } from "../../../src/core/api";
+import { tooManyTrades, type TopTrader, type TopTraders, type WalletLookup } from "../../../src/core/api";
 import { compactUsd, shortId, usdWholeAmount } from "../../../src/core/format";
-import type { RunResult } from "../../../src/core/result";
+import type { RunResult, TokenCandidate } from "../../../src/core/result";
 import { COPY_CASH, MINUTE_MAX_DAYS, NOTHING_TO_COPY, type CopyAsk, type CopyPlan, type CopyWindow } from "../../../src/core/strategy";
 import { isWalletAddress } from "../../../src/parse";
 import type { DataSource } from "../data/source";
 import { useDebounced } from "../useDebounced";
-import { dayShort, plural } from "../text";
-import { Disc } from "./TokenBlock";
+import { useResource, type Resource } from "../useResource";
+import { dayShort, int, MINUS, plural } from "../text";
+import { Disc, TokenBlock } from "./TokenBlock";
 
 const DAY_MS = 86_400_000;
 const PERIODS = [7, 14, 30] as const;
 const BACKTEST = "This is a backtest. GeckoStrategy can't follow a wallet live.";
 const SIZING = `It starts with ${usdWholeAmount(COPY_CASH.amount)}. Each buy spends all the cash and each sell sells the whole position.`;
+/** How the top-trader list is ordered, in one line. */
+const TRADER_ORDER = "People with a recent buy first, then the rest, most profit first in each.";
+const TRADER_RECORD = "A wallet's profit is its own record. Your copy fills later, after fees and impact, so it will differ.";
 
 /** The last `days` whole UTC days, today included. */
 export function windowOf(days: number, now: Date): CopyWindow {
   const to = now.toISOString().slice(0, 10);
   return { from: new Date(Date.parse(to) - (days - 1) * DAY_MS).toISOString().slice(0, 10), to };
+}
+
+/** The shortest period whose window holds a swap at `ms`, so a copy started from a row reads it. */
+export function periodFor(ms: number, now: Date): number {
+  return PERIODS.find((d) => Date.parse(`${windowOf(d, now).from}T00:00:00Z`) <= ms) ?? PERIODS[2];
 }
 
 const dayOf = (date: string) => dayShort(Date.parse(`${date}T00:00:00Z`));
@@ -48,6 +57,15 @@ type Lookup =
   | { readonly status: "error"; readonly message: string }
   | { readonly status: "ready"; readonly data: WalletLookup };
 
+/** What the top-trader entry holds: nothing asked yet, or the answer for one token. */
+type Traders =
+  | { readonly status: "idle" }
+  | { readonly status: "loading"; readonly token: TokenCandidate }
+  | { readonly status: "error"; readonly token: TokenCandidate; readonly message: string }
+  /** CoinGecko has no ranking for the token. `reason` says so. */
+  | { readonly status: "none"; readonly token: TokenCandidate; readonly reason: string }
+  | { readonly status: "listed"; readonly token: TokenCandidate; readonly data: TopTraders };
+
 interface FormProps {
   readonly source: DataSource;
   readonly now: Date;
@@ -57,12 +75,18 @@ interface FormProps {
   readonly onBack: () => void;
 }
 
-/** One small form: the wallet, the period and the token, which defaults to the one the wallet traded most. */
+/** One small form: the wallet, the period and the token, which defaults to the one the wallet traded most. A trader with no address starts from a token's top traders. */
 export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProps) {
   const [wallet, setWallet] = useState(initialWallet ?? "");
   const [days, setDays] = useState<number>(PERIODS[0]);
   const [picked, setPicked] = useState<string | null>(null);
   const [lookup, setLookup] = useState<Lookup>({ status: "idle" });
+  const [tokenText, setTokenText] = useState("");
+  const [pool, setPool] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [traders, setTraders] = useState<Traders>({ status: "idle" });
+  const ask = useRef<AbortController | null>(null);
+  const walletField = useRef<HTMLInputElement>(null);
   const address = useDebounced(wallet.trim(), 300);
   const window = useMemo(() => windowOf(days, now), [days, now]);
   const valid = isWalletAddress(address);
@@ -87,6 +111,53 @@ export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProp
   const token = tokens.find((t) => t.address === picked) ?? tokens[0] ?? null;
   const typed = wallet.trim();
 
+  const typedToken = tokenText.trim();
+  const searchFor = useDebounced(typedToken, 300);
+  const found = useResource((): Promise<readonly TokenCandidate[]> => (searchFor === "" ? Promise.resolve([]) : source.searchTokens(searchFor)), [searchFor, source]);
+  // Until the search catches up with what was typed, the token is still being looked up.
+  const candidates: Resource<readonly TokenCandidate[]> = searchFor === typedToken ? found : { status: "loading", retry: found.retry };
+  const entry = candidates.status === "ready" ? (candidates.data.find((k) => k.pool.address === pool) ?? candidates.data[0] ?? null) : null;
+  const listed = traders.status === "listed" ? traders : null;
+
+  /** Asks for a token's top traders. A later ask, or a different token picked, stops this one. */
+  const showTraders = async (chosen: TokenCandidate): Promise<void> => {
+    ask.current?.abort();
+    const controller = new AbortController();
+    ask.current = controller;
+    setTraders({ status: "loading", token: chosen });
+    try {
+      const data = await source.topTraders(chosen.address, controller.signal);
+      if (!controller.signal.aborted) setTraders(data.traders.length === 0 ? { status: "none", token: chosen, reason: data.source } : { status: "listed", token: chosen, data });
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) setTraders({ status: "error", token: chosen, message: error instanceof Error ? error.message : "The token's top traders could not be read." });
+    }
+  };
+  useEffect(() => () => { ask.current?.abort(); }, []);
+  const closeTraders = () => {
+    ask.current?.abort();
+    setTraders({ status: "idle" });
+  };
+  const typeToken = (text: string) => {
+    closeTraders();
+    setTokenText(text);
+  };
+  /**
+   * Starts a copy from a row of the list. The wallet is filled and the list's token chosen. The period is the shortest
+   * that holds the wallet's newest buy, so the copy reads it. The token pick follows as for any address.
+   */
+  const copyTrader = (trader: TopTrader, chosen: TokenCandidate) => {
+    closeTraders();
+    setTokenText("");
+    setPool(null);
+    setPickerOpen(false);
+    setPicked(chosen.address);
+    const lastBuy = trader.last30d?.lastBuy ?? null;
+    if (lastBuy !== null) setDays(periodFor(lastBuy, now));
+    setWallet(trader.address);
+    walletField.current?.focus({ preventScroll: true });
+    walletField.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+
   return (
     <section className="card copy-form" aria-label="Copy a wallet">
       <button type="button" className="copy-back" onClick={onBack}>
@@ -96,6 +167,7 @@ export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProp
       <p className="copy-lede">See what copying a Solana wallet's swaps would have made, after fees and price impact.</p>
       <label className="field-label" htmlFor="copy-wallet">Wallet</label>
       <input
+        ref={walletField}
         id="copy-wallet"
         className="tok-input copy-wallet"
         value={wallet}
@@ -106,6 +178,59 @@ export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProp
         onChange={(e) => setWallet(e.target.value)}
       />
       {typed !== "" && !isWalletAddress(typed) && <p className="copy-status bad">That isn't a Solana wallet address.</p>}
+      {/* The token is the other way in, so it shows while the wallet box is empty. */}
+      {typed === "" && (
+        <>
+          <label className="field-label copy-label" htmlFor="copy-entry">Or start from a token's top traders</label>
+          {listed !== null ? (
+            <TraderList entry={listed.token} data={listed.data} onChange={closeTraders} onCopy={(trader) => copyTrader(trader, listed.token)} />
+          ) : (
+            <>
+              <input
+                id="copy-entry"
+                className="tok-input"
+                value={tokenText}
+                placeholder="Symbol, name or mint"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                onChange={(e) => typeToken(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && entry !== null) void showTraders(entry);
+                }}
+              />
+              {typedToken !== "" && (
+                <TokenBlock
+                  token={typedToken}
+                  candidates={candidates}
+                  pool={pool}
+                  pickerOpen={pickerOpen}
+                  locked={false}
+                  examples={source.examples}
+                  kind={source.kind}
+                  now={now}
+                  onPool={(address) => {
+                    closeTraders();
+                    setPool(address);
+                  }}
+                  onPicker={setPickerOpen}
+                  onSwap={typeToken}
+                />
+              )}
+              {entry !== null && (
+                <button type="button" className="btn copy-ask" disabled={traders.status === "loading"} onClick={() => void showTraders(entry)}>
+                  See {entry.symbol}'s top traders
+                </button>
+              )}
+              {traders.status === "loading" && (
+                <p className="copy-status loading" role="status"><span className="spinner" aria-hidden="true" />Reading {traders.token.symbol}'s top traders</p>
+              )}
+              {traders.status === "error" && <p className="copy-status bad" role="alert">{traders.message}</p>}
+              {traders.status === "none" && <p className="copy-status" role="status">{traders.reason}</p>}
+            </>
+          )}
+        </>
+      )}
       <div className="field-label copy-label">Period</div>
       <div className="copy-periods" role="group" aria-label="Period">
         {PERIODS.map((d) => (
@@ -148,6 +273,109 @@ export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProp
       </div>
       <p className="copy-foot">{SIZING} {BACKTEST}</p>
     </section>
+  );
+}
+
+interface ListProps {
+  /** The token whose traders the list holds. */
+  readonly entry: TokenCandidate;
+  readonly data: TopTraders;
+  /** Back to picking a token. */
+  readonly onChange: () => void;
+  readonly onCopy: (trader: TopTrader) => void;
+}
+
+/** A token's top traders as the trader reads them: whose wallets, what each made by itself, how much each traded, whether the last 30 days hold anything to copy, and a Copy that starts from it. */
+function TraderList({ entry, data, onChange, onCopy }: ListProps) {
+  // People who bought are the rows a copy can start from. When none of the ones read has a buy there, the list says so.
+  const people = data.traders.filter((t) => !t.bot && t.buys > 0);
+  const read = people.filter((t) => t.last30d !== null);
+  const who = read.length === people.length ? "these people" : `the ${read.length} people checked`;
+  const idle =
+    read.length === 0 || read.some((t) => (t.last30d?.buys ?? 0) > 0)
+      ? null
+      : read.every((t) => t.last30d?.count === 0)
+        ? `None of ${who} traded this token in the last 30 days.`
+        : `Nothing to copy from ${who} in the last 30 days.`;
+  return (
+    <section className="copy-traders" aria-label={`Top traders of ${entry.symbol}`}>
+      <div className="traders-head">
+        <Disc image={entry.image} symbol={entry.symbol} size="lg" />
+        <div className="ttext">
+          <div className="tname">{entry.symbol} <span className="tk">{entry.name}</span></div>
+          <div className="tmeta">{plural(data.traders.length, "wallet")}</div>
+        </div>
+        <button type="button" className="traders-change" onClick={onChange}>Change</button>
+      </div>
+      <p className="traders-note">{data.source}</p>
+      <p className="traders-note">{TRADER_ORDER}</p>
+      <ul className="traders">
+        {data.traders.map((t) => (
+          <TraderRow key={t.address} trader={t} symbol={entry.symbol} onCopy={onCopy} />
+        ))}
+      </ul>
+      {idle !== null && <p className="traders-idle">{idle}</p>}
+      <p className="traders-foot">{TRADER_RECORD}</p>
+    </section>
+  );
+}
+
+/** A signed profit, shortened: "+$10.6M", "+$1,235" or "−$412k". */
+const signedCompact = (x: number): string => `${x < 0 ? MINUS : "+"}${Math.abs(x) < 1e4 ? usdWholeAmount(Math.abs(x)) : compactUsd(Math.abs(x))}`;
+
+/** What the wallet did with the token in the last 30 days, in one phrase. Null when its last 30 days were not read. */
+function recentText(trader: TopTrader, symbol: string): string | null {
+  const recent = trader.last30d;
+  if (recent === null) return trader.bot || trader.buys === 0 ? null : "Activity not checked";
+  if (recent.count === 0) return `No ${symbol} swaps in the last 30 days`;
+  if (recent.buys === 0) return `No ${symbol} buy a copy can follow in the last 30 days`;
+  return `Traded ${symbol} ${recent.more ? "at least " : ""}${int(recent.count)} ${recent.count === 1 ? "time" : "times"} in the last 30 days`;
+}
+
+/**
+ * One wallet. A wallet that never bought has no swap a copy could follow, so its row has no Copy. One with nothing to
+ * copy from the last 30 days keeps a secondary Copy.
+ */
+function TraderRow({ trader, symbol, onCopy }: { readonly trader: TopTrader; readonly symbol: string; readonly onCopy: (trader: TopTrader) => void }) {
+  const bought = trader.buys > 0;
+  const tooMany = tooManyTrades(trader);
+  const active = (trader.last30d?.buys ?? 0) > 0;
+  const recent = recentText(trader, symbol);
+  return (
+    <li className="trader">
+      <span className="trader-who">
+        <span className="trader-addr">{shortId(trader.address)}</span>
+        {trader.label !== null && <span className="trader-label">{trader.label}</span>}
+        {trader.bot && <span className="tag">Looks automated</span>}
+      </span>
+      <span className={trader.realizedPnlUsd < 0 ? "trader-pnl loss" : "trader-pnl gain"}>{signedCompact(trader.realizedPnlUsd)}</span>
+      {bought && (
+        <button type="button" className={active && !tooMany ? "btn primary trader-btn" : "btn trader-btn"} aria-label={`Copy ${shortId(trader.address)}`} onClick={() => onCopy(trader)}>
+          Copy
+        </button>
+      )}
+      <span className="trader-meta">
+        {plural(trader.buys, "buy")} · {plural(trader.sells, "sell")}
+        {recent !== null && (
+          <>
+            {" · "}
+            <span className={active ? "trader-note" : undefined}>{recent}</span>
+          </>
+        )}
+        {tooMany && (
+          <>
+            {" · "}
+            <span className="trader-note">Too many trades to copy in full</span>
+          </>
+        )}
+        {!bought && (
+          <>
+            {" · "}
+            <span className="trader-note">Only sold, so a copy has nothing to follow</span>
+          </>
+        )}
+      </span>
+    </li>
   );
 }
 

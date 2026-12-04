@@ -3,17 +3,17 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { CohortResponse, Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WalletLookup, WhatIfResponse } from "../core/api";
+import type { CohortResponse, Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, TopTraders, WalletLookup, WhatIfResponse } from "../core/api";
 import type { RunOutcome } from "../core/result";
 import { CopyAskSchema, CopyWindowSchema, decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
 import { BudgetError, CancelledError, meter } from "../ingest/client";
-import { poolAddress, walletAddress } from "../ingest/coingecko";
+import { poolAddress, tokenAddress, walletAddress } from "../ingest/coingecko";
 import { log } from "../ingest/log";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import { clientLimits, DEFAULT_LIMITS, type LimitOptions } from "./limits";
 import { previewCandles, runPlan, scriptId, type RunRequest } from "./run";
-import { lookupWallet, WALLET_CALL_CAP } from "./copy";
+import { lookupWallet, topTraders, TRADER_CALL_CAP, WALLET_CALL_CAP } from "./copy";
 import { must } from "./market";
 import { DefaultedSchema } from "./schemas";
 import { HELD_SCRIPTS, heldScripts, type HeldOptions } from "./store";
@@ -145,6 +145,16 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     if (spent !== null) return tooMany(c, spent);
     const api = meter(scoped(ip).api, WALLET_CALL_CAP, { signal: c.req.raw.signal });
     return c.json(must(await lookupWallet(api, wallet.data, window.data, deps.now()), "the wallet's trades") satisfies WalletLookup);
+  });
+
+  app.get("/api/traders", async (c) => {
+    const token = tokenAddress.safeParse(c.req.query("token") ?? "");
+    if (!token.success) return c.json({ error: "That isn't a Solana token mint." }, 400);
+    const ip = ipOf(c);
+    const spent = limits.spent(ip);
+    if (spent !== null) return tooMany(c, spent);
+    const api = meter(scoped(ip).api, TRADER_CALL_CAP, { signal: c.req.raw.signal });
+    return c.json(await topTraders(api, token.data, deps.now()) satisfies TopTraders);
   });
   app.post(
     "/api/scripts",

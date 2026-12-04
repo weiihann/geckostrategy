@@ -386,17 +386,73 @@ const walletSwapSchema: z.ZodType<WalletSwap> = z
 /** The widest window one wallet trades request may ask for. */
 const WALLET_WINDOW_MS = 30 * 24 * 3_600_000;
 
-/** `/onchain/networks/solana/wallets/{address}/trades`: one page of up to 300 swap rows the wallet signed in a window of at most 30 days, newest first. */
+/**
+ * `/onchain/networks/solana/wallets/{address}/trades`: one page of up to 300 swap rows the wallet signed in a window
+ * of at most 30 days, newest first. `token` keeps only the swaps that touch that token.
+ */
 export function walletTrades(
   client: CoinGeckoGet,
-  args: { wallet: WalletAddress; from: number; to: number; cursor: string | undefined },
+  args: { wallet: WalletAddress; from: number; to: number; cursor: string | undefined; token?: TokenAddress },
 ): Promise<ApiResult<Paged<WalletSwap>>> {
   if (args.to - args.from > WALLET_WINDOW_MS) throw new Error("A wallet trades window spans at most 30 days.");
   return call(
     client,
     `${SOL}/wallets/${args.wallet}/trades`,
-    { from: isoMinute(args.from), to: isoMinute(args.to), per_page: 300, cursor: args.cursor },
+    { from: isoMinute(args.from), to: isoMinute(args.to), per_page: 300, cursor: args.cursor, token: args.token },
     cursorPage(walletSwapSchema),
+  );
+}
+
+/** One wallet in a token's top-trader ranking. The counts and the profit are the wallet's whole record on the token. */
+export interface TopTraderRow {
+  address: WalletAddress;
+  /** The address's label name, else its label. Null when CoinGecko gives neither, which is most of them. */
+  label: string | null;
+  realizedPnlUsd: number;
+  buys: number;
+  sells: number;
+}
+
+const tradeCount = z.number().int().nonnegative();
+
+const topTrader: z.ZodType<TopTraderRow> = z
+  .looseObject({
+    address: walletAddress,
+    name: z.string().nullish(),
+    label: z.string().nullish(),
+    realized_pnl_usd: num.pipe(z.number()),
+    total_buy_count: tradeCount,
+    total_sell_count: tradeCount,
+  })
+  .transform((t) => ({
+    address: t.address,
+    label: t.name || t.label || null,
+    realizedPnlUsd: t.realized_pnl_usd,
+    buys: t.total_buy_count,
+    sells: t.total_sell_count,
+  }));
+
+const topTraders = z
+  .looseObject({ data: z.looseObject({ attributes: z.looseObject({ traders: z.array(z.unknown()) }) }) })
+  .transform((p) =>
+    p.data.attributes.traders.flatMap((row) => {
+      const trader = topTrader.safeParse(row);
+      return trader.success ? [trader.data] : [];
+    }),
+  );
+
+/**
+ * `/onchain/networks/solana/tokens/{address}/top_traders`: up to 50 wallets, most realized profit first, each with an
+ * address label where CoinGecko has one. A row that does not parse is left out rather than failing the list. In beta:
+ * a token created before 1 September 2023, a stablecoin or a wrapped native token answers 404.
+ */
+export function tokenTopTraders(client: CoinGeckoGet, args: { token: TokenAddress }, options: GetOptions = {}): Promise<ApiResult<TopTraderRow[]>> {
+  return call(
+    client,
+    `${SOL}/tokens/${args.token}/top_traders`,
+    { traders: 50, sort: "realized_pnl_usd_desc", include_address_label: true },
+    topTraders,
+    options,
   );
 }
 

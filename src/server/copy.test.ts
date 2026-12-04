@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { tooManyTrades } from "../core/api";
 import { copyLink, readCopyLink, type CopyAsk } from "../core/strategy";
 import type { CoinGeckoGet, Page, Query } from "../ingest/client";
 import { poolAddress, tokenAddress, walletAddress, type WalletSwap } from "../ingest/coingecko";
-import { copyable, lookupWallet, readWallet, walletCopies, WALLET_CALL_CAP } from "./copy";
-
+import { copyable, lookupWallet, readWallet, topTraders, walletCopies, WALLET_CALL_CAP } from "./copy";
+import { UpstreamError } from "./market";
 const SOL = tokenAddress.parse("So11111111111111111111111111111111111111112");
 const USDC = tokenAddress.parse("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const WIF = tokenAddress.parse("EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm");
@@ -149,5 +150,211 @@ describe("a copy link", () => {
     expect(readCopyLink(`?wallet=${WALLET}&from=2026-10-01&to=2026-12-03&token=${WIF}`)).toBeNull();
     expect(readCopyLink(`?wallet=nope&from=2026-11-27&to=2026-12-03&token=${WIF}`)).toBeNull();
     expect(readCopyLink("?run=abc")).toBeNull();
+  });
+});
+
+/** One swap of WIF a wallet signed: its transaction, its time, its side, and whether it ran on the bonding curve, which a copy cannot fill on. */
+interface Recent {
+  readonly tx: string;
+  readonly ts: number;
+  readonly side: "buy" | "sell";
+  readonly onCurve?: boolean;
+}
+
+interface Answer {
+  /** Each wallet's swaps of the token in the last 30 days. A wallet left out signed none. */
+  readonly recent?: ReadonlyMap<string, readonly Recent[]>;
+  /** Wallets whose swaps CoinGecko fails on. */
+  readonly failing?: ReadonlySet<string>;
+  /** The status of the top-traders page. */
+  readonly status?: number;
+}
+
+/**
+ * A CoinGecko with a top-traders page over `rows`, which the test writes as the API does, and the wallet trades pages
+ * in `answer`. It records the wallet trades calls it answers.
+ */
+function tradersApi(rows: readonly object[], answer: Answer = {}): { api: CoinGeckoGet; calls: string[] } {
+  const calls: string[] = [];
+  const api: CoinGeckoGet = {
+    async get(path: string, params: Query = {}): Promise<Page> {
+      const wallet = path.split("/wallets/")[1]?.split("/")[0];
+      if (wallet === undefined) {
+        const status = answer.status ?? 200;
+        const body = status === 200 ? { data: { id: "solana_token", type: "top_trader", attributes: { traders: rows } } } : { status: { error_code: status, error_message: "Not found" } };
+        return { url: path, status, body, cached: false, fetchedAt: 0, credits: 1 };
+      }
+      calls.push(`${wallet.slice(0, 4)} ${String(params.from)} to ${String(params.to)} token ${params.token} cursor ${params.cursor}`);
+      if (answer.failing?.has(wallet)) return { url: path, status: 503, body: {}, cached: false, fetchedAt: 0, credits: 1 };
+      return {
+        url: path,
+        status: 200,
+        cached: false,
+        fetchedAt: 0,
+        credits: 1,
+        body: {
+          data: (answer.recent?.get(wallet) ?? []).map((s, i) => ({
+            id: `${wallet}${i}`,
+            attributes: {
+              block_timestamp: new Date(s.ts).toISOString(),
+              tx_hash: s.tx,
+              pool_address: POOL_A,
+              pool_dex: s.onCurve ? "pump-fun" : "raydium",
+              from_token_address: s.side === "buy" ? USDC : WIF,
+              to_token_address: s.side === "buy" ? WIF : USDC,
+              from_token_amount: "10",
+              to_token_amount: "5",
+              volume_in_usd: "10",
+            },
+          })),
+          meta: { next_cursor: null },
+        },
+      };
+    },
+  };
+  return { api, calls };
+}
+
+/** One row as the endpoint writes it, for a wallet that realized `pnl` dollars over `buys` and `sells`. */
+function trader(address: string, pnl: string, buys: number, sells: number, labels: object = {}): object {
+  return {
+    address,
+    name: null,
+    label: null,
+    type: null,
+    realized_pnl_usd: pnl,
+    unrealized_pnl_usd: null,
+    token_balance: null,
+    average_buy_price_usd: "0.107742029472092394285546782411629689178068069842295415369698476220071093",
+    average_sell_price_usd: "0.185768700769238679578034408599493144222248390198249281897411569987021326",
+    total_buy_count: buys,
+    total_sell_count: sells,
+    total_buy_token_amount: "270927018.63336",
+    total_sell_token_amount: "325324285.088228",
+    total_buy_usd: "29190226.8263815983907078691029715903175106331012100198765",
+    total_sell_usd: "60435069.76952152435953653590483877830842091976208698685545",
+    explorer_url: `https://solscan.io/account/${address}`,
+    ...labels,
+  };
+}
+
+describe("a token's top traders", () => {
+  // Wallets of WIF's list on 4 Dec 2026.
+  const BOT = "DCAKxn5PFNN1mBREPWGdk1RXg5aVH9rPErLfBFEi2Emb";
+  const PERSON = "DcgVuxrYHCZQUtLgYSddqL12FKYa2qnWcGGyb1H79thc";
+  const SWINGER = "6jtAdrXSVG1JT1Bqo2FJWajqSVp1CR7Rnq8dB5ijN8Ci";
+  const SCALER = "JD38n7ynKYcgPpF7k1BhXEeREu1KqptU93fVGy3S624k";
+  const EDGE = "H4sUrNnvme47tVvxXLGKjx5zyi8dkGvwu9QtjnmEJsvf";
+  const OVER = "2Fast1RAxFtcXipCucpJhFQACiksuySKa8E9S9ckwVYY";
+  const NOW = Date.UTC(2026, 11, 4, 18, 37);
+  const NONE = { count: 0, buys: 0, lastBuy: null, more: false };
+
+  test("each row comes back as a wallet with its own profit and trade counts, and a row that is not a wallet is left out", async () => {
+    const NAMED = "5M6hw4LyaCQxJXkks9B8FVQgV963HRbZSHxXqxoaFwpM";
+    const listed = await topTraders(
+      tradersApi([
+        trader(PERSON, "10630890.4943", 212, 272),
+        trader("not an address", "39835948", 512_154, 344_575),
+        trader(NAMED, "4911645", 57, 97, { name: "Binance 14", label: "Binance", type: "cex" }),
+        { address: SCALER, label: null, realized_pnl_usd: "6613180" },
+      ]).api,
+      WIF,
+      NOW,
+    );
+    expect(listed).toEqual({
+      token: WIF,
+      traders: [
+        { address: PERSON, label: null, realizedPnlUsd: 10_630_890.4943, buys: 212, sells: 272, bot: false, last30d: NONE },
+        { address: NAMED, label: "Binance 14", realizedPnlUsd: 4_911_645, buys: 57, sells: 97, bot: false, last30d: NONE },
+      ],
+      source: "CoinGecko's ranking of this token's most profitable wallets. It shows winners only, in beta.",
+    });
+  });
+
+  test("a wallet with more trades than a person makes is tagged and sinks below the others, most profit first in each group", async () => {
+    const { api, calls } = tradersApi([
+      trader(BOT, "39835948", 512_154, 344_575),
+      trader(PERSON, "10630890", 212, 272),
+      trader(SCALER, "6613180", 45_840, 46_016),
+      trader(SWINGER, "4070251", 6, 114),
+      trader(EDGE, "2607219", 500, 500),
+      trader(OVER, "2760832", 501, 500),
+    ]);
+    const { traders } = await topTraders(api, WIF, NOW);
+    expect(traders.map((t) => [t.address, t.bot])).toEqual([
+      [PERSON, false],
+      [SWINGER, false],
+      [EDGE, false],
+      [BOT, true],
+      [SCALER, true],
+      [OVER, true],
+    ]);
+    // The last 30 days are read for the people that bought, and for no one else.
+    expect(calls).toEqual([
+      `DcgV 2026-11-05T00:00 to 2026-12-04T18:00 token ${WIF} cursor undefined`,
+      `6jtA 2026-11-05T00:00 to 2026-12-04T18:00 token ${WIF} cursor undefined`,
+      `H4sU 2026-11-05T00:00 to 2026-12-04T18:00 token ${WIF} cursor undefined`,
+    ]);
+  });
+
+  test("a person with a buy to copy in the last 30 days comes first. One with no swaps, or none a copy can follow, sits after it", async () => {
+    const T = Date.UTC(2026, 11, 3, 9, 5);
+    const { api } = tradersApi(
+      [trader(SWINGER, "4070251", 6, 114), trader(PERSON, "10630890", 212, 272), trader(EDGE, "2607219", 393, 427)],
+      {
+        recent: new Map([
+          [PERSON, [{ tx: "sell", ts: T + 120_000, side: "sell" }, { tx: "second", ts: T + 60_000, side: "buy" }, { tx: "first", ts: T, side: "buy" }]],
+          // Sold, then bought on the bonding curve, which a copy cannot fill on.
+          [EDGE, [{ tx: "curve", ts: T, side: "buy", onCurve: true }, { tx: "dump", ts: T - 60_000, side: "sell" }]],
+        ]),
+      },
+    );
+    const { traders } = await topTraders(api, WIF, NOW);
+    expect(traders.map((t) => [t.address, t.last30d])).toEqual([
+      [PERSON, { count: 3, buys: 2, lastBuy: T + 60_000, more: false }],
+      [SWINGER, NONE],
+      [EDGE, { count: 2, buys: 0, lastBuy: null, more: false }],
+    ]);
+  });
+
+  test("only the ten most profitable people that bought have their last 30 days read. The rest come back unchecked", async () => {
+    const MANY = Array.from({ length: 12 }, (_, i) => `${i < 6 ? "2" : "3"}${String(2 + (i % 6)).repeat(31)}`);
+    const { api, calls } = tradersApi(MANY.map((address, i) => trader(address, String(1_000_000 - i * 1_000), 5, 5)));
+    const { traders } = await topTraders(api, WIF, NOW);
+    expect(calls).toHaveLength(10);
+    expect(traders.map((t) => t.last30d === null)).toEqual([false, false, false, false, false, false, false, false, false, false, true, true]);
+  });
+
+  test("a wallet CoinGecko fails on keeps its row, with its last 30 days unchecked, and the rest of the list still comes back", async () => {
+    const { api } = tradersApi([trader(PERSON, "10630890", 212, 272), trader(SWINGER, "4070251", 6, 114)], {
+      recent: new Map([[PERSON, [{ tx: "buy", ts: Date.UTC(2026, 11, 3, 9, 5), side: "buy" }]]]),
+      failing: new Set([SWINGER]),
+    });
+    const { traders } = await topTraders(api, WIF, NOW);
+    expect(traders.map((t) => [t.address, t.last30d?.buys ?? null])).toEqual([
+      [PERSON, 1],
+      [SWINGER, null],
+    ]);
+  });
+
+  test("a wallet with more trades than any known program shows on one token is too many to copy in full", async () => {
+    const { traders } = await topTraders(
+      tradersApi([trader(PERSON, "10630890", 212, 272), trader(SWINGER, "4070251", 1_250, 1_250), trader(EDGE, "2607219", 1_251, 1_250)]).api,
+      WIF,
+      NOW,
+    );
+    expect(traders.map(tooManyTrades)).toEqual([false, false, true]);
+  });
+
+  test("a token CoinGecko has no ranking for comes back as an empty list that says so", async () => {
+    // BONK was created in December 2021, before the September 2023 the ranking started at, and answers 404.
+    const none = await topTraders(tradersApi([], { status: 404 }).api, BONK, NOW);
+    expect(none.traders).toEqual([]);
+    expect(none.source).toBe("CoinGecko has no top traders for this token. It ranks tokens created after September 2023, and no stablecoins or wrapped SOL.");
+    expect((await topTraders(tradersApi([]).api, BONK, NOW)).source).toBe(none.source);
+  });
+
+  test("any other failure from CoinGecko is an error, not an empty list", async () => {
+    await expect(topTraders(tradersApi([], { status: 503 }).api, WIF, NOW)).rejects.toBeInstanceOf(UpstreamError);
   });
 });

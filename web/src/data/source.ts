@@ -1,4 +1,4 @@
-import type { Progress, WalletLookup, WhatIf } from "../../../src/core/api";
+import type { Progress, TopTraders, WalletLookup, WhatIf } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, TokenCandidate } from "../../../src/core/result";
 import type { Cohort } from "../../../src/core/cohort";
 import type { CopyAsk, CopyWindow, Defaulted, Period, Plan } from "../../../src/core/strategy";
@@ -27,6 +27,8 @@ export interface DataSource {
   getRun(id: string): Promise<RunResult | null>;
   /** What a wallet swapped in a window, and the tokens a copy could follow. The demo can't read wallets and throws. */
   lookupWallet(wallet: string, window: CopyWindow, signal: AbortSignal): Promise<WalletLookup>;
+  /** A token's most profitable wallets as CoinGecko ranks them, people first. The demo can't read them and throws. */
+  topTraders(token: string, signal: AbortSignal): Promise<TopTraders>;
   /** Copies a wallet's swaps of one token on `pool`. The server reads the wallet into the plan the result carries. */
   copy(ask: CopyAsk, pool: string, onProgress: (progress: Progress) => void, signal?: AbortSignal): Promise<RunOutcome>;
   /**

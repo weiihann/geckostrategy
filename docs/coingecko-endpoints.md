@@ -2,7 +2,7 @@
 
 Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages, and `last_trade_timestamp`, which is a string). All other timestamps below are ISO 8601 strings, per the response examples. Prices, volumes, amounts and balances in responses are JSON **strings**, per the examples and schemas. OHLCV lists, counts and decimals are numbers. Per-call credit cost is **not documented** on any of the pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). No page says how long dead or delisted pools keep their data, except where noted per endpoint. The repo's own dead-pool test is in [Observed while building](#observed-while-building).
 
-Each section names the code that calls it. These seventeen endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
+Each section names the code that calls it. These eighteen endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
 
 ---
 
@@ -364,7 +364,7 @@ Response: an array of `{id, symbol, name, platforms}`, the first three required;
 ## 17. Trades by Wallet Address
 
 Docs: https://docs.coingecko.com/reference/wallet-trades.md, **Analyst+**. Covers `solana` since 1 Dec 2026 (changelog).
-Called by: `walletTrades`, from `readWallet` in `src/server/copy.ts`, which reads a wallet for **Copy a wallet**: one call over the window, then forward chunks oldest first when that page is not the last, at most 12 calls a lookup with the one that names the tokens.
+Called by: `walletTrades`, from `readWallet` in `src/server/copy.ts`, which reads a wallet for **Copy a wallet**: one call over the window, then forward chunks oldest first when that page is not the last, at most 12 calls a lookup with the one that names the tokens. `recentSwaps` in the same file makes one call with `token` set for each human wallet of a top-trader list (section 18), to read that wallet's last 30 days of the token.
 
 `GET /onchain/networks/{network}/wallets/{address}/trades`
 
@@ -380,6 +380,34 @@ Called by: `walletTrades`, from `readWallet` in `src/server/copy.ts`, which read
 Response: `data[]{id, attributes{block_timestamp, tx_hash, tx_from_address, kind, pool_address, pool_dex, from_token_address, to_token_address, from_token_amount, to_token_amount, volume_in_usd, ...}}`, `meta{next_cursor}`. Newest first.
 - A route through several pools comes back as one row per pool with the same `tx_hash`. Observed for `CgeUtd1oycfGZHGgYetT7uB1S1mjRNjN2RJHozRNmVVr` on 4 Dec 2026: 900 rows, 863 transactions, 30 with more than one row. Most were one pair split across two pools.
 - The pump.fun bonding curve shows as `pool_dex: "pump-fun"`.
+
+## 18. Top Token Traders by Token Address
+
+Docs: https://docs.coingecko.com/reference/top-token-traders-token-address.md, **Analyst+**, in **beta**.
+Called by: `tokenTopTraders`, from `topTraders` in `src/server/copy.ts`, which reads it for **Copy a wallet**. A trader with no address picks a token and starts from one of its most profitable wallets. One call a lookup, and the page is reused from the cache for a day, since the ranking moves with prices. `topTraders` then reads the last 30 days of the ten most profitable wallets that do not look automated and did buy (section 17 with `token` set), one call each, and each page is reused for the hour its window ends in. The client sends `traders=50`, `sort=realized_pnl_usd_desc` and `include_address_label=true`.
+
+`GET /onchain/networks/{network_id}/tokens/{token_address}/top_traders`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `network_id` | path | string | yes | `solana` | network ID |
+| `token_address` | path | string | yes | | token contract address |
+| `traders` | query | string | no | `10` | number of wallets, up to 50, or `max` |
+| `sort` | query | string | no | `realized_pnl_usd_desc` | `realized_pnl_usd_desc` \| `unrealized_pnl_usd_desc` \| `total_buy_usd_desc` \| `total_sell_usd_desc` \| `token_balance_desc` |
+| `include_address_label` | query | boolean | no | `false` | adds `name`, `label` and `type` to each wallet |
+
+Response: `data{id: "solana_<address>", type: "top_trader", attributes{traders[]}}`. One wallet row, in the sort's order:
+- `address`: string, the wallet that signed the swaps
+- `name`, `label`, `type`: nullable string, the address label and its kind, only with `include_address_label=true`
+- `realized_pnl_usd`: string. `unrealized_pnl_usd`: string, null on most rows
+- `average_buy_price_usd`, `average_sell_price_usd`: string
+- `total_buy_count`, `total_sell_count`: integer. `total_buy_token_amount`, `total_sell_token_amount`: string
+- `total_buy_usd`, `total_sell_usd`: string
+- `token_balance`: string, null when the wallet holds none
+- `explorer_url`: string
+
+The counts and the profit cover the wallet's whole record on the token, not a window. The client keeps `address`, `name` or else `label`, `realized_pnl_usd` and the two counts, and leaves out a row that does not parse. Pagination: none.
+Limits: only tokens created after 1 September 2023. Stablecoins and wrapped native tokens, such as wSOL, are not supported. A token outside these answers `404` ([Observed while building](#observed-while-building)).
 
 ---
 
@@ -398,6 +426,10 @@ These come from the repo's own runs and code, not from the docs pages. Each cite
 - **Search is cut to name matches.** A search answer holds only the pools whose names match the query, so a token's deepest pool can be missing from it. The picker reads each token's own pool list (section 8) for that reason (`tokenPools` in `src/ingest/coingecko.ts`, `src/server/tokens.ts`).
 - **Megafilter filters.** Observed on 3 Dec 2026: `fdv_usd_min`, `fdv_usd_max` and `reserve_in_usd_max` are honoured together with `pool_created_hour_min`; `quote_token_addresses` returned no rows; `checks=on_coingecko` and `holder_count_min` did not filter as documented.
 - **A stale pool can hold the most reserve.** DOG on Solana has a `DOG / SOL` pool with $96k in it and no volume, above its live $22k pool, so a sort on reserve alone picks a pool with no trading (`tokenPools` in `src/ingest/coingecko.ts`, `deepestPool` in `src/server/tokens.ts`).
+- **Top traders answer 404 for a token out of range.** On 4 Dec 2026 BONK, created in December 2021, and wSOL both answered `404` with `{"status":{"error_code":404,"error_message":"Not found"}}`. WIF, POPCAT, JUP, PUMP, BOME, TSLAX and a three-day-old token each answered 50 wallets, most realized profit first, none at a loss (`topTraders` in `src/server/copy.ts`).
+- **Top trader labels are empty.** `name`, `label` and `type` were null on all 350 wallets those seven tokens returned, with `include_address_label=true`. `unrealized_pnl_usd` and `token_balance` were null on most rows, though the page lists neither as nullable.
+- **A few hundred trades separates people from programs.** Of the 301 distinct wallets in the 350 rows, 128 also appear with tens of thousands of trades on another token. One of them shows as few as 2,521 trades on a token, and every wallet between 1,000 and 2,500 trades made at least 3.5 trades a day since its token launched. **Copy a wallet** therefore tags a wallet with more than 1,000 trades on the token as automated (`AUTOMATED_TRADES` in `src/core/api.ts`), and marks one with more than 2,500 as too many to copy in full (`TOO_MANY_TRADES`), since no address known to trade by program shows fewer on a single token. A copy's read holds about 3,600 swap rows of every token the wallet traded, so a program that spreads its trades over many tokens escapes a mark set at that count. On PUMP, `9PHm2cYU…GVeaq` shows 2,700 trades, and its read over 30 days was cut after three days.
+- **A token's winners are often dormant.** None of the eleven wallets WIF's list shows with fewer than 1,000 trades and at least one buy had a single swap in the 30 days to 4 Dec 2026, so a copy of each one reads nothing. The list therefore reads the last 30 days of its ten most profitable human wallets (`recentSwaps` in `src/server/copy.ts`, section 17 with `token` set), puts the ones with a buy to copy first, and says on each row what it found. The `token` parameter is honoured. On 4 Dec 2026 the call returned the 15 XTEN rows of a wallet whose list row counts 15 trades, and nothing else.
 
 ---
 

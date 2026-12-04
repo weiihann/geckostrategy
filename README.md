@@ -100,6 +100,7 @@ Every response is cached by URL in one SQLite file (`data/coingecko.sqlite`), so
 | `/onchain/networks/solana/pools/{pool}/ohlcv/second` | 15-second candles when a take profit and a stop share a minute |
 | `/onchain/networks/solana/pools/{pool}/trades/range` | The pool's trades before each fill (and at the period's start for **Similar tokens**) to fit price impact, back to April 2025 |
 | `/onchain/networks/solana/wallets/{wallet}/trades` | A wallet's swaps over a window of at most 30 days, for **Copy a wallet** |
+| `/onchain/networks/solana/tokens/{address}/top_traders` | A token's most profitable wallets, for **Copy a wallet** when the trader has no address to paste |
 | `/onchain/networks/solana/tokens/{address}/info` | GeckoTerminal categories for the trader's token, category peers, and dead-pool candidates |
 | `/onchain/pools/megafilter` | Near-empty Solana pools (under $1,000 reserve today, created before the period started) for the dead-pool arm |
 | `/coins/solana/contract/{address}` | CoinGecko coin record and curated categories for the trader's token |

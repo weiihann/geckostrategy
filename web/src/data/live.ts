@@ -9,7 +9,7 @@ import type { Cohort } from "../../../src/core/cohort";
 import { encodeParam, type CopyAsk } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { CohortResponseSchema, PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WalletLookupSchema, WhatIfResponseSchema } from "./wire";
+import { CohortResponseSchema, PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, TopTradersSchema, WalletLookupSchema, WhatIfResponseSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -134,6 +134,9 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
     },
     async lookupWallet(wallet, window, signal) {
       return getJson(`/api/wallet?${query({ address: wallet, from: window.from, to: window.to })}`, WalletLookupSchema, signal);
+    },
+    async topTraders(token, signal) {
+      return getJson(`/api/traders?${query({ token })}`, TopTradersSchema, signal);
     },
     copy(ask, pool, onProgress, signal) {
       return stream(copyUrl(ask, pool), onProgress, signal);

@@ -338,6 +338,10 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       throw new Error(DEMO_NO_WALLET);
     },
 
+    async topTraders() {
+      throw new Error(DEMO_NO_WALLET);
+    },
+
     async copy() {
       return { ok: false, error: { code: "no_data", message: DEMO_NO_WALLET } };
     },
