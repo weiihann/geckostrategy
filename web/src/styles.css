@@ -1821,15 +1821,17 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
 .traders-note { margin: 10px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ink-3); }
 .traders-note + .traders-note { margin-top: 3px; }
 /*
- * Every row shares these three tracks, so the profit and the Copy line up down the list. Every row is 62px with a 2px
- * gap, and the list holds whole rows: as many as leave the footer inside a 900px window under the form's top. A browser
- * without round() keeps the first height. The list fades only its rows' padding at either edge, so a row cut by the
- * scroll reads as more below.
+ * Every row lays out on the same three fixed tracks, so the profit and the Copy line up down the list. Each row is its
+ * own grid rather than a subgrid: when the sidebar opens or closes and the list changes width, every row lays itself
+ * out again, where a subgrid kept its old width and spilled out of the card. The profit track is fixed so the figures
+ * line up without depending on a neighbour row. Every row is 62px with a 2px gap, and the list holds whole rows: as
+ * many as leave the footer inside a 900px window under the form's top. A browser without round() keeps the first
+ * height. The list fades only its rows' padding at either edge, so a row cut by the scroll reads as more below.
  */
-.traders { display: grid; grid-template-columns: minmax(0, 1fr) auto max-content; column-gap: 10px; row-gap: 2px; list-style: none; margin: 10px -6px 0; padding: 0 6px; max-height: clamp(240px, calc(100vh - 600px), 560px); max-height: clamp(128px, round(down, 100vh - 574px, 64px), 576px); overflow-y: auto; mask-image: linear-gradient(to bottom, transparent, #000 8px, #000 calc(100% - 8px), transparent); }
+.traders { display: grid; grid-template-columns: minmax(0, 1fr) 84px max-content; column-gap: 10px; row-gap: 2px; list-style: none; margin: 10px -6px 0; padding: 0 6px; max-height: clamp(240px, calc(100vh - 600px), 560px); max-height: clamp(128px, round(down, 100vh - 574px, 64px), 576px); overflow-y: auto; mask-image: linear-gradient(to bottom, transparent, #000 8px, #000 calc(100% - 8px), transparent); }
 .traders:has(+ .traders-idle) { max-height: clamp(220px, calc(100vh - 628px), 540px); max-height: clamp(128px, round(down, 100vh - 602px, 64px), 576px); }
 .traders-idle { margin: 10px 0 0; font-size: 12.5px; font-weight: 600; line-height: 1.45; color: var(--ink-2); }
-.trader { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 1px; align-items: center; padding: 8px; border-radius: 8px; }
+.trader { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) 84px max-content; column-gap: 10px; row-gap: 1px; align-items: center; padding: 8px; border-radius: 8px; }
 .trader:hover { background: var(--well); }
 .trader-who { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; min-width: 0; min-height: 28px; }
 .trader-addr { font: 600 13.5px var(--mono); color: var(--ink); }
