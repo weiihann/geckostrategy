@@ -38,6 +38,11 @@ interface Props {
 export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
   const [state, setState] = useState<State>({ status: "loading" });
   useEffect(() => {
+    // A copy has no sentence and no settings, so there is no grid to ask for.
+    if (result.plan.kind === "copy") {
+      setState({ status: "ready", grid: null });
+      return;
+    }
     const stop = new AbortController();
     setState({ status: "loading" });
     source.whatIf(result, sentence, stop.signal).then(
@@ -50,9 +55,11 @@ export function WhatIfGrid({ source, result, sentence, onPick }: Props) {
   }, [source, result, sentence]);
 
   if (state.status === "ready" && state.grid === null) {
-    const note = result.plan.kind === "script" && result.plan.script.template === undefined
-      ? "This program has no adjustable rule pair to vary in a grid."
-      : "Add two numeric levels, like a buy and a stop, to test nearby values.";
+    const note = result.plan.kind === "copy"
+      ? "A copy follows the wallet's swaps, so it has no settings to vary."
+      : result.plan.kind === "script" && result.plan.script.template === undefined
+        ? "This program has no adjustable rule pair to vary in a grid."
+        : "Add two numeric levels, like a buy and a stop, to test nearby values.";
     return (
       <section className="whatif" aria-busy="false">
         <p className="fine">{note}</p>

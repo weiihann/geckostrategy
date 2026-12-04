@@ -141,7 +141,9 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       ...(intent.tag === undefined ? {} : { tag: intent.tag }),
     };
     if (intent.side === "buy") {
-      const usd = intent.usd ?? spend(intent.ts);
+      // The cash held is the size plus every fill's net flow so far. A copy buys with all of it.
+      const usd = intent.reinvest ? spend(intent.ts) + netCash : intent.usd ?? spend(intent.ts);
+      if (intent.reinvest && !(usd > 0)) continue;
       const q = quote(intent, { usd });
       if (q.kind === "refused") {
         skips.push({ ts: intent.ts, side: "buy", cause: q.cause, text: q.text });

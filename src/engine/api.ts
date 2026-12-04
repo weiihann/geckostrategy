@@ -55,6 +55,8 @@ export interface Intent {
   readonly tag?: string;
   /** Buys only: the USD this buy spends. Without it the buy spends the run's size. */
   readonly usd?: number;
+  /** Buys only: spends all the cash the run holds, its size plus what earlier positions returned. A copy buys this way. */
+  readonly reinvest?: true;
   /** USD per token: the level, or the open when the price gapped through it. */
   readonly marketPrice: number;
   /** Sells only: a fraction of everything bought into the position, or all that is left. Null for buys. */

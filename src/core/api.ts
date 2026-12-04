@@ -1,5 +1,6 @@
 import type { Cohort } from "./cohort";
 import type { Candle, RunOutcome, TokenCandidate } from "./result";
+import type { CopyWindow } from "./strategy";
 
 /**
  * The HTTP contract between the server and the web app. `encodeParam` in strategy.ts writes the s and period values.
@@ -13,7 +14,11 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
  *                    live source posts before every run, so a rerun recovers. Only a run's stored result keeps its script.
  * GET  /api/run?s=<encodeParam(strategy)>&d=<defaulted, comma separated>&pool=<address>
  * GET  /api/run?script=<ScriptSaved id>&d=<defaulted>&pool=<address>
+ * GET  /api/run?wallet=<address>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD>&token=<mint>&pool=<address>
+ *                    Copies the wallet's swaps of the token over the window. The run reads the wallet first.
  *                                                              -> text/event-stream of RunEvent, ending with the outcome
+ * GET  /api/wallet?address=<wallet>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD> -> WalletLookup, the tokens a copy could follow.
+ *                    At most WALLET_CALL_CAP calls, counted toward the client's hourly credits.
  * GET  /api/runs/:id                                           -> RunResult, 404 when unknown
  * GET  /api/whatif?run=<run id>&say=<sentence>                 -> WhatIfResponse, 404 when the run is unknown. The sentence
  *                    at nearby values of its two main settings, each run on the hourly candles the run loaded. It takes a
@@ -23,7 +28,8 @@ import type { Candle, RunOutcome, TokenCandidate } from "./result";
  *                    counts toward the client's hourly credits, and spends at most COHORT_BUDGET credits. The cohort is
  *                    null when the plan cannot move to other tokens (cohortRefusal in cohort.ts).
  * Each stream event is the default `message` event, with one JSON object as its data.
- * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it.
+ * The lab's own address is /?run=<run id>&say=<sentence>. A reload loads the stored result and never reruns it. A copy's
+ * address is /?wallet=<address>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD>&token=<mint>, which runs the copy, stored or not.
  */
 
 export interface Health {
@@ -45,7 +51,7 @@ export interface ScriptSaved {
 }
 
 /** Steps the server sends while a run works. */
-export type ProgressStep = "token" | "candles" | "zoom" | "costs" | "simulate";
+export type ProgressStep = "wallet" | "token" | "candles" | "zoom" | "costs" | "simulate";
 
 /** A step the UI shows while a run works, such as "Loaded 2,160 hourly candles". */
 export interface Progress {
@@ -126,4 +132,33 @@ export interface WhatIfResponse {
 /** `cohort` is null when the plan cannot move to other tokens. */
 export interface CohortResponse {
   readonly cohort: Cohort | null;
+}
+
+/** A token a copy could follow: one the wallet bought at least once against SOL or a stablecoin in the window. */
+export interface WalletToken {
+  readonly address: string;
+  readonly symbol: string;
+  readonly name: string;
+  readonly image: string | null;
+  readonly volumeUsd: number;
+  /** Swaps against SOL, USDC or USDT, which a copy repeats. */
+  readonly copied: number;
+  /** Swaps against another token. */
+  readonly skippedPairs: number;
+  /** Swaps on the pump.fun bonding curve, which has no candles to fill on. */
+  readonly skippedCurve: number;
+}
+
+/** What a wallet did in a window. `tokens` is empty when nothing can be copied. `cut` says the call cap stopped the read at `last`. */
+export interface WalletLookup {
+  readonly wallet: string;
+  readonly window: CopyWindow;
+  /** Unix ms of the first and last swap read, null when there was none. */
+  readonly first: number | null;
+  readonly last: number | null;
+  readonly cut: boolean;
+  /** Transactions read, of every token. */
+  readonly transactions: number;
+  /** Most traded first. */
+  readonly tokens: readonly WalletToken[];
 }

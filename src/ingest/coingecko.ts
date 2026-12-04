@@ -3,6 +3,7 @@ import type { CoinGeckoGet, GetOptions, Query } from "./client";
 
 export type PoolAddress = z.infer<typeof poolId>;
 export type TokenAddress = z.infer<typeof tokenId>;
+export type WalletAddress = z.infer<typeof walletAddress>;
 
 export type ApiResult<T> =
   | { kind: "ok"; data: T }
@@ -25,6 +26,8 @@ export const tokenAddress = z
   .brand<"TokenAddress">();
 const poolId = poolAddress;
 const tokenId = tokenAddress;
+/** A Solana wallet address. Parse request input with it before it reaches a URL. */
+export const walletAddress = z.string().regex(new RegExp(`^${BASE58}$`)).brand<"WalletAddress">();
 /** Relationship ids look like `solana_<address>`. */
 const tokenRelation = z
   .string()
@@ -334,6 +337,66 @@ export function liquidityEvents(
     `${SOL}/pools/${pool}/liquidity_events`,
     { per_page: 50, cursor },
     cursorPage(liquidityEventSchema),
+  );
+}
+
+/** One pool leg of a swap a wallet signed. A route through several pools comes back as one row per pool, sharing `txHash`. */
+export interface WalletSwap {
+  id: string;
+  /** Unix ms. */
+  ts: number;
+  txHash: string;
+  pool: PoolAddress;
+  dex: string;
+  fromToken: TokenAddress;
+  toToken: TokenAddress;
+  fromAmount: number;
+  toAmount: number;
+  volumeUsd: number;
+}
+
+const walletSwapSchema: z.ZodType<WalletSwap> = z
+  .looseObject({
+    id: z.string(),
+    attributes: z.looseObject({
+      block_timestamp: isoMs,
+      tx_hash: z.string().min(1),
+      pool_address: poolId,
+      pool_dex: z.string(),
+      from_token_address: tokenId,
+      to_token_address: tokenId,
+      from_token_amount: num,
+      to_token_amount: num,
+      volume_in_usd: num,
+    }),
+  })
+  .transform((t) => ({
+    id: t.id,
+    ts: t.attributes.block_timestamp,
+    txHash: t.attributes.tx_hash,
+    pool: t.attributes.pool_address,
+    dex: t.attributes.pool_dex,
+    fromToken: t.attributes.from_token_address,
+    toToken: t.attributes.to_token_address,
+    fromAmount: t.attributes.from_token_amount,
+    toAmount: t.attributes.to_token_amount,
+    volumeUsd: t.attributes.volume_in_usd,
+  }));
+
+/** The widest window one wallet trades request may ask for. */
+const WALLET_WINDOW_MS = 30 * 24 * 3_600_000;
+
+/** `/onchain/networks/solana/wallets/{address}/trades`: one page of up to 300 swap rows the wallet signed in a window of at most 30 days, newest first. */
+export function walletTrades(
+  client: CoinGeckoGet,
+  args: { wallet: WalletAddress; from: number; to: number; cursor: string | undefined },
+): Promise<ApiResult<Paged<WalletSwap>>> {
+  if (args.to - args.from > WALLET_WINDOW_MS) throw new Error("A wallet trades window spans at most 30 days.");
+  return call(
+    client,
+    `${SOL}/wallets/${args.wallet}/trades`,
+    { from: isoMinute(args.from), to: isoMinute(args.to), per_page: 300, cursor: args.cursor },
+    cursorPage(walletSwapSchema),
   );
 }
 

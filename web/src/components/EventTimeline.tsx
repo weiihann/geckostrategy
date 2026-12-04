@@ -22,14 +22,14 @@ const TIE_ORDER: Record<Event["kind"], number> = { start: 0, buy: 0, sell: 0, st
 
 const REASON: Record<FillReason, string> = {
   entry: "Entry", schedule: "Scheduled buy", take_profit: "Take profit", stop: "Stop", trailing_stop: "Trailing stop", time: "Time exit", period_end: "Marked at the end",
-  signal: "Market order",
+  signal: "Market order", copy: "Copied the wallet",
 };
 
 /** The fill's own text already names a script order's tag. */
 function pricingOf(f: Fill): string {
   const impact = f.impact.method === "pool_trades" ? `Impact priced from ${int(f.impact.trades)} pool trades` : `Impact from ${compactUsd(f.impact.liquidityUsd)} of pool liquidity`;
   const moved = Math.abs(f.avgPrice - f.marketPrice) > 1e-12 ? ` Market price ${dollars(f.marketPrice)} before impact.` : "";
-  return `${impact}.${moved} Timed with ${f.timing} candles.${f.reason === "signal" ? " A script's market order fills at the next bar's open." : ""}`;
+  return `${impact}.${moved} Timed with ${f.timing} candles.${f.reason === "signal" ? " A script's market order fills at the next bar's open." : f.reason === "copy" ? ` A copy fills at the next ${f.timing}'s open.` : ""}`;
 }
 
 function candleNoteOf(f: Fill): string | undefined {
@@ -39,6 +39,7 @@ function candleNoteOf(f: Fill): string | undefined {
 
 function entryWaiting(r: RunResult): string {
   if (r.plan.kind === "script") return "";
+  if (r.plan.kind === "copy") return " Waiting for the wallet's next buy.";
   const e = r.plan.strategy.entry;
   switch (e.type) {
     case "price": return e.op === "<=" ? ` Waiting for the price to drop to $${priceText(e.usd)}.` : e.op === ">=" ? ` Waiting for the price to rise to $${priceText(e.usd)}.` : ` Waiting for a touch of $${priceText(e.usd)}.`;

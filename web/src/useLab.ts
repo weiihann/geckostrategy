@@ -3,7 +3,7 @@ import type { Progress, ProgressStep } from "../../src/core/api";
 import type { ParseResult } from "../../src/core/parse";
 import { parseStrategy } from "../../src/parse";
 import { completePlan, type PlanCompletion } from "../../src/script/templates";
-import type { Defaulted, Plan, Script } from "../../src/core/strategy";
+import { planBasics, type CopyAsk, type Defaulted, type Plan, type Script } from "../../src/core/strategy";
 import { presentBaseline } from "../../src/engine";
 import type { RunError, RunOutcome, RunResult } from "../../src/core/result";
 import type { DataSource } from "./data/source";
@@ -189,7 +189,7 @@ export function routeOf(text: string, parsed: ParseResult, completion: PlanCompl
   return { kind: "plan", plan: completion.plan, defaulted: completion.defaulted, unread: parsed.unread.map((u) => text.slice(u.start, u.end)) };
 }
 
-const STEP_ORDER: readonly ProgressStep[] = ["token", "candles", "zoom", "costs", "simulate"];
+const STEP_ORDER: readonly ProgressStep[] = ["wallet", "token", "candles", "zoom", "costs", "simulate"];
 
 function upsert(steps: readonly Progress[], p: Progress): Progress[] {
   const next = [...steps];
@@ -218,6 +218,8 @@ export interface Lab {
   runSentence(text: string, pool: string | null): Promise<void>;
   /** Runs a script and settles the lab on its outcome. Resolves with that outcome, or with null when a later run or a cancel superseded it. */
   runScript(shown: ShownScript, pool: string | null): Promise<RunOutcome | null>;
+  /** Copies a wallet's swaps of one token on the token's deepest pool. The lab's text clears, since a copy has no sentence. */
+  runCopy(ask: CopyAsk): Promise<void>;
   open(tested: Tested): void;
   reset(): void;
   dismiss(): void;
@@ -274,7 +276,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
 
   const runPlan = useCallback(
     async (plan: Plan, defaulted: readonly Defaulted[], preferred: string | null, onProgress: (p: Progress) => void, signal: AbortSignal): Promise<RunOutcome> => {
-      const name = plan.kind === "rule" ? plan.strategy.token : plan.script.token;
+      const name = planBasics(plan).token;
       const candidates = await source.searchTokens(name);
       if (signal.aborted) return { ok: false, error: { code: "upstream", message: "Run cancelled." } };
       const chosen = candidates.find((k) => k.pool.address === preferred) ?? candidates[0];
@@ -337,6 +339,21 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
   const runScript = useCallback(
     (shown: ShownScript, preferred: string | null) => runAs(shown.text, { kind: "script", script: shown.script }, shown.defaulted, preferred, shown),
     [runAs],
+  );
+
+  const runCopy = useCallback(
+    async (ask: CopyAsk) => {
+      lastAttempt.current = () => runCopy(ask);
+      const { token, signal } = begin("", "Copying the wallet", null);
+      const outcome = await (async (): Promise<RunOutcome> => {
+        const [chosen] = await source.searchTokens(ask.token);
+        if (signal.aborted) return { ok: false, error: { code: "upstream", message: "Run cancelled." } };
+        if (chosen === undefined) return { ok: false, error: { code: "token_not_found", message: "CoinGecko has no Solana pool for this token." } };
+        return source.copy(ask, chosen.pool.address, progressFor(token), signal);
+      })().catch((e: unknown): RunOutcome => ({ ok: false, error: { code: "upstream", message: e instanceof Error ? e.message : "The copy failed." } }));
+      settle(token, "", outcome, null, false);
+    },
+    [begin, source, progressFor, settle],
   );
 
   const runOn = useCallback(
@@ -427,6 +444,7 @@ export function useLab(source: DataSource, restored: Tested | null, onComplete?:
     setPickerOpen,
     runSentence,
     runScript,
+    runCopy,
     runOn,
     open,
     reset,

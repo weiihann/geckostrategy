@@ -1,5 +1,5 @@
 import type { RunResult } from "../../src/core/result";
-import { compactUsd, priceText } from "../../src/core/format";
+import { compactUsd, priceText, shortId } from "../../src/core/format";
 import type { Entry, Exit, Strategy } from "../../src/core/strategy";
 import type { DataSource } from "./data/source";
 
@@ -63,8 +63,11 @@ function strategySentence(s: Strategy): string {
 }
 
 export function fallbackSentenceOf(result: RunResult): string {
-  if (result.plan.kind === "script") return result.plan.script.summary[0] ?? result.token.symbol;
-  return strategySentence(result.plan.strategy);
+  switch (result.plan.kind) {
+    case "script": return result.plan.script.summary[0] ?? result.token.symbol;
+    case "copy": return `Copy of ${shortId(result.plan.copy.wallet)}`;
+    case "rule": return strategySentence(result.plan.strategy);
+  }
 }
 
 export type RestoreOutcome =
@@ -78,7 +81,8 @@ export async function restoreLabUrl(source: DataSource, search: string): Promise
   if (!link) return { kind: "empty" };
   const result = await source.getRun(link.runId).catch(() => null);
   if (result) {
-    const sentence = link.sentence.trim() !== "" ? link.sentence : fallbackSentenceOf(result);
+    // A copy has no sentence, so the composer stays empty under it.
+    const sentence = result.plan.kind === "copy" ? "" : link.sentence.trim() !== "" ? link.sentence : fallbackSentenceOf(result);
     return { kind: "found", runId: link.runId, sentence, result };
   }
   return { kind: "missing", runId: link.runId, sentence: link.sentence };

@@ -6,7 +6,7 @@ import { parseStrategy } from "../../../src/parse";
 import { dollars } from "../text";
 import type { Resource } from "../useResource";
 
-function Disc({ image, symbol, size }: { image: string | null; symbol: string; size: "lg" | "sm" }) {
+export function Disc({ image, symbol, size }: { image: string | null; symbol: string; size: "lg" | "sm" }) {
   const [failed, setFailed] = useState(false);
   if (image && !failed) return <img className={`disc img ${size}`} src={image} alt="" onError={() => setFailed(true)} />;
   return <span className={`disc ${size}`} aria-hidden="true">{symbol.slice(0, 1)}</span>;

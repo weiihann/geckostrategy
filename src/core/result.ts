@@ -39,8 +39,8 @@ export interface TokenCandidate {
   readonly pool: PoolInfo;
 }
 
-/** `signal`: a script's market order, filled at the next open. A script's resting orders use the other reasons. */
-export type FillReason = "entry" | "schedule" | "take_profit" | "stop" | "trailing_stop" | "time" | "period_end" | "signal";
+/** `signal`: a script's market order, filled at the next open. A script's resting orders use the other reasons. `copy`: a wallet's swap repeated at the next open. */
+export type FillReason = "entry" | "schedule" | "take_profit" | "stop" | "trailing_stop" | "time" | "period_end" | "signal" | "copy";
 
 /** How the engine priced a fill's impact. */
 export type ImpactMethod =

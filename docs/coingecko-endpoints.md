@@ -2,7 +2,7 @@
 
 Base URL `https://pro-api.coingecko.com/api/v3` (stated in every page's embedded OpenAPI `servers` block). Auth: header `x-cg-pro-api-key`, or query `x_cg_pro_api_key` (every page's `securitySchemes`). Timestamps are epoch **seconds** only where the page says so (OHLCV pages, and `last_trade_timestamp`, which is a string). All other timestamps below are ISO 8601 strings, per the response examples. Prices, volumes, amounts and balances in responses are JSON **strings**, per the examples and schemas. OHLCV lists, counts and decimals are numbers. Per-call credit cost is **not documented** on any of the pages. Plan tiers below are from each page's banner and the [endpoint overview](https://docs.coingecko.com/reference/endpoint-overview.md). No page says how long dead or delisted pools keep their data, except where noted per endpoint. The repo's own dead-pool test is in [Observed while building](#observed-while-building).
 
-Each section names the code that calls it. These sixteen endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
+Each section names the code that calls it. These seventeen endpoints are every path the typed client in `src/ingest/coingecko.ts` sends. `scripts/probe.ts` sends any path for one-off checks, so it is not listed. Facts under [Observed while building](#observed-while-building) come from the repo, not from the docs pages.
 
 ---
 
@@ -360,6 +360,26 @@ Called by: `solanaCoins`, from `src/server/cohort.ts`: each member's Solana cont
 | `status` | query | string | no | `active` | `active` or `inactive`; the default leaves out the coins CoinGecko no longer lists |
 
 Response: an array of `{id, symbol, name, platforms}`, the first three required; `platforms` maps asset platform ID to contract address or null. The client keeps a coin's `solana` address when it is a base58 one, so a coin on another chain only is left out. Observed on 3 Dec 2026: 21,084 coins, 7,026 with a Solana contract, no contract under two coin ids, and every Solana address valid base58. Pagination: none.
+
+## 17. Trades by Wallet Address
+
+Docs: https://docs.coingecko.com/reference/wallet-trades.md, **Analyst+**. Covers `solana` since 1 Dec 2026 (changelog).
+Called by: `walletTrades`, from `readWallet` in `src/server/copy.ts`, which reads a wallet for **Copy a wallet**: one call over the window, then forward chunks oldest first when that page is not the last, at most 12 calls a lookup with the one that names the tokens.
+
+`GET /onchain/networks/{network}/wallets/{address}/trades`
+
+| Param | In | Type | Req | Default | Allowed / limits |
+|---|---|---|---|---|---|
+| `address` | path | string | yes | | the wallet that signed the swaps |
+| `from`, `to` | query | string | no | last 7 days | `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` or unix seconds; both or neither, at most 30 days apart |
+| `token` | query | string | no | | only swaps that touch this token |
+| `per_page` | query | integer | no | `100` | `1` to `300`; the client sends `300` |
+| `cursor` | query | string | no | | `meta.next_cursor` of the page before; null on the last page |
+| `include_anomalous` | query | boolean | no | `false` | |
+
+Response: `data[]{id, attributes{block_timestamp, tx_hash, tx_from_address, kind, pool_address, pool_dex, from_token_address, to_token_address, from_token_amount, to_token_amount, volume_in_usd, ...}}`, `meta{next_cursor}`. Newest first.
+- A route through several pools comes back as one row per pool with the same `tx_hash`. Observed for `CgeUtd1oycfGZHGgYetT7uB1S1mjRNjN2RJHozRNmVVr` on 4 Dec 2026: 900 rows, 863 transactions, 30 with more than one row. Most were one pair split across two pools.
+- The pump.fun bonding curve shows as `pool_dex: "pump-fun"`.
 
 ---
 

@@ -3,7 +3,7 @@
  * Reads stored runs through a narrow zod boundary and escapes every injected string.
  */
 import { z } from "zod";
-import { compactUsd, pct, priceText, usdAmount } from "../core/format";
+import { compactUsd, pct, priceText, shortId, usdAmount } from "../core/format";
 import { PlanSchema, type Entry, type Exit, type Plan, type Strategy } from "../core/strategy";
 import { durationText, gainText, scheduleText, signalPhrase } from "../parse/render";
 import type { SavedStore } from "./store";
@@ -107,6 +107,7 @@ function clipSummary(text: string): string {
 
 export function summarizePlan(plan: Plan): string {
   if (plan.kind === "rule") return clipSummary(summarizeStrategy(plan.strategy));
+  if (plan.kind === "copy") return `Copy of ${shortId(plan.copy.wallet)}`;
   const template = plan.script.template;
   if (template !== undefined) {
     const parts = [

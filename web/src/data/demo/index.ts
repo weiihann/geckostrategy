@@ -8,8 +8,8 @@ import type { Progress, WhatIf } from "../../../../src/core/api";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortRow } from "../../../../src/core/cohort";
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, EndpointUsage, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
-import type { Period, Plan } from "../../../../src/core/strategy";
-import { effectiveDepthUsd, ledger, makeQuote, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
+import { planBasics, type Period, type Plan } from "../../../../src/core/strategy";
+import { copyTimeline, effectiveDepthUsd, ledger, makeQuote, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
 import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
 import { priceGrid, runOnHours, variantsFor, type OnHours } from "../../../../src/whatif/grid";
@@ -96,6 +96,7 @@ function supplyOf(supply: TokenInfo["supply"]): Market["supply"] {
  */
 async function decider(plan: Plan, span: Span, hourly: readonly Candle[], spend: (tsMs: number) => number): Promise<{ decide: (market: Market) => Timeline; hourly: readonly Candle[] }> {
   if (plan.kind === "rule") return { decide: (m) => timeline(plan.strategy, m, spend), hourly };
+  if (plan.kind === "copy") return { decide: (m) => copyTimeline(plan.copy.actions, m), hourly };
   // Dynamic, so the QuickJS chunk and its 503 KB of wasm load only when a script runs.
   const [{ scriptTimelineFn, historyStart }, { loadQuickJS }] = await Promise.all([import("../../../../src/script/adapter"), import("../../../../src/script/sandbox")]);
   const from = historyStart(span.from);
@@ -167,6 +168,8 @@ export interface DemoSourceOptions {
   readonly paceMs?: number;
 }
 
+const DEMO_NO_WALLET = "The demo can't read a wallet. Copying a wallet needs the live site.";
+
 export function createDemoSource(options: DemoSourceOptions): DataSource {
   const { store } = options;
   const paceMs = options.paceMs ?? PACE_MS;
@@ -210,7 +213,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
 
     async run({ plan, defaulted, pool }, onProgress, signal): Promise<RunOutcome> {
       const emit = pacer(onProgress, paceMs, signal);
-      const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
+      const { token: named, size, period } = planBasics(plan);
       const token = await tokenByPool(pool);
       if (!token) {
         const symbols = (await bundle.tokens()).map((t) => t.info.symbol).join(", ");
@@ -331,6 +334,14 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       return store.get(id);
     },
 
+    async lookupWallet() {
+      throw new Error(DEMO_NO_WALLET);
+    },
+
+    async copy() {
+      return { ok: false, error: { code: "no_data", message: DEMO_NO_WALLET } };
+    },
+
     // The cells run exactly as a demo run does, on the same bundle and costs, so nothing in them is approximate.
     async whatIf(result, sentence, signal): Promise<WhatIf | null> {
       const variants = variantsFor(result.plan, sentence, new Date());
@@ -344,7 +355,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       const supply = supplyOf(token.info.supply);
       const runWindow = async (plan: Plan, winFrom: number, winTo: number) => {
         signal.throwIfAborted();
-        const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
+        const { size } = planBasics(plan);
         const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
         if (!hourly.some((c) => c[0] >= winFrom && c[0] < winTo)) return null;
         return (await runOnHours(decide, { from: winFrom, to: winTo, hourly, supply }, size, pricing.quote, sol)).books.metrics;
@@ -365,7 +376,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
     // The cohort is the demo's other bundled tokens, each run exactly as a demo run of the plan on it would be, so nothing in it is approximate.
     async cohort(result, signal): Promise<Cohort | null> {
       if (cohortRefusal(result.plan) !== null) return null;
-      const { size } = result.plan.kind === "rule" ? result.plan.strategy : result.plan.script;
+      const { size } = planBasics(result.plan);
       const span = { from: result.period.from / 1000, to: result.period.to / 1000 };
       const [tokens, solFile] = await Promise.all([bundle.tokens(), bundle.candles("sol")]);
       const sol = solPrice(unpackCandles(solFile));

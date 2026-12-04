@@ -7,15 +7,16 @@
 import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
-import { MINUTE_MAX_DAYS, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
-import { effectiveDepthUsd, fitPoolDepth, ledger, makeQuote, mergeNotes, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
+import { MINUTE_MAX_DAYS, planBasics, type CopyAsk, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
+import { copyTimeline, effectiveDepthUsd, fitPoolDepth, ledger, makeQuote, mergeNotes, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
 import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
-import { tokenDetail, tradesRange, type PoolAddress } from "../ingest/coingecko";
+import { tokenDetail, tradesRange, type PoolAddress, type WalletAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
 import { historyStart, MINUTE_HISTORY } from "../script/adapter";
 import { ScriptError } from "../script/error";
 import { engineHash } from "../../scripts/engine-hash";
+import { readText, resolveCopy } from "./copy";
 import type { ServerDeps } from "./deps";
 import {
   CONCURRENCY,
@@ -47,11 +48,10 @@ const WIDE_WINDOW_MS = 60 * 60_000;
 /** Figures that move, such as a reserve or a price, are read again once older than this. */
 const LIVE_MS = 10 * 60_000;
 
-export interface RunRequest {
-  readonly plan: Plan;
-  readonly defaulted: readonly Defaulted[];
-  readonly pool: PoolAddress;
-}
+/** A plan to run, or a wallet to copy, which the run reads into a copy plan before anything else. */
+export type RunRequest =
+  | { readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly pool: PoolAddress }
+  | { readonly copy: CopyAsk & { readonly wallet: WalletAddress }; readonly pool: PoolAddress };
 
 const ENGINE = engineHash();
 const count = (n: number) => n.toLocaleString("en-US");
@@ -126,10 +126,21 @@ export async function runPlan(deps: ServerDeps, request: RunRequest, onProgress:
   }
 }
 
+/** The plan a request names. A copy reads the wallet first; a string says why it has nothing to copy. */
+async function planOf(api: CoinGeckoGet, request: RunRequest, nowMs: number): Promise<{ readonly plan: Plan; readonly defaulted: readonly Defaulted[] } | string> {
+  if ("plan" in request) return request;
+  const copy = must(await resolveCopy(api, request.copy, nowMs), "the wallet's trades");
+  return typeof copy === "string" ? copy : { plan: { kind: "copy", copy }, defaulted: [] };
+}
+
 async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: Omit<Progress, "type">) => void, signal?: AbortSignal): Promise<RunOutcome> {
-  const { plan, defaulted, pool } = request;
-  const { token: named, size, period } = plan.kind === "rule" ? plan.strategy : plan.script;
+  const { pool } = request;
   const nowMs = deps.now();
+  const planned = await planOf(api, request, nowMs);
+  if (typeof planned === "string") return fail("no_data", planned);
+  const { plan, defaulted } = planned;
+  if (plan.kind === "copy") emit({ step: "wallet", text: readText(plan.copy.wallet, plan.copy.read, day.format) });
+  const { token: named, size, period } = planBasics(plan);
   // Creation, fee and name never change, so any stored answer resolves the period and finds a stored run for free.
   const known = await poolDetail(api, { pool });
   if (known.kind === "error") {
@@ -138,7 +149,8 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const createdAt = known.data.info.createdAt ?? 0;
   const span = resolvePeriod(period, createdAt, nowMs);
   if (span === null) return fail("no_data", "The period ends before the pool was created, so there is nothing to run on.");
-  const byMinute = plan.kind === "script" && plan.script.timeframe === "minute";
+  // A copy fills at the next minute's open when the period is short enough for minute candles, as a minute program does.
+  const byMinute = plan.kind === "script" ? plan.script.timeframe === "minute" : plan.kind === "copy" && span.to - span.from <= MINUTE_MAX_DAYS * DAY;
   if (byMinute && span.to - span.from > MINUTE_MAX_DAYS * DAY) {
     const days = Math.round(((span.to - span.from) / DAY) * 10) / 10;
     return fail("invalid_strategy", `A minute program runs over at most ${MINUTE_MAX_DAYS} days, and this period is ${days} days. Shorten the period, or run on hourly bars.`);
@@ -181,7 +193,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const hourly = await poolCandles(api, pool, "hour", loadFrom, span.to);
   const candles: Candle[] = hourly.filter((c) => c[0] >= span.from && c[0] < span.to);
   if (candles.length === 0) return fail("no_data", `CoinGecko has no ${info.symbol} candles for ${poolInfo.name} in that period.`);
-  const minutes = byMinute ? await poolCandles(api, pool, "minute", Math.max(created, span.from - MINUTE_HISTORY * 60), span.to) : null;
+  const minutes = byMinute ? await poolCandles(api, pool, "minute", Math.max(created, plan.kind === "script" ? span.from - MINUTE_HISTORY * 60 : span.from), span.to) : null;
   const loaded = minutes === null ? plural(candles.length, "hourly candle") : `${plural(minutes.filter((c) => c[0] >= span.from).length, "minute candle")} and ${count(candles.length)} hourly`;
   emit({
     step: "candles",
@@ -198,11 +210,13 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const decide: (market: Market) => Timeline | Promise<Timeline> =
     plan.kind === "rule"
       ? (m) => timeline(plan.strategy, m, spend)
-      : defaultScriptPool().timelineFn(
-          plan.script.source,
-          { minutes, spend: spendSpec, template: plan.script.template !== undefined },
-          signal === undefined ? {} : { signal },
-        );
+      : plan.kind === "copy"
+        ? (m) => copyTimeline(plan.copy.actions, m)
+        : defaultScriptPool().timelineFn(
+            plan.script.source,
+            { minutes, spend: spendSpec, template: plan.script.template !== undefined },
+            signal === undefined ? {} : { signal },
+          );
   const sim = await simulate(api, pool, decide, { from: span.from, to: span.to, hourly, supply, ...(minutes === null ? {} : { minutes }) });
   const zoomed = minutes === null ? sim.zoomed.minute : sim.zoomed.second;
   emit({

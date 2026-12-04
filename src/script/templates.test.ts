@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Fill, RunResult } from "../core/result";
-import { PlanSchema, ScriptSchema, type Plan } from "../core/strategy";
+import { PlanSchema, planBasics, ScriptSchema, type Plan } from "../core/strategy";
 import { parseStrategy } from "../parse";
 import { createDemoSource } from "../../web/src/data/demo/index";
 import { memoryStore } from "../../web/src/data/demo/store";
@@ -11,7 +11,7 @@ const AS_OF = new Date("2026-12-02T04:00:00Z");
 const demo = createDemoSource({ store: memoryStore(), paceMs: 0 });
 
 async function run(plan: Plan): Promise<RunResult> {
-  const token = plan.kind === "rule" ? plan.strategy.token : plan.script.token;
+  const token = planBasics(plan).token;
   const pool = (await demo.searchTokens(token))[0]?.pool.address;
   if (pool === undefined) throw new Error(`${token} is not bundled`);
   const outcome = await demo.run({ plan, defaulted: [], pool }, () => undefined);

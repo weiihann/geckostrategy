@@ -33,7 +33,7 @@ const TokenInfoSchema: z.ZodType<TokenInfo> = z.object({
   pool: PoolInfoSchema,
 });
 
-export const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal"]);
+export const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal", "copy"]);
 
 const ImpactSchema: z.ZodType<ImpactMethod> = z.discriminatedUnion("method", [
   z.object({ method: z.literal("pool_trades"), trades: num }),

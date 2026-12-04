@@ -179,11 +179,93 @@ export type Script = z.infer<typeof ScriptSchema>;
 /** The longest period a minute program may cover, and the default period for one that names none. */
 export const MINUTE_MAX_DAYS = 14;
 
+const base58 = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+
+/** The widest copy window: CoinGecko answers a wallet's trades over at most 30 days. */
+export const COPY_MAX_DAYS = 30;
+
+/** Whole UTC days, both ends included, at most `COPY_MAX_DAYS` of them. */
+export const CopyWindowSchema = z
+  .strictObject({ from: z.iso.date(), to: z.iso.date() })
+  .refine((w) => {
+    const days = (Date.parse(w.to) - Date.parse(w.from)) / 86_400_000 + 1;
+    return days >= 1 && days <= COPY_MAX_DAYS;
+  }, `A copy window runs from one day to ${COPY_MAX_DAYS} days, oldest first.`);
+export type CopyWindow = z.infer<typeof CopyWindowSchema>;
+
+/** What a copy link carries: the wallet, the window and the copied token's mint. */
+export const CopyAskSchema = z.strictObject({ wallet: base58, window: CopyWindowSchema, token: base58 });
+export type CopyAsk = z.infer<typeof CopyAskSchema>;
+
+/** One swap of the wallet, as the copy repeats it. A buy spends this share of the cash, a sell this share of the position. */
+export const CopyActionSchema = z.strictObject({
+  /** Unix ms of the wallet's swap. */
+  ts: z.number().int().nonnegative(),
+  side: z.enum(["buy", "sell"]),
+  /** All cash or the whole position in this version. */
+  shareOfCashOrPosition: z.literal(1),
+});
+export type CopyAction = z.infer<typeof CopyActionSchema>;
+
+/** What reading the wallet found for the copied token. */
+export const CopyReadSchema = z.strictObject({
+  /** Swaps of the token against SOL, USDC or USDT. Each became an action. */
+  copied: z.number().int().nonnegative(),
+  /** Swaps of the token against another token. */
+  skippedPairs: z.number().int().nonnegative(),
+  /** Swaps of the token on the pump.fun bonding curve, which has no candles to fill on. */
+  skippedCurve: z.number().int().nonnegative(),
+  /** Unix ms of the first and last swap of any token read. Null when the window held none. */
+  first: z.number().nullable(),
+  last: z.number().nullable(),
+  /** The call cap stopped the read, so swaps after `last` were left out. */
+  cut: z.boolean(),
+});
+export type CopyRead = z.infer<typeof CopyReadSchema>;
+
+/** The most actions one copy carries. A wallet that swaps more in a window is cut by the read cap first. */
+export const MAX_COPY_ACTIONS = 4_000;
+
+export const CopyPlanSchema = CopyAskSchema.extend({
+  read: CopyReadSchema,
+  actions: z.array(CopyActionSchema).max(MAX_COPY_ACTIONS),
+});
+export type CopyPlan = z.infer<typeof CopyPlanSchema>;
+
+/** The cash a copy starts with. */
+export const COPY_CASH: Size = { amount: 1000, currency: "USD" };
+
+/** Why a wallet has no copy: nothing it swapped in the window is a token a copy can follow. */
+export const NOTHING_TO_COPY = "This wallet's swaps in the window were between SOL, stablecoins or other tokens GeckoStrategy can't price. Nothing to copy.";
+
 export const PlanSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("rule"), strategy: StrategySchema }),
   z.strictObject({ kind: z.literal("script"), script: ScriptSchema }),
+  z.strictObject({ kind: z.literal("copy"), copy: CopyPlanSchema }),
 ]);
 export type Plan = z.infer<typeof PlanSchema>;
+
+/** The token a plan names, its size and its period. A copy names its token by mint and runs over its window. */
+export function planBasics(plan: Plan): { readonly token: string; readonly size: Size; readonly period: Period } {
+  switch (plan.kind) {
+    case "rule": return plan.strategy;
+    case "script": return plan.script;
+    case "copy": return { token: plan.copy.token, size: COPY_CASH, period: { type: "range", from: plan.copy.window.from, to: plan.copy.window.to } };
+  }
+}
+
+/** A copy's share address, `/?wallet=<address>&from=<day>&to=<day>&token=<mint>`. Opening it runs the copy again, or loads it when stored. */
+export function copyLink(ask: CopyAsk): string {
+  return `/?${new URLSearchParams({ wallet: ask.wallet, from: ask.window.from, to: ask.window.to, token: ask.token }).toString()}`;
+}
+
+/** The copy a query string names, or null when it names none or names it wrongly. */
+export function readCopyLink(search: string): CopyAsk | null {
+  const params = new URLSearchParams(search);
+  if (!params.has("wallet")) return null;
+  const ask = CopyAskSchema.safeParse({ wallet: params.get("wallet"), window: { from: params.get("from"), to: params.get("to") }, token: params.get("token") });
+  return ask.success ? ask.data : null;
+}
 
 const draftFields = {
   token: z.string().trim().min(1).max(64).nullable(),

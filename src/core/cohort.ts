@@ -8,11 +8,12 @@ import type { Candle, EndpointUsage, PoolInfo } from "./result";
 import type { Plan } from "./strategy";
 
 /** Why a plan cannot move to other tokens. */
-export type CohortRefusal = "fixed_prices" | "minute_bars";
+export type CohortRefusal = "fixed_prices" | "minute_bars" | "wallet_copy";
 
 export const COHORT_REFUSAL_TEXT: Record<CohortRefusal, string> = {
   fixed_prices: "This idea uses fixed prices, which belong to one token, so it cannot be tested on others.",
   minute_bars: "This idea runs on minute candles, which a check on other tokens does not load.",
+  wallet_copy: "A copy repeats one wallet's swaps of one token, so it cannot be tested on others.",
 };
 
 const absolute = (level: { readonly type: string }): boolean => level.type === "price" || level.type === "market_cap";
@@ -22,18 +23,26 @@ const absolute = (level: { readonly type: string }): boolean => level.type === "
  * price or a market-cap level belongs to the token it was read from.
  */
 export function cohortRefusal(plan: Plan): CohortRefusal | null {
-  if (plan.kind === "rule") {
-    const { entry, exits } = plan.strategy;
-    return absolute(entry) || exits.some(absolute) ? "fixed_prices" : null;
+  switch (plan.kind) {
+    case "rule": {
+      const { entry, exits } = plan.strategy;
+      return absolute(entry) || exits.some(absolute) ? "fixed_prices" : null;
+    }
+    case "script":
+      if (plan.script.timeframe === "minute") return "minute_bars";
+      return plan.script.template?.exits.some(absolute) ? "fixed_prices" : null;
+    case "copy":
+      return "wallet_copy";
   }
-  const { script } = plan;
-  if (script.timeframe === "minute") return "minute_bars";
-  return script.template?.exits.some(absolute) ? "fixed_prices" : null;
 }
 
-/** The plan as it runs on another token: the same rules, with the token's symbol in place of the trader's. */
+/** The plan as it runs on another token: the same rules, with the token's symbol in place of the trader's. A copy stays on its token. */
 export function planOn(plan: Plan, symbol: string): Plan {
-  return plan.kind === "rule" ? { ...plan, strategy: { ...plan.strategy, token: symbol } } : { ...plan, script: { ...plan.script, token: symbol } };
+  switch (plan.kind) {
+    case "rule": return { ...plan, strategy: { ...plan.strategy, token: symbol } };
+    case "script": return { ...plan, script: { ...plan.script, token: symbol } };
+    case "copy": return plan;
+  }
 }
 
 /** Where a token came from: the trader's own, a member of its CoinGecko category that still trades (`traded`), a pool with almost nothing in it today (`empty`), or the demo's bundle. */

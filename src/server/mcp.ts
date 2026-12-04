@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { RunResult } from "../core/result";
 import { pct, usdAmount } from "../core/format";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, type Cohort } from "../core/cohort";
-import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
+import { copyLink, DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, planBasics, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
 import { formatSingleWinnerNote, presentBaseline, SPLIT_BOUNDARY_NOTE } from "../engine";
 import { ATTRIBUTION, buildGuide } from "../script/guide";
 import { meter } from "../ingest/client";
@@ -34,6 +34,7 @@ const cents = (x: number) => Math.round(x * 100) / 100;
 
 /** The lab's reload address, built as web/src/labUrl.ts builds it. A rule run carries no sentence, so it has no link. */
 function link(result: RunResult, publicUrl: string): string | null {
+  if (result.plan.kind === "copy") return `${publicUrl}${copyLink(result.plan.copy)}`;
   if (result.plan.kind !== "script") return null;
   const say = result.plan.script.summary[0] ?? result.plan.script.token;
   return `${publicUrl}/?${new URLSearchParams({ run: result.id, say }).toString()}`;
@@ -44,7 +45,7 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
   const m = result.metrics;
   const fills = result.trades.flatMap((t) => [...t.buys, ...t.sells]).sort((a, b) => a.ts - b.ts);
   const pool = result.token.pool;
-  const size = result.plan.kind === "script" ? result.plan.script.size : result.plan.strategy.size;
+  const { size } = planBasics(result.plan);
   const baselineView = presentBaseline(result.baseline, result.trades.filter((t) => !t.open).length);
   return {
     run_id: result.id,

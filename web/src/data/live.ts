@@ -6,10 +6,10 @@ import { z } from "zod";
 import type { Progress } from "../../../src/core/api";
 import type { RunErrorCode, RunOutcome } from "../../../src/core/result";
 import type { Cohort } from "../../../src/core/cohort";
-import { encodeParam } from "../../../src/core/strategy";
+import { encodeParam, type CopyAsk } from "../../../src/core/strategy";
 import { EXAMPLES } from "../../../src/parse";
 import type { DataSource } from "./source";
-import { CohortResponseSchema, PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WhatIfResponseSchema } from "./wire";
+import { CohortResponseSchema, PreviewSchema, RunEventSchema, RunResultSchema, ScriptSavedSchema, TokensSchema, WalletLookupSchema, WhatIfResponseSchema } from "./wire";
 
 /** Opens an event stream and returns its close. A seam, so tests feed events without a server. */
 export type OpenStream = (url: string, on: { readonly message: (data: string) => void; readonly error: () => void }) => () => void;
@@ -86,14 +86,18 @@ export function followStream<O>(
 }
 
 export function createLiveSource(options: LiveSourceOptions): DataSource {
-  const getJson = async <T>(url: string, schema: z.ZodType<T>): Promise<T> => {
-    const response = await options.fetch(url);
+  const getJson = async <T>(url: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> => {
+    const response = await options.fetch(url, signal === undefined ? undefined : { signal });
     if (!response.ok) throw new Error(await refusalText(response, url));
     const parsed = schema.safeParse(await response.json());
     if (!parsed.success) throw new Error("The server sent data this page could not read.");
     return parsed.data;
   };
   const query = (params: Record<string, string>) => new URLSearchParams(params).toString();
+  const failed = (code: RunErrorCode, message: string): RunOutcome => ({ ok: false, error: { code, message } });
+  const stream = (url: string, onProgress: (progress: Progress) => void, signal?: AbortSignal) =>
+    followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message), signal);
+  const copyUrl = (ask: CopyAsk, pool: string) => `/api/run?${query({ wallet: ask.wallet, from: ask.window.from, to: ask.window.to, token: ask.token, pool })}`;
 
   return {
     kind: "live",
@@ -105,12 +109,10 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       return (await getJson(`/api/preview?${query({ pool, period: encodeParam(period) })}`, PreviewSchema)).candles;
     },
     async run({ plan, defaulted, pool }, onProgress, signal) {
-      const failed = (code: RunErrorCode, message: string): RunOutcome => ({ ok: false, error: { code, message } });
       const d = defaulted.join(",");
-      if (plan.kind === "rule") {
-        const url = `/api/run?${query({ s: encodeParam(plan.strategy), d, pool })}`;
-        return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message), signal);
-      }
+      if (plan.kind === "rule") return stream(`/api/run?${query({ s: encodeParam(plan.strategy), d, pool })}`, onProgress, signal);
+      // A copy reads its wallet again on the server, which answers from its cache.
+      if (plan.kind === "copy") return stream(copyUrl(plan.copy, pool), onProgress, signal);
       // The server runs a script it holds, so the script goes up first and the run names it by id.
       const posted = await options
         .fetch("/api/scripts", {
@@ -128,8 +130,13 @@ export function createLiveSource(options: LiveSourceOptions): DataSource {
       }
       const saved = ScriptSavedSchema.safeParse(await posted.json().catch(() => undefined));
       if (!saved.success) return failed("upstream", "The server sent a script id this page could not read.");
-      const url = `/api/run?${query({ script: saved.data.id, d, pool })}`;
-      return followStream<RunOutcome>(options.openStream, url, RunEventSchema, onProgress, (message) => failed("upstream", message), signal);
+      return stream(`/api/run?${query({ script: saved.data.id, d, pool })}`, onProgress, signal);
+    },
+    async lookupWallet(wallet, window, signal) {
+      return getJson(`/api/wallet?${query({ address: wallet, from: window.from, to: window.to })}`, WalletLookupSchema, signal);
+    },
+    copy(ask, pool, onProgress, signal) {
+      return stream(copyUrl(ask, pool), onProgress, signal);
     },
     async getRun(id) {
       const response = await options.fetch(`/api/runs/${encodeURIComponent(id)}`);

@@ -12,7 +12,7 @@ import { COHORT_BUDGET, type CohortResponse } from "../core/api";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortOrigin, type CohortRow, type CohortToken } from "../core/cohort";
 import { compactUsd, usdWholeAmount } from "../core/format";
 import type { Candle, PoolInfo, RunResult } from "../core/result";
-import type { Plan } from "../core/strategy";
+import { planBasics, type Plan } from "../core/strategy";
 import { fitPoolDepth, makeQuote, sizeUsd, timeline } from "../engine";
 import type { Market, QuoteFn, Timeline } from "../engine/api";
 import { BudgetError, meter, type CoinGeckoGet } from "../ingest/client";
@@ -284,7 +284,7 @@ async function test(s: Setting, m: Member): Promise<CohortRow> {
       ...(death === null ? {} : { end: { liquidityUsd: liquidityUsd ?? 0, fromMs: death } }),
     });
     // No plan that moves to other tokens reads a market cap, so none needs a supply.
-    const sim = await runOnHours(s.decide, { from: s.from, to: s.to, hourly, supply: null }, s.plan.kind === "rule" ? s.plan.strategy.size : s.plan.script.size, quote, s.solUsd);
+    const sim = await runOnHours(s.decide, { from: s.from, to: s.to, hourly, supply: null }, planBasics(s.plan).size, quote, s.solUsd);
     const { metrics, skips } = sim.books;
     const refusedBuy = skips.find((k) => k.side === "buy");
     // A pool that died before the plan's first buy is a token the idea never got into, not a pool too thin to test.
@@ -307,11 +307,11 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
   const run = storedRun(deps, id);
   if (run === null) return null;
   const { plan } = run;
-  if (cohortRefusal(plan) !== null) return { cohort: null };
+  if (plan.kind === "copy" || cohortRefusal(plan) !== null) return { cohort: null };
 
   const nowMs = deps.now();
   const api = meter(deps.api, COHORT_BUDGET, signal === undefined ? {} : { signal });
-  const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
+  const { size } = planBasics(plan);
   const from = run.period.from / 1000;
   const to = run.period.to / 1000;
   const { list, category, kind, empty } = await candidates(api, run, nowMs);

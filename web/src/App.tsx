@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Code2, PanelLeft, X } from "lucide-react";
+import { Code2, PanelLeft, Wallet, X } from "lucide-react";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, planOn, type CohortRow } from "../../src/core/cohort";
 import type { RunError, RunResult, TokenCandidate } from "../../src/core/result";
-import type { Defaulted, Script } from "../../src/core/strategy";
+import { copyLink, readCopyLink, type CopyAsk, type Defaulted, type Script } from "../../src/core/strategy";
 import { parseStrategy, setValue } from "../../src/parse";
 import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
 import type { DataSource } from "./data/source";
 import { phaseOf, routeOf, useLab, type Phase, type Tested } from "./useLab";
-import { labUrl, readLabUrl, restoreLabUrl } from "./labUrl";
+import { fallbackSentenceOf, labUrl, readLabUrl, restoreLabUrl } from "./labUrl";
 import { addHistoryEntry, deleteHistoryEntry, entryFromResult, readHistory, type HistoryEntry } from "./history";
 import { useResource, type Resource } from "./useResource";
 import { useDebounced } from "./useDebounced";
@@ -30,6 +30,7 @@ import { JupiterDrawer } from "./components/JupiterDrawer";
 import { WalletButton } from "./components/WalletButton";
 import { EditorPane } from "./components/EditorPane";
 import { SageDisclosure, SageNoMatch, SageStreamCard, type SageStage } from "./components/SagePanel";
+import { CopyCard, CopyForm } from "./components/Copy";
 
 const PLACEHOLDER = "What trading idea should we test?";
 const SAGE_PLACEHOLDER = "Describe any strategy in plain language...";
@@ -138,8 +139,8 @@ function ProblemStage({ error, onRetry, onBack }: { error: RunError; onRetry: ()
   );
 }
 
-/** What the page shows: the lab, or the code editor on a draft. `problem` is the failure its last run came back with. */
-type Front = { readonly kind: "lab" } | { readonly kind: "editor"; readonly draft: EditorDraft; readonly problem: ScriptPlace | null };
+/** What the page shows: the lab, the code editor on a draft, or the copy form. `problem` is the failure the draft's last run came back with. */
+type Front = { readonly kind: "lab" } | { readonly kind: "editor"; readonly draft: EditorDraft; readonly problem: ScriptPlace | null } | { readonly kind: "copy" };
 
 interface Props {
   readonly source: DataSource;
@@ -150,6 +151,9 @@ interface Props {
 
 export function App({ source, restored, missingRunId = null, initialSearch = "" }: Props) {
   const initialLink = useMemo(() => (restored === null && initialSearch !== "" ? readLabUrl(initialSearch) : null), [restored, initialSearch]);
+  const initialCopy = useMemo(() => (restored === null && initialSearch !== "" ? readCopyLink(initialSearch) : null), [restored, initialSearch]);
+  /** The copy in flight, which the left card shows until its result arrives. */
+  const [copying, setCopying] = useState<CopyAsk | null>(initialCopy);
   const [entries, setEntries] = useState<readonly HistoryEntry[]>(() => readHistory(source.kind));
   const [notice, setNotice] = useState<string | null>(missingRunId ? MISSING_NOTICE : null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => readSidebarPref(entries.length > 0));
@@ -189,8 +193,9 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
       setOpeningId(null);
       setRestoring(false);
       setReplayState((s) => ({ origin: "fresh", seq: s.seq + 1 }));
-      setEntries(addHistoryEntry(source.kind, entryFromResult(tested.text, tested.result)));
-      const url = labUrl(tested.result.id, tested.text);
+      // A copy has no sentence: its history line names the wallet and its link carries the wallet and window.
+      setEntries(addHistoryEntry(source.kind, entryFromResult(tested.text || fallbackSentenceOf(tested.result), tested.result)));
+      const url = tested.result.plan.kind === "copy" ? copyLink(tested.result.plan.copy) : labUrl(tested.result.id, tested.text);
       if (`${location.pathname}${location.search}` !== url) history.pushState(null, "", url);
     },
     [source.kind],
@@ -336,8 +341,27 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
     [lab],
   );
 
+  const startCopy = useCallback(
+    (ask: CopyAsk) => {
+      openToken.current += 1;
+      setOpeningId(null);
+      setNotice(null);
+      setDrawer(false);
+      setFront({ kind: "lab" });
+      setCopying(ask);
+      void lab.runCopy(ask);
+    },
+    [lab],
+  );
+
   const reopenFromSearch = useCallback(
     async (search: string, mode: "push" | "pop") => {
+      const copy = readCopyLink(search);
+      if (copy !== null) {
+        setRestoring(false);
+        startCopy(copy);
+        return;
+      }
       const link = readLabUrl(search);
       setFront({ kind: "lab" });
       if (!link) {
@@ -374,16 +398,22 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
         }
       }
     },
-    [source, lab],
+    [source, lab, startCopy],
   );
 
   const initialStarted = useRef(false);
   useEffect(() => {
-    if (initialStarted.current || initialLink === null) return;
+    if (initialStarted.current) return;
+    if (initialCopy !== null) {
+      initialStarted.current = true;
+      startCopy(initialCopy);
+      return;
+    }
+    if (initialLink === null) return;
     initialStarted.current = true;
     if (initialLink.sentence !== "") lab.setText(initialLink.sentence);
     void reopenFromSearch(initialSearch, "pop");
-  }, [initialLink, initialSearch, lab, reopenFromSearch]);
+  }, [initialCopy, initialLink, initialSearch, lab, reopenFromSearch, startCopy]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -491,6 +521,15 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const cardHint: ReactNode = skipped.length > 0 ? (
     <p className="skipped">Skipped {skipped.map((w) => `"${w}"`).join(", ")}.</p>
   ) : null;
+  /** The copy the left card shows: the one in flight, or the finished one while the composer is still empty under it. */
+  const copyShown: { readonly ask: CopyAsk; readonly result: RunResult | null } | null =
+    phase === "result"
+      ? lab.current !== null && lab.current.result.plan.kind === "copy" && lab.text === lab.current.text
+        ? { ask: lab.current.result.plan.copy, result: lab.current.result }
+        : null
+      : lab.text === "" && copying !== null && phase !== "home"
+        ? { ask: copying, result: null }
+        : null;
 
   const onEditValue = useCallback(
     (path: string, value: string) => {
@@ -635,6 +674,9 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                   <button type="button" className="home-link" onClick={writeCode} onPointerEnter={() => void import("./editor/lazy")}>
                     <Code2 size={14} aria-hidden="true" />Write code
                   </button>
+                  <button type="button" className="home-link" onClick={() => setFront({ kind: "copy" })}>
+                    <Wallet size={14} aria-hidden="true" />Copy a wallet
+                  </button>
                   <ConnectAgent />
                 </div>
               </div>
@@ -646,6 +688,8 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
               <div className="left">
                 {restoring && lab.current === null ? (
                   <StrategyCardSkeleton />
+                ) : copyShown !== null ? (
+                  <CopyCard ask={copyShown.ask} result={copyShown.result} compact={phase === "result"} />
                 ) : shown ? (
                   <ScriptCard
                     shown={shown}
@@ -726,6 +770,11 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                   />
                 )}
               </div>
+            </div>
+          )}
+          {front.kind === "copy" && (
+            <div className="copy-front">
+              <CopyForm source={source} now={lab.now} onRun={startCopy} onBack={() => setFront({ kind: "lab" })} />
             </div>
           )}
           {front.kind === "editor" && (

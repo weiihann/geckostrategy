@@ -3,10 +3,10 @@
  * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
-import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
+import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WalletLookup, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
 import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
 import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, SplitWindow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
-import { PlanSchema } from "../../../src/core/strategy";
+import { CopyWindowSchema, PlanSchema } from "../../../src/core/strategy";
 
 const num = z.number();
 const nullableNum = z.number().nullable();
@@ -45,7 +45,7 @@ const CandidateSchema: z.ZodType<TokenCandidate> = z.object({
   pool: PoolSchema,
 });
 
-const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal"]);
+const FillReasonSchema = z.enum(["entry", "schedule", "take_profit", "stop", "trailing_stop", "time", "period_end", "signal", "copy"]);
 
 const FillSchema: z.ZodType<Fill> = z.object({
   side: z.enum(["buy", "sell"]),
@@ -149,7 +149,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
 
 const ProgressSchema: z.ZodType<Progress> = z.object({
   type: z.literal("progress"),
-  step: z.enum(["token", "candles", "zoom", "costs", "simulate"]),
+  step: z.enum(["wallet", "token", "candles", "zoom", "costs", "simulate"]),
   text: z.string(),
   done: num.exactOptional(),
   total: num.exactOptional(),
@@ -158,6 +158,27 @@ const ProgressSchema: z.ZodType<Progress> = z.object({
 export const TokensSchema: z.ZodType<TokensResponse> = z.object({ candidates: z.array(CandidateSchema) });
 export const PreviewSchema: z.ZodType<PreviewResponse> = z.object({ candles: z.array(CandleSchema) });
 export const ScriptSavedSchema: z.ZodType<ScriptSaved> = z.object({ id: z.string().min(1) });
+
+export const WalletLookupSchema: z.ZodType<WalletLookup> = z.object({
+  wallet: z.string(),
+  window: CopyWindowSchema,
+  first: nullableNum,
+  last: nullableNum,
+  cut: z.boolean(),
+  transactions: num,
+  tokens: z.array(
+    z.object({
+      address: z.string(),
+      symbol: z.string(),
+      name: z.string(),
+      image: z.string().nullable(),
+      volumeUsd: num,
+      copied: num,
+      skippedPairs: num,
+      skippedCurve: num,
+    }),
+  ),
+});
 
 export const RunEventSchema: z.ZodType<RunEvent> = z.union([
   ProgressSchema,

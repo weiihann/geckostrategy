@@ -3,16 +3,18 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import type { CohortResponse, Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WhatIfResponse } from "../core/api";
+import type { CohortResponse, Health, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, WalletLookup, WhatIfResponse } from "../core/api";
 import type { RunOutcome } from "../core/result";
-import { decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
-import { BudgetError, CancelledError } from "../ingest/client";
-import { poolAddress } from "../ingest/coingecko";
+import { CopyAskSchema, CopyWindowSchema, decodeParam, PeriodSchema, ScriptSchema, StrategySchema, type Plan } from "../core/strategy";
+import { BudgetError, CancelledError, meter } from "../ingest/client";
+import { poolAddress, walletAddress } from "../ingest/coingecko";
 import { log } from "../ingest/log";
 import { engineHash } from "../../scripts/engine-hash";
 import type { ServerDeps } from "./deps";
 import { clientLimits, DEFAULT_LIMITS, type LimitOptions } from "./limits";
-import { previewCandles, runPlan, scriptId } from "./run";
+import { previewCandles, runPlan, scriptId, type RunRequest } from "./run";
+import { lookupWallet, WALLET_CALL_CAP } from "./copy";
+import { must } from "./market";
 import { DefaultedSchema } from "./schemas";
 import { HELD_SCRIPTS, heldScripts, type HeldOptions } from "./store";
 import { searchTokens } from "./tokens";
@@ -133,6 +135,17 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
     return c.json({ candles: await previewCandles(scoped(ip), pool.data, period) } satisfies PreviewResponse);
   });
 
+  app.get("/api/wallet", async (c) => {
+    const wallet = walletAddress.safeParse(c.req.query("address") ?? "");
+    const window = CopyWindowSchema.safeParse({ from: c.req.query("from"), to: c.req.query("to") });
+    if (!wallet.success) return c.json({ error: "That isn't a Solana wallet address." }, 400);
+    if (!window.success) return c.json({ error: window.error.issues[0]?.message ?? "from and to must be dates." }, 400);
+    const ip = ipOf(c);
+    const spent = limits.spent(ip);
+    if (spent !== null) return tooMany(c, spent);
+    const api = meter(scoped(ip).api, WALLET_CALL_CAP, { signal: c.req.raw.signal });
+    return c.json(must(await lookupWallet(api, wallet.data, window.data, deps.now()), "the wallet's trades") satisfies WalletLookup);
+  });
   app.post(
     "/api/scripts",
     async (c, next) => {
@@ -153,6 +166,25 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
       return c.json({ id } satisfies ScriptSaved);
     },
   );
+
+  /** What a run link names: a rule in `s`, a posted script's id in `script`, or a wallet to copy in `wallet`. */
+  const requestOf = (c: AppContext): RunRequest | RunOutcome => {
+    const invalid = (message: string): RunOutcome => ({ ok: false, error: { code: "invalid_strategy", message } });
+    const pool = poolAddress.safeParse(c.req.query("pool") ?? "");
+    const noPool: RunOutcome = { ok: false, error: { code: "token_not_found", message: "pool must be a Solana pool address." } };
+    const address = c.req.query("wallet");
+    if (address !== undefined) {
+      const ask = CopyAskSchema.safeParse({ wallet: address, window: { from: c.req.query("from"), to: c.req.query("to") }, token: c.req.query("token") });
+      const wallet = walletAddress.safeParse(address);
+      if (!ask.success || !wallet.success) return invalid("The link needs a wallet address, a window of at most 30 days and a token mint.");
+      return pool.success ? { copy: { ...ask.data, wallet: wallet.data }, pool: pool.data } : noPool;
+    }
+    const plan = planOf(c);
+    if ("ok" in plan) return plan;
+    const defaulted = DefaultedSchema.array().safeParse((c.req.query("d") ?? "").split(",").filter((x) => x !== ""));
+    if (!defaulted.success) return invalid("The defaults in the link are not valid.");
+    return pool.success ? { plan, defaulted: defaulted.data, pool: pool.data } : noPool;
+  };
 
   /** The plan a run link names: a rule in `s`, or a posted script's id in `script`. */
   const planOf = (c: AppContext): Plan | RunOutcome => {
@@ -180,13 +212,9 @@ export function createApp(deps: ServerDeps, options: AppOptions): Hono<{ Binding
       }));
     }
     return streamRun(c, heartbeatMs, slot.release, async (onProgress, signal) => {
-      const plan = planOf(c);
-      const defaulted = DefaultedSchema.array().safeParse((c.req.query("d") ?? "").split(",").filter((x) => x !== ""));
-      const pool = poolAddress.safeParse(c.req.query("pool") ?? "");
-      if ("ok" in plan) return { type: "outcome", outcome: plan };
-      if (!defaulted.success) return { type: "outcome", outcome: { ok: false, error: { code: "invalid_strategy", message: "The defaults in the link are not valid." } } };
-      if (!pool.success) return { type: "outcome", outcome: { ok: false, error: { code: "token_not_found", message: "pool must be a Solana pool address." } } };
-      return { type: "outcome", outcome: await runPlan(scoped(ip), { plan, defaulted: defaulted.data, pool: pool.data }, onProgress, signal) };
+      const request = requestOf(c);
+      if ("ok" in request) return { type: "outcome", outcome: request };
+      return { type: "outcome", outcome: await runPlan(scoped(ip), request, onProgress, signal) };
     });
   });
 

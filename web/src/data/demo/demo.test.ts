@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../../../../src/core/api";
 import type { Candle } from "../../../../src/core/result";
-import { complete, type Script } from "../../../../src/core/strategy";
+import { complete, planBasics, type Script } from "../../../../src/core/strategy";
 import { completePlan } from "../../../../src/script/templates";
 import { parseStrategy } from "../../../../src/parse";
 import { EXAMPLE_SCRIPTS } from "../../../../src/script/examples";
@@ -162,7 +162,7 @@ async function runIdea(text: string, demo: DataSource) {
   const parsed = parseStrategy(text, { now: NOW });
   const done = completePlan(parsed.draft, parsed.assumed);
   if (!done.ok) throw new Error(`${text} does not complete`);
-  const name = done.plan.kind === "rule" ? done.plan.strategy.token : done.plan.script.token;
+  const name = planBasics(done.plan).token;
   const [token] = await demo.searchTokens(name);
   if (!token) throw new Error(`No bundled token for ${name}`);
   const outcome = await demo.run({ plan: done.plan, defaulted: done.defaulted, pool: token.pool.address }, () => {});

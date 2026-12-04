@@ -42,6 +42,7 @@ export function positionAt(result: RunResult, ts: number): string {
   const started = result.trades.filter((t) => (t.buys[0]?.ts ?? Infinity) <= ts);
   if (started.length === 0) {
     if (result.plan.kind === "script") return "Waiting for the script's first buy";
+    if (result.plan.kind === "copy") return "Waiting for the wallet's next buy";
     const e = result.plan.strategy.entry;
     if (e.type === "price") return `Waiting for ${dollars(e.usd)}`;
     return "Waiting for the entry";
@@ -73,7 +74,7 @@ interface MovingLevel {
  * high comes from the hourly candles the stage draws, so it steps up at the close of each candle that set a new high.
  */
 function movingLevelsOf(result: RunResult, s: Series): MovingLevel[] {
-  if (result.plan.kind === "script") return [];
+  if (result.plan.kind !== "rule") return [];
   const endOf = (tr: RunResult["trades"][number]) => (tr.open ? result.period.to : (tr.sells[tr.sells.length - 1]?.ts ?? result.period.to));
   const fromEntry = (factor: number) =>
     result.trades.map((tr): Steps => {
@@ -167,7 +168,7 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay, baselin
   const facts = useMemo(() => runFacts(result), [result]);
   const markers = useMemo(() => markersOf(result), [result]);
   const levels = useMemo(() => {
-    if (result.plan.kind === "script") return [];
+    if (result.plan.kind !== "rule") return [];
     const strategy = result.plan.strategy;
     const firstBuy = result.trades[0]?.buys[0]?.marketPrice ?? null;
     const supply = result.token.supply.circulating ?? result.token.supply.total;
@@ -316,7 +317,7 @@ export function ReplayStage({ result, t, playing, onScrub, onTogglePlay, baselin
         </svg>
         <div className="cap">
           <span>
-            {dateLong(from)} to {dateLong(to)} · {(result.plan.kind === "script" ? result.plan.script.template?.repeat ?? "script" : result.plan.strategy.repeat).replace("every_time", "every time")}
+            {dateLong(from)} to {dateLong(to)} · {(result.plan.kind === "script" ? result.plan.script.template?.repeat ?? "script" : result.plan.kind === "copy" ? "copy" : result.plan.strategy.repeat).replace("every_time", "every time")}
             {outOfRange.length > 0 && <span className="dim"> · Off the chart: {outOfRange.map((l) => l.label).join(", ")}</span>}
             {narrow && (inRange.length > 0 || moving.length > 0) && (
               <span className="lvkeys">

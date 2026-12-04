@@ -1,7 +1,7 @@
-import type { Progress, WhatIf } from "../../../src/core/api";
+import type { Progress, WalletLookup, WhatIf } from "../../../src/core/api";
 import type { Candle, RunOutcome, RunResult, TokenCandidate } from "../../../src/core/result";
 import type { Cohort } from "../../../src/core/cohort";
-import type { Defaulted, Period, Plan } from "../../../src/core/strategy";
+import type { CopyAsk, CopyWindow, Defaulted, Period, Plan } from "../../../src/core/strategy";
 
 /**
  * Where the web app gets tokens, prices and runs. The demo source runs the engine in the browser on CoinGecko candles
@@ -25,6 +25,10 @@ export interface DataSource {
   ): Promise<RunOutcome>;
   /** A run made earlier, so a reload of `/?run=<id>&say=<sentence>` reopens it. Null when unknown. */
   getRun(id: string): Promise<RunResult | null>;
+  /** What a wallet swapped in a window, and the tokens a copy could follow. The demo can't read wallets and throws. */
+  lookupWallet(wallet: string, window: CopyWindow, signal: AbortSignal): Promise<WalletLookup>;
+  /** Copies a wallet's swaps of one token on `pool`. The server reads the wallet into the plan the result carries. */
+  copy(ask: CopyAsk, pool: string, onProgress: (progress: Progress) => void, signal?: AbortSignal): Promise<RunOutcome>;
   /**
    * The what-if grid for a finished run and the sentence that made it. Null when the sentence has nothing to vary or
    * is not the run's. `signal` stops the work when the run is no longer shown.

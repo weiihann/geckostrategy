@@ -1,6 +1,6 @@
 import { WHATIF_BUDGET, type WhatIfResponse } from "../core/api";
-import type { Size } from "../core/strategy";
-import { makeQuote, sizeUsd, timeline } from "../engine";
+import { planBasics, type Size } from "../core/strategy";
+import { copyTimeline, makeQuote, sizeUsd, timeline } from "../engine";
 import type { QuoteFn } from "../engine/api";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
@@ -30,7 +30,7 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
   const entry = plan.kind === "rule" ? plan.strategy.entry : null;
   const lookback = entry?.type === "drop_from_high" ? entry.lookback_hours : entry?.type === "rise_within" ? entry.within_hours : 0;
   const hourly = await poolCandles(api, pool, "hour", Math.max(created, plan.kind === "script" ? historyStart(from) : from - Math.ceil(lookback) * HOUR), to);
-  const { size } = plan.kind === "rule" ? plan.strategy : plan.script;
+  const { size } = planBasics(plan);
   const sol = size.currency === "SOL" ? await solCandles(api, from, to) : null;
   const solUsd = sol === null ? () => Number.NaN : solPriceAt(sol);
   const spend = sizeUsd(size, solUsd);
@@ -43,6 +43,7 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
     if (!hourly.some((c) => c[0] >= winFrom && c[0] < winTo)) return null;
     const base = { from: winFrom, to: winTo, hourly, supply };
     if (p.kind === "rule") return (await runOnHours((m) => timeline(p.strategy, m, spend), base, size, quote, solUsd)).books.metrics;
+    if (p.kind === "copy") return (await runOnHours((m) => copyTimeline(p.copy.actions, m), base, size, quote, solUsd)).books.metrics;
     const decide = defaultScriptPool().timelineFn(
       p.script.source,
       { minutes: null, spend: spendSpec, template: p.script.template !== undefined },

@@ -244,13 +244,14 @@ export interface MeterOptions {
 }
 
 
-/** Replaces pool and token addresses in a CoinGecko path with `{pool}` / `{token}` placeholders. */
+/** Replaces pool, token and wallet addresses in a CoinGecko path with `{pool}` / `{token}` / `{wallet}` placeholders. */
 export function endpointTemplate(path: string): string {
   return path
   .replace(/\/pools\/multi\/[^/]+/g, "/pools/multi/{pools}")
   .replace(/\/pools\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/pools/{pool}")
     .replace(/\/tokens\/multi\/[^/]+/g, "/tokens/multi/{tokens}")
-    .replace(/\/tokens\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/tokens/{token}");
+    .replace(/\/tokens\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/tokens/{token}")
+    .replace(/\/wallets\/[1-9A-HJ-NP-Za-km-z]{32,44}/g, "/wallets/{wallet}");
 }
 /**
  * A view of the client that counts the credits one piece of work spends and refuses calls past `budget`. The process

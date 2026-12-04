@@ -127,7 +127,7 @@ function carried(x: Exit, entryUsd: number, supply: number | null): Carried | nu
 
 /** Null when no part of the plan can become a Jupiter order. */
 export function planJupiter(plan: Plan, ctx: PlanContext): JupiterPlan | null {
-  if (plan.kind === "script") return null;
+  if (plan.kind !== "rule") return null;
   const s = plan.strategy;
   const quoteMint = s.size.currency === "USD" ? USDC_MINT : SOL_MINT;
   if (ctx.mint !== undefined && ctx.mint !== null && ctx.mint === quoteMint) return null;
