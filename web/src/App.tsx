@@ -3,7 +3,7 @@ import { Code2, PanelLeft, Wallet, X } from "lucide-react";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, planOn, type CohortRow } from "../../src/core/cohort";
 import type { RunError, RunResult, TokenCandidate } from "../../src/core/result";
 import { copyLink, readCopyLink, type CopyAsk, type Defaulted, type Script } from "../../src/core/strategy";
-import { parseStrategy, setValue } from "../../src/parse";
+import { parseCopy, parseStrategy, setValue } from "../../src/parse";
 import { matchSagePrompt, type SageIdea } from "../../src/script/sage";
 import type { DataSource } from "./data/source";
 import { phaseOf, routeOf, useLab, type Phase, type Tested } from "./useLab";
@@ -140,7 +140,7 @@ function ProblemStage({ error, onRetry, onBack }: { error: RunError; onRetry: ()
 }
 
 /** What the page shows: the lab, the code editor on a draft, or the copy form. `problem` is the failure the draft's last run came back with. */
-type Front = { readonly kind: "lab" } | { readonly kind: "editor"; readonly draft: EditorDraft; readonly problem: ScriptPlace | null } | { readonly kind: "copy" };
+type Front = { readonly kind: "lab" } | { readonly kind: "editor"; readonly draft: EditorDraft; readonly problem: ScriptPlace | null } | { readonly kind: "copy"; readonly wallet: string | null };
 
 interface Props {
   readonly source: DataSource;
@@ -295,9 +295,11 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const pool = lab.pool;
   const canPlan = route.kind === "plan" && (home || pool !== null || candidates.status === "loading");
   const sageBusy = sageStage.kind === "thinking" || sageStage.kind === "writing";
-  const canRun = sageMode ? lab.text.trim() !== "" && !sageBusy : shown !== null || canPlan;
+  /** The wallet a "Copy <address>" idea names, or null for any other idea. */
+  const copyWallet = useMemo(() => (sageMode ? null : parseCopy(lab.text)), [sageMode, lab.text]);
+  const canRun = sageMode ? lab.text.trim() !== "" && !sageBusy : copyWallet !== null || shown !== null || canPlan;
   const askAgent =
-    !sageMode && shown === null && lab.text.trim() !== "" && route.kind === "wait" && (parsed.refusals.length > 0 || parsed.unread.length > 0);
+    !sageMode && copyWallet === null && shown === null && lab.text.trim() !== "" && route.kind === "wait" && (parsed.refusals.length > 0 || parsed.unread.length > 0);
 
   const runNow = useCallback(() => {
     if (sageMode) {
@@ -312,6 +314,10 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
       startSageIdea(matched, prompt);
       return;
     }
+    if (copyWallet !== null) {
+      setFront({ kind: "copy", wallet: copyWallet });
+      return;
+    }
     openToken.current += 1;
     setOpeningId(null);
     setNotice(null);
@@ -320,7 +326,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
       return;
     }
     if (route.kind === "plan") void lab.runSentence(lab.text, home ? null : pool);
-  }, [sageMode, clearSageTimers, startSageIdea, shown, route, lab, pool, home]);
+  }, [sageMode, clearSageTimers, startSageIdea, copyWallet, shown, route, lab, pool, home]);
 
   const landingChips = useMemo<readonly LandingChip[]>(
     () => [
@@ -651,36 +657,36 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
               }}
               onRun={runNow}
             />
-            {sageMode && (sageStage.kind === "thinking" || sageStage.kind === "writing") && (
-              <SageStreamCard stage={sageStage} />
-            )}
-            {sageMode && sageStage.kind === "nomatch" && (
-              <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />
-            )}
-            {sageMode && home && sageStage.kind === "idle" && (
-              <SageDisclosure onPick={(idea) => startSageIdea(idea, idea.prompt)} />
-            )}
-            {!sageMode && home && (
-              <div className="home-links">
-                <div className="home-chips" role="group" aria-label="Example rules">
-                  {landingChips.map((chip) => (
-                    <button key={chip.kind} type="button" className="home-chip" onClick={() => onPickChip(chip.sentence)}>
-                      <span className="home-chip-kind">{chip.kind}</span>
-                      <span className="home-chip-text">{chip.sentence.replace(/\.$/, "")}</span>
-                    </button>
-                  ))}
+            {home && (
+              <div className="hero-slot">
+                <div className="hero-slot-group" data-off={sageMode ? "true" : undefined} inert={sageMode ? true : undefined}>
+                  <div className="home-links">
+                    <div className="home-chips" role="group" aria-label="Example rules">
+                      {landingChips.map((chip) => (
+                        <button key={chip.kind} type="button" className="home-chip" onClick={() => onPickChip(chip.sentence)}>
+                          <span className="home-chip-kind">{chip.kind}</span>
+                          <span className="home-chip-text">{chip.sentence.replace(/\.$/, "")}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="home-actions">
+                      <button type="button" className="home-link" onClick={writeCode} onPointerEnter={() => void import("./editor/lazy")}>
+                        <Code2 size={14} aria-hidden="true" />Write code
+                      </button>
+                      <button type="button" className="home-link" onClick={() => setFront({ kind: "copy", wallet: null })}>
+                        <Wallet size={14} aria-hidden="true" />Copy a wallet
+                      </button>
+                      <ConnectAgent />
+                    </div>
+                  </div>
                 </div>
-                <div className="home-actions">
-                  <button type="button" className="home-link" onClick={writeCode} onPointerEnter={() => void import("./editor/lazy")}>
-                    <Code2 size={14} aria-hidden="true" />Write code
-                  </button>
-                  <button type="button" className="home-link" onClick={() => setFront({ kind: "copy" })}>
-                    <Wallet size={14} aria-hidden="true" />Copy a wallet
-                  </button>
-                  <ConnectAgent />
+                <div className="hero-slot-group" data-off={sageMode ? undefined : "true"} inert={sageMode ? undefined : true}>
+                  <SageDisclosure onPick={(idea) => startSageIdea(idea, idea.prompt)} />
                 </div>
               </div>
             )}
+            {sageMode && (sageStage.kind === "thinking" || sageStage.kind === "writing") && <SageStreamCard stage={sageStage} />}
+            {sageMode && sageStage.kind === "nomatch" && <SageNoMatch onPick={(idea) => startSageIdea(idea, idea.prompt)} />}
           </div>
           )}
           {front.kind === "lab" && !home && (
@@ -774,7 +780,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
           )}
           {front.kind === "copy" && (
             <div className="copy-front">
-              <CopyForm source={source} now={lab.now} onRun={startCopy} onBack={() => setFront({ kind: "lab" })} />
+              <CopyForm key={front.wallet ?? ""} source={source} now={lab.now} initialWallet={front.wallet} onRun={startCopy} onBack={() => setFront({ kind: "lab" })} />
             </div>
           )}
           {front.kind === "editor" && (

@@ -4,6 +4,7 @@ import type { WalletLookup } from "../../../src/core/api";
 import { compactUsd, shortId, usdWholeAmount } from "../../../src/core/format";
 import type { RunResult } from "../../../src/core/result";
 import { COPY_CASH, MINUTE_MAX_DAYS, NOTHING_TO_COPY, type CopyAsk, type CopyPlan, type CopyWindow } from "../../../src/core/strategy";
+import { isWalletAddress } from "../../../src/parse";
 import type { DataSource } from "../data/source";
 import { useDebounced } from "../useDebounced";
 import { dayShort, plural } from "../text";
@@ -11,7 +12,6 @@ import { Disc } from "./TokenBlock";
 
 const DAY_MS = 86_400_000;
 const PERIODS = [7, 14, 30] as const;
-const WALLET = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const BACKTEST = "This is a backtest. GeckoStrategy can't follow a wallet live.";
 const SIZING = `It starts with ${usdWholeAmount(COPY_CASH.amount)}. Each buy spends all the cash and each sell sells the whole position.`;
 
@@ -51,19 +51,21 @@ type Lookup =
 interface FormProps {
   readonly source: DataSource;
   readonly now: Date;
+  /** The wallet a "Copy <address>" idea named, already filled in. Null when the form opened from its link. */
+  readonly initialWallet: string | null;
   readonly onRun: (ask: CopyAsk) => void;
   readonly onBack: () => void;
 }
 
 /** One small form: the wallet, the period and the token, which defaults to the one the wallet traded most. */
-export function CopyForm({ source, now, onRun, onBack }: FormProps) {
-  const [wallet, setWallet] = useState("");
+export function CopyForm({ source, now, initialWallet, onRun, onBack }: FormProps) {
+  const [wallet, setWallet] = useState(initialWallet ?? "");
   const [days, setDays] = useState<number>(PERIODS[0]);
   const [picked, setPicked] = useState<string | null>(null);
   const [lookup, setLookup] = useState<Lookup>({ status: "idle" });
   const address = useDebounced(wallet.trim(), 300);
   const window = useMemo(() => windowOf(days, now), [days, now]);
-  const valid = WALLET.test(address);
+  const valid = isWalletAddress(address);
 
   useEffect(() => {
     if (!valid) {
@@ -103,7 +105,7 @@ export function CopyForm({ source, now, onRun, onBack }: FormProps) {
         autoFocus
         onChange={(e) => setWallet(e.target.value)}
       />
-      {typed !== "" && !WALLET.test(typed) && <p className="copy-status bad">That isn't a Solana wallet address.</p>}
+      {typed !== "" && !isWalletAddress(typed) && <p className="copy-status bad">That isn't a Solana wallet address.</p>}
       <div className="field-label copy-label">Period</div>
       <div className="copy-periods" role="group" aria-label="Period">
         {PERIODS.map((d) => (
