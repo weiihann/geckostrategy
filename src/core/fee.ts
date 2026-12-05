@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { PoolInfo } from "./result";
 
 /** One step of PumpSwap's schedule: the fee in basis points once the pool's market cap reaches `marketCap`, in its quote token. */
 export interface FeeTier {
@@ -89,4 +90,12 @@ export function feeText(fee: FeeFacts): string {
   const high = Math.max(...all);
   const amount = low === high ? `${feePercent(low)}%` : `${feePercent(low)}% to ${feePercent(high)}%`;
   return fee.source === DEFAULT_FEE_SOURCE ? `fee ${amount}, assumed` : `fee ${amount} from ${fee.source}`;
+}
+
+/**
+ * The fee the token card shows. A token search reads no fee, so once a run has priced a pool the card shows that run's
+ * fee, but only while that pool is the one selected: a trader who picks another pool must not see the old run's fee.
+ */
+export function feeShown(priced: PoolInfo | null | undefined, pool: PoolInfo): FeeFacts | null {
+  return priced != null && priced.address === pool.address ? priced.fee : pool.fee;
 }

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import type { TokenCandidate } from "../../../src/core/result";
-import { feeText, type FeeFacts } from "../../../src/core/fee";
+import type { PoolInfo, TokenCandidate } from "../../../src/core/result";
+import { feeShown, feeText } from "../../../src/core/fee";
 import { compactUsd, shortId } from "../../../src/core/format";
 import { parseStrategy } from "../../../src/parse";
 import { dollars } from "../text";
@@ -30,11 +30,14 @@ interface Props {
   readonly onPicker: (open: boolean) => void;
   /** Swaps in a token the source knows, for a token it doesn't. */
   readonly onSwap: (symbol: string) => void;
-  /** The fee the run on screen charged. A token search reads no fee, so once a run has, the card shows that one. */
-  readonly fee?: FeeFacts | null | undefined;
+  /**
+   * The pool the run on screen priced. A token search reads no fee, so the card shows this pool's fee, but only while
+   * this is the pool selected: a trader who picks another pool must not see the old run's fee against it.
+   */
+  readonly priced?: PoolInfo | null | undefined;
 }
 
-export function TokenBlock({ token, candidates, pool, pickerOpen, locked, examples, kind, now, fee, onPool, onPicker, onSwap }: Props): ReactNode {
+export function TokenBlock({ token, candidates, pool, pickerOpen, locked, examples, kind, now, priced, onPool, onPicker, onSwap }: Props): ReactNode {
   if (token === null) {
     return (
       <div className="tokrow question">
@@ -83,13 +86,14 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
   }
   const selected = list.find((k) => k.pool.address === pool) ?? list[0]!;
   const p = selected.pool;
+  const fee = feeShown(priced, p);
   return (
     <div className="tokwrap">
       <button type="button" className="tokrow" aria-haspopup="listbox" aria-expanded={pickerOpen} data-open={pickerOpen} onClick={() => onPicker(!pickerOpen)} disabled={locked}>
         <Disc image={selected.image} symbol={selected.symbol} size="lg" />
         <div className="ttext">
           <div className="tname">{selected.symbol} <span className="tk">{selected.name}</span></div>
-          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {(fee ?? p.fee) === null ? "fee read when the idea runs" : feeText(fee ?? p.fee!)}</div>
+          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {fee === null ? "fee read when the idea runs" : feeText(fee)}</div>
           <div className="tprice">
             {selected.priceUsd !== null && <b>{dollars(selected.priceUsd)}</b>}
             {shortId(selected.address) !== selected.address && <span className="tmint">{shortId(selected.address)}</span>}

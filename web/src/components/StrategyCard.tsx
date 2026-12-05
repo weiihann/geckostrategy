@@ -1,4 +1,4 @@
-import type { FeeFacts } from "../../../src/core/fee";
+import type { PoolInfo } from "../../../src/core/result";
 import { useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Blocks, Clock, HelpCircle } from "lucide-react";
 import type { CardLine, CardPart, ParseResult } from "../../../src/core/parse";
@@ -95,8 +95,8 @@ interface Props {
   readonly compact: boolean;
   readonly tested: boolean;
   readonly now: Date;
-  /** The fee the run on screen charged, for the token card to show in place of the search's unread one. */
-  readonly fee?: FeeFacts | null;
+  /** The pool the run on screen priced, whose fee the token card shows while that pool is the one selected. */
+  readonly priced?: PoolInfo | null | undefined;
   readonly onPool: (address: string) => void;
   readonly onPicker: (open: boolean) => void;
   readonly onEditValue: (path: string, value: string) => void;
@@ -106,7 +106,7 @@ interface Props {
   readonly onEdit: (() => void) | null;
 }
 
-export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, fee, onPool, onPicker, onEditValue, hint, program, onEdit }: Props) {
+export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, kind, compact, tested, now, priced, onPool, onPicker, onEditValue, hint, program, onEdit }: Props) {
   const draft = parsed.draft;
   const token = draft.token;
   // Defaults show before the sentence is finished, so a missing token or buy is filled in to compute them.
@@ -118,7 +118,7 @@ export function StrategyCard({ parsed, candidates, pool, pickerOpen, examples, k
     <section className={compact ? "card compact" : "card"} aria-label="What I'll test">
       <h2 className="eyebrow">{tested ? "What I tested" : compact ? "What I'll test next" : "What I'll test"}</h2>
       {program && <p className="origin example"><Blocks size={14} aria-hidden="true" />Built from your sentence</p>}
-      <TokenBlock token={token} candidates={candidates} pool={pool} pickerOpen={pickerOpen} locked={compact} examples={examples} kind={kind} now={now} fee={fee} onPool={onPool} onPicker={onPicker} onSwap={(sym) => onEditValue("/token", sym)} />
+      <TokenBlock token={token} candidates={candidates} pool={pool} pickerOpen={pickerOpen} locked={compact} examples={examples} kind={kind} now={now} priced={priced} onPool={onPool} onPicker={onPicker} onSwap={(sym) => onEditValue("/token", sym)} />
       <ol className="rules">
         {lines.map((line, i) => {
           if (line.role === "repeat" || line.role === "period") return null;
