@@ -705,6 +705,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     shown={shown}
                     candidates={candidates}
                     pool={pool}
+                    fee={shownResult?.token.pool.fee ?? null}
                     pickerOpen={lab.pickerOpen}
                     examples={source.examples}
                     kind={source.kind}
@@ -721,6 +722,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                     parsed={parsed}
                     candidates={candidates}
                     pool={pool}
+                    fee={shownResult?.token.pool.fee ?? null}
                     pickerOpen={lab.pickerOpen}
                     examples={source.examples}
                     kind={source.kind}

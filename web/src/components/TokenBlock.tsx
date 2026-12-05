@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { TokenCandidate } from "../../../src/core/result";
-import { feeText } from "../../../src/core/fee";
+import { feeText, type FeeFacts } from "../../../src/core/fee";
 import { compactUsd, shortId } from "../../../src/core/format";
 import { parseStrategy } from "../../../src/parse";
 import { dollars } from "../text";
@@ -30,9 +30,11 @@ interface Props {
   readonly onPicker: (open: boolean) => void;
   /** Swaps in a token the source knows, for a token it doesn't. */
   readonly onSwap: (symbol: string) => void;
+  /** The fee the run on screen charged. A token search reads no fee, so once a run has, the card shows that one. */
+  readonly fee?: FeeFacts | null | undefined;
 }
 
-export function TokenBlock({ token, candidates, pool, pickerOpen, locked, examples, kind, now, onPool, onPicker, onSwap }: Props): ReactNode {
+export function TokenBlock({ token, candidates, pool, pickerOpen, locked, examples, kind, now, fee, onPool, onPicker, onSwap }: Props): ReactNode {
   if (token === null) {
     return (
       <div className="tokrow question">
@@ -87,7 +89,7 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
         <Disc image={selected.image} symbol={selected.symbol} size="lg" />
         <div className="ttext">
           <div className="tname">{selected.symbol} <span className="tk">{selected.name}</span></div>
-          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {p.fee === null ? "fee read when the idea runs" : feeText(p.fee)}</div>
+          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {(fee ?? p.fee) === null ? "fee read when the idea runs" : feeText(fee ?? p.fee!)}</div>
           <div className="tprice">
             {selected.priceUsd !== null && <b>{dollars(selected.priceUsd)}</b>}
             {shortId(selected.address) !== selected.address && <span className="tmint">{shortId(selected.address)}</span>}
