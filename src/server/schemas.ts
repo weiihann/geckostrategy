@@ -18,7 +18,9 @@ export const CandleSchema: z.ZodType<Candle> = z.tuple([num, num, num, num, num,
 
 /**
  * A pool. A run stored before fees were read from Solana kept CoinGecko's `feeBps`, null when it listed none, and
- * charged the default fee then. Both read back as the fee that run charged.
+ * charged the default fee then. Both read back as the fee that run charged. A pool that has not been priced, such as
+ * a token search result, sends `fee: null`, and that stays null: the page says the fee is read when the idea runs,
+ * where the default would wrongly say it is assumed.
  */
 export const PoolInfoSchema: z.ZodType<PoolInfo> = z
   .object({
@@ -32,7 +34,7 @@ export const PoolInfoSchema: z.ZodType<PoolInfo> = z
   })
   .transform((stored): PoolInfo => {
     const { feeBps, fee, ...pool } = stored;
-    return { ...pool, fee: fee ?? (feeBps === undefined || feeBps === null ? { bps: DEFAULT_FEE_BPS, source: DEFAULT_FEE_SOURCE, asOf: null } : listedFee(feeBps / 100)) };
+    return { ...pool, fee: fee !== undefined ? fee : feeBps === undefined || feeBps === null ? { bps: DEFAULT_FEE_BPS, source: DEFAULT_FEE_SOURCE, asOf: null } : listedFee(feeBps / 100) };
   });
 
 const TokenInfoSchema: z.ZodType<TokenInfo> = z.object({

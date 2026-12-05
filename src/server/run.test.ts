@@ -7,6 +7,7 @@ import { poolAddress } from "../ingest/coingecko";
 import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, solanaOf, tokenData, tradesFrom, type FakeSolana } from "./fixture";
 import { runPlan, storedRun } from "./run";
 import { SPCX7F, STEADY, TSLAX, captured } from "./feeFixtures";
+import { PoolInfoSchema } from "./schemas";
 import type { RpcAccount } from "./solana";
 import { openSavedStore } from "./store";
 
@@ -512,5 +513,12 @@ describe("the fee a run charges", () => {
     expect(storedRun(deps, id)?.token.pool.fee).toEqual({ bps: 25, source: "CoinGecko", asOf: null });
     deps.store.put(id, old(null));
     expect(storedRun(deps, id)?.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
+  });
+
+  test("a pool that has not been priced keeps no fee, where a run stored before fees were read gets the fee it charged", () => {
+    const pool = { address, name: "pool", dex: "dex", liquidityUsd: 1, createdAt: null };
+    // A token search result says it has read no fee. That must not read as a fee assumed for a run.
+    expect(PoolInfoSchema.parse({ ...pool, fee: null }).fee).toBeNull();
+    expect(PoolInfoSchema.parse({ ...pool, feeBps: null }).fee).toEqual({ bps: 25, source: "default", asOf: null });
   });
 });
