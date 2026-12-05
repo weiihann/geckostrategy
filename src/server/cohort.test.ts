@@ -1,15 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { COHORT_BUDGET } from "../core/api";
+import { USDC_MINT } from "../core/jupiter";
 import { planOn, type Cohort } from "../core/cohort";
 import type { Candle } from "../core/result";
 import type { Defaulted, Plan } from "../core/strategy";
-import { poolAddress, type PoolAddress } from "../ingest/coingecko";
+import { poolAddress, tokenAddress, type PoolAddress } from "../ingest/coingecko";
 import { parseStrategy } from "../parse";
 import { completePlan } from "../script/templates";
 import { CohortResponseSchema } from "../../web/src/data/wire";
 import { createApp } from "./app";
-import { APPROX, checkCohort, LIMITS } from "./cohort";
+import { APPROX, checkCohort, LIMITS, MAJOR_BASES } from "./cohort";
 import type { ServerDeps } from "./deps";
 import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, tokenData, tradesFrom } from "./fixture";
 import { DEFAULT_LIMITS } from "./limits";
@@ -454,5 +455,12 @@ describe("GET /api/cohort", () => {
     const missed = cohort.rows.filter((r) => r.kind === "untested");
     expect(missed.length).toBeGreaterThan(0);
     expect(missed.every((r) => r.why === "The program ran too long to finish this check.")).toBe(true);
+  });
+});
+
+describe("the major pairs the similar-tokens check leaves out", () => {
+  test("USDC is one of them, by the mint the rest of the app uses", () => {
+    // A typed copy of this address once went wrong after its first eight characters, so USDC was never left out.
+    expect(MAJOR_BASES).toContain(tokenAddress.parse(USDC_MINT));
   });
 });

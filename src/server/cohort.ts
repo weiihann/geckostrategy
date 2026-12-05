@@ -11,6 +11,7 @@
 import { COHORT_BUDGET, type CohortResponse } from "../core/api";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortOrigin, type CohortRow, type CohortToken } from "../core/cohort";
 import { compactUsd, usdWholeAmount } from "../core/format";
+import { USDC_MINT } from "../core/jupiter";
 import type { Candle, PoolInfo, RunResult } from "../core/result";
 import { planBasics, type Plan, type Script } from "../core/strategy";
 import { fitPoolDepth, makeQuote, sizeUsd, timeline } from "../engine";
@@ -67,10 +68,13 @@ const LISTING_AGE_MS = HOUR_MS;
 const DAY_MS = DAY * 1000;
 /** Windows of the pool's trades at the period's start that its depth is fitted from, narrowest first. */
 const DEPTH_WINDOWS_MS = [15 * 60_000, HOUR_MS] as const;
-/** Base tokens of the major pairs. One is never a peer, and they sit at the top of every list. */
-const MAJOR_BASES: readonly TokenAddress[] = [
+/**
+ * Base tokens of the major pairs. One is never a peer, and they sit at the top of every list. Exported for the test
+ * that pins USDC's mint: a typed copy of it once differed after the first eight characters, so USDC was never left out.
+ */
+export const MAJOR_BASES: readonly TokenAddress[] = [
   "So11111111111111111111111111111111111111112",
-  "EPjFWddtAbohWUpBSUqeo6pXWaV6JYmo6uL1SmqUUrz",
+  USDC_MINT,
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
 ].map((mint) => tokenAddress.parse(mint));
 /** Categories, as GeckoTerminal names them, that a token is never compared with another, whatever else it is filed under. */
