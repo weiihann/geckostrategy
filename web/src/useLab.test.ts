@@ -133,7 +133,7 @@ function sampleRun(overrides?: {
         name: overrides?.poolName ?? "WIF / SOL",
         dex: "raydium",
         liquidityUsd: 2_000_000,
-        feeBps: 25,
+        fee: { bps: 25, source: "CoinGecko", asOf: null },
         createdAt: null,
       },
     },

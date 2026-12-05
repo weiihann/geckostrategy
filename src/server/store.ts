@@ -4,16 +4,23 @@ import type { Script } from "../core/strategy";
 /**
  * Finished runs, each under an id that hashes the work, so a reload of `/?run=<id>&say=<sentence>` reopens it. A run's
  * plan holds the script it ran, so a script reaches disk only inside a run that ran.
+ *
+ * A pool's fee is kept here too, under the pool's address with the slot it was read at. A program sets a pool's fee
+ * when the pool is created, so one read serves the runs of a day; each stored run then keeps its own copy.
  */
 export interface SavedStore {
   /** The run's JSON text as stored, or null. Callers parse it with zod. */
   get(id: string): string | null;
-  /** Idempotent: the same id always holds the same run, so a second write replaces it with an equal one. */
+  /** Idempotent: the same id always holds the same run, so a second write replaces it with an equal one, or with the run that read the fee a silent Solana had left assumed. */
   put(id: string, run: unknown): void;
+  /** A pool's fee as its JSON text, when it was read within `maxAgeMs`. Null otherwise. Callers parse it with zod. */
+  fee(pool: string, maxAgeMs: number): string | null;
+  putFee(pool: string, fee: unknown): void;
   close(): void;
 }
 
 const RUN = "run";
+const FEE = "fee";
 
 export function openSavedStore(path: string): SavedStore {
   const db = new Database(path, { create: true });
@@ -30,10 +37,18 @@ export function openSavedStore(path: string): SavedStore {
   `);
   const select = db.prepare<{ body: string }, [string, string]>("SELECT body FROM saved WHERE kind = ? AND key = ?");
   const upsert = db.prepare("INSERT OR REPLACE INTO saved (kind, key, saved_at, body) VALUES (?, ?, ?, ?)");
+  const selectFee = db.prepare<{ body: string; saved_at: number }, [string, string]>("SELECT body, saved_at FROM saved WHERE kind = ? AND key = ?");
   return {
     get: (id) => select.get(RUN, id)?.body ?? null,
     put: (id, run) => {
       upsert.run(RUN, id, Date.now(), JSON.stringify(run));
+    },
+    fee: (pool, maxAgeMs) => {
+      const hit = selectFee.get(FEE, pool);
+      return hit === null || Date.now() - hit.saved_at > maxAgeMs ? null : hit.body;
+    },
+    putFee: (pool, fee) => {
+      upsert.run(FEE, pool, Date.now(), JSON.stringify(fee));
     },
     close: () => db.close(),
   };

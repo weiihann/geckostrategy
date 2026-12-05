@@ -9,6 +9,9 @@
  *
  * Every failure answers ProxyError. The account states a simulation starts from are read first, so a failure can be
  * explained from what the wallet holds rather than guessed.
+ *
+ * `accountsAt` is the read the pool fee reader shares (src/server/fees.ts): getMultipleAccounts, with the slot it was
+ * answered at.
  */
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -44,7 +47,7 @@ export interface SolanaRoutesOptions {
 const RpcEnvelope = z.object({ result: z.unknown().optional(), error: z.object({ code: z.number().int(), message: z.string() }).optional() });
 const RpcSlot = z.object({ context: z.object({ slot: z.number().int().nonnegative() }) });
 /** An account as the RPC sends it with base64 data. Null when the account does not exist. */
-const RpcAccount = z
+export const RpcAccount = z
   .object({
     data: z.tuple([z.string(), z.literal("base64")]),
     executable: z.boolean(),
@@ -53,7 +56,7 @@ const RpcAccount = z
     space: z.number().int().nonnegative(),
   })
   .nullable();
-type RpcAccount = z.infer<typeof RpcAccount>;
+export type RpcAccount = z.infer<typeof RpcAccount>;
 
 /** What simulateTransaction answers, with the fields this reader uses. */
 const Simulated = RpcSlot.extend({
@@ -78,8 +81,14 @@ const TokenAccounts = z.object({
   value: z.array(z.object({ account: z.object({ data: z.object({ parsed: z.object({ info: z.object({ tokenAmount: z.object({ amount: z.string() }) }) }) }) }) })),
 });
 
-/** getMultipleAccounts: the accounts in the order they were asked for, each null when it does not exist. */
-const Accounts = RpcSlot.extend({ value: z.array(RpcAccount) }).transform((answer) => answer.value);
+/** getMultipleAccounts: each account in the order it was asked for, null when it does not exist, with the slot the answer came at. */
+const AccountsAt = RpcSlot.extend({ value: z.array(RpcAccount) }).transform((answer) => ({ slot: answer.context.slot, accounts: answer.value }));
+const Accounts = AccountsAt.transform((answer) => answer.accounts);
+
+/** The accounts at their addresses as Solana has them now, with the slot it answered at. */
+export function accountsAt(rpc: SolanaRpc, addresses: readonly string[]): Promise<{ readonly slot: number; readonly accounts: readonly (RpcAccount | null)[] }> {
+  return rpc.call("getMultipleAccounts", [addresses, { encoding: "base64", commitment: COMMITMENT }], AccountsAt);
+}
 
 /** Solana could not answer, or answered in a shape this reader does not know. `status` is what the route answers. */
 export class SolanaUnavailable extends Error {

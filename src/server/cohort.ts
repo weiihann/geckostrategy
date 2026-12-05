@@ -9,13 +9,15 @@
  * period's start; a click runs one in full.
  */
 import { COHORT_BUDGET, type CohortResponse } from "../core/api";
+import { listedFee } from "../core/fee";
 import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortOrigin, type CohortRow, type CohortToken } from "../core/cohort";
 import { compactUsd, usdWholeAmount } from "../core/format";
 import { USDC_MINT } from "../core/jupiter";
 import type { Candle, PoolInfo, RunResult } from "../core/result";
 import { planBasics, type Plan, type Script } from "../core/strategy";
-import { fitPoolDepth, makeQuote, sizeUsd, timeline } from "../engine";
+import { assumedFeeLine, feeQuote, fitPoolDepth, sizeUsd, timeline } from "../engine";
 import type { Market, QuoteFn, Timeline } from "../engine/api";
+import type { PoolQuoteInput } from "../engine";
 import { BudgetError, meter, type CoinGeckoGet } from "../ingest/client";
 import {
   allTokenDetails,
@@ -303,12 +305,10 @@ async function test(s: Setting, m: Member): Promise<CohortRow> {
     const liquidityUsd = m.pool.liquidityUsd;
     if (depth === null && (liquidityUsd === null || liquidityUsd <= 0)) return untested(m, "Too few trades to price an order against this pool.");
     const death = diedAt(hourly, s.to * 1000);
-    const quote: QuoteFn = makeQuote({
-      feeBps: m.pool.feeBps,
-      ...(depth === null ? { liquidityUsd } : { fitted: depth }),
-      // From the moment the pool died, an order meets what is left of it.
-      ...(death === null ? {} : { end: { liquidityUsd: liquidityUsd ?? 0, fromMs: death } }),
-    });
+    const end = death === null ? {} : { end: { liquidityUsd: liquidityUsd ?? 0, fromMs: death } };
+    // From the moment the pool died, an order meets what is left of it.
+    const stand: PoolQuoteInput = depth === null ? { liquidityUsd, ...end } : { fitted: depth, ...end };
+    const quote: QuoteFn = feeQuote(m.pool.fee, stand, s.solUsd);
     // No plan that moves to other tokens reads a market cap, so none needs a supply.
     const sim = await runOnHours(s.decide, { from: s.from, to: s.to, hourly, supply: null }, planBasics(s.plan).size, quote, s.solUsd);
     const { metrics, skips } = sim.books;
@@ -364,7 +364,7 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
         name: row.name ?? row.pool,
         dex: row.dex,
         liquidityUsd: known?.reserveUsd ?? row.reserveUsd,
-        feeBps: feePercent === null ? null : Number((feePercent * 100).toPrecision(6)),
+        fee: listedFee(known?.feePercent ?? row.feePercent),
         createdAt: row.createdAt,
       };
       return {
@@ -375,11 +375,18 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
       };
     });
   }
-  const members = [own, ...others];
+  // Each member's own fee, read from its pool's program where CoinGecko lists none, as the run read the trader's.
+  const chosen: Member[] = [own, ...others];
+  const reads = await deps.fees.readAll(chosen.filter((m) => m.pool.fee === null).map((m) => poolAddress.parse(m.pool.address)));
+  const members = chosen.map((m): Member => {
+    const read = reads.get(poolAddress.parse(m.pool.address));
+    return read?.kind === "read" ? { ...m, pool: { ...m.pool, fee: read.fee } } : m;
+  });
 
-  const sol = size.currency === "SOL" ? await solCandles(api, from, to) : null;
+  // A fee that follows a pool's market cap needs the SOL price across the period, as a SOL size does.
+  const sol = size.currency === "SOL" || members.some((m) => m.pool.fee?.schedule !== undefined) ? await solCandles(api, from, to) : null;
   const solUsd = sol === null ? () => Number.NaN : solPriceAt(sol);
-  const spendSpec: SpendSpec = sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
+  const spendSpec: SpendSpec = size.currency === "USD" || sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
   const setting: Setting = {
     api,
     plan,
@@ -416,7 +423,7 @@ export async function checkCohort(deps: ServerDeps, id: string, signal?: AbortSi
     runId: id,
     period: run.period,
     selection: `${live} ${dead}${small}`,
-    limits: LIMITS,
+    limits: LIMITS + assumedFeeLine(rows),
     rows,
     summary: summarizeCohort(rows),
     approx: APPROX,

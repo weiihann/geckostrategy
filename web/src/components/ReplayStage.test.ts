@@ -44,7 +44,7 @@ function manyTrades(plan: Plan): RunResult {
     token: {
       address: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", symbol: "JUP", name: "Jupiter", image: null, priceUsd: 0.24, marketCapUsd: null,
       supply: { circulating: null, total: null },
-      pool: { address: "pool", name: "JUP / SOL", dex: "orca", liquidityUsd: 3_000_000, feeBps: 25, createdAt: null },
+      pool: { address: "pool", name: "JUP / SOL", dex: "orca", liquidityUsd: 3_000_000, fee: { bps: 25, source: "Raydium AMM v4, pool state", asOf: 1 }, createdAt: null },
     },
     period: { from: FROM, to: TO }, candles, equity, trades, skips: [],
     metrics: { pnlUsd: total, pnlPct: total / 10, realizedUsd: total, unrealizedUsd: 0, maxInvestedUsd: 1000, holdPct: -10, feesUsd: 140, impactUsd: 28, maxDrawdownPct: -40, trades: TRADES, wins: 10, losses: 18, stopsHit: 0, timeInMarketPct: 50 },

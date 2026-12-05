@@ -9,7 +9,7 @@ import { cohortRefusal, diedAt, summarizeCohort, type Cohort, type CohortRow } f
 import { compactUsd } from "../../../../src/core/format";
 import type { Candle, EndpointUsage, Note, RunOutcome, RunResult, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import { planBasics, type Period, type Plan } from "../../../../src/core/strategy";
-import { copyTimeline, effectiveDepthUsd, ledger, makeQuote, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
+import { assumedFee, assumedFeeLine, baselineFeeBps, copyTimeline, effectiveDepthUsd, feeQuote, knownFee, ledger, periodSplits, randomBaseline, runFee, sizeUsd, timeline, zeroCostQuote } from "../../../../src/engine";
 import type { Market, QuoteFn, Timeline } from "../../../../src/engine/api";
 import { ScriptError } from "../../../../src/script/error";
 import { priceGrid, runOnHours, variantsFor, type OnHours } from "../../../../src/whatif/grid";
@@ -116,17 +116,17 @@ interface Pricing {
  * How a bundled token's swaps are priced, or why they cannot be. A launch prices on the depth its own trades showed
  * near launch: today's reserve of a drained pool says nothing about its first fills.
  */
-function pricingOf({ info, depth }: BundledToken): Pricing | { readonly refused: string } {
+function pricingOf({ info, depth }: BundledToken, solUsd: (tsMs: number) => number): Pricing | { readonly refused: string } {
   if (depth && !depth.ok) return { refused: depth.reason };
   const liquidity = info.pool.liquidityUsd;
   return depth
     ? {
-        quote: makeQuote({ feeBps: info.pool.feeBps, fitted: depth }),
+        quote: feeQuote(info.pool.fee, { fitted: depth }, solUsd),
         against: `${compactUsd(depth.depthUsd)} of depth fitted from ${plural(depth.trades, "trade")} after launch`,
         impact: "the depth fitted from the pool's own trades after launch",
       }
     : {
-        quote: makeQuote({ feeBps: info.pool.feeBps, liquidityUsd: liquidity }),
+        quote: feeQuote(info.pool.fee, { liquidityUsd: liquidity }, solUsd),
         against: liquidity === null ? "the pool's liquidity" : `${compactUsd(liquidity)} of liquidity`,
         impact: "the pool's liquidity",
       };
@@ -227,14 +227,15 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         return { ok: false, error: { code: "pool_mismatch", message: `${info.pool.name} trades ${info.symbol}, not ${named}.` } };
       }
       const liquidity = info.pool.liquidityUsd;
-      const pricing = pricingOf(token);
+      const sol = solPrice(unpackCandles(await bundle.candles("sol")));
+      const pricing = pricingOf(token, sol);
       if ("refused" in pricing) return { ok: false, error: { code: "no_data", message: pricing.refused } };
       await emit({
         step: "token",
         text: `Found ${info.symbol}'s main pool, ${info.pool.name}${token.depth || liquidity === null ? "" : ` with ${compactUsd(liquidity)} liquidity`}`,
       });
 
-      const [manifest, file, solFile] = await Promise.all([bundle.manifest(), bundle.candles(token.id), bundle.candles("sol")]);
+      const [manifest, file] = await Promise.all([bundle.manifest(), bundle.candles(token.id)]);
       const all = unpackCandles(file);
       const span = resolvePeriod(period, all, manifest.asOf / 1000);
       if (!span) {
@@ -248,7 +249,6 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         total: candles.length,
       });
 
-      const sol = solPrice(unpackCandles(solFile));
       const { decide, hourly } = await decider(plan, span, all, sizeUsd(size, sol));
       let sim: OnHours;
       try {
@@ -271,11 +271,11 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
       });
       await emit({ step: "simulate", text: `Simulated ${plural(sim.books.metrics.trades, "trade")} over ${plural(candles.length, "hour")}` });
 
+      // The fee the bundle read from the pool's program, as it stood across the period.
+      const fee = info.pool.fee === null ? assumedFee("The demo bundle carries no fee for this pool.") : knownFee(runFee(info.pool.fee, candles, sol));
       const notes: Note[] = [
         ...sim.notes,
-        ...(info.pool.feeBps === null
-          ? [{ level: "info" as const, code: "default_fee", text: "CoinGecko lists no fee for this pool, so each swap pays 25 bps." }]
-          : []),
+        ...fee.notes,
         {
           level: "info",
           code: "demo_data",
@@ -295,7 +295,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         candles,
         trades: sim.books.trades,
         pnlPct: sim.books.metrics.pnlPct,
-        feeBps: info.pool.feeBps,
+        feeBps: baselineFeeBps(fee.facts, candles, sol),
         depthUsd: effectiveDepthUsd(sim.books.trades, liquidity),
       });
       const fullMarket: Market = { from: span.from, to: span.to, hourly, supply: supplyOf(info.supply), zoom: new Map() };
@@ -311,7 +311,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         createdAt: Date.now(),
         plan,
         defaulted,
-        token: info,
+        token: { ...info, pool: { ...info.pool, fee: fee.facts } },
         period: { from: span.from * 1000, to: span.to * 1000 },
         candles,
         equity: sim.books.equity,
@@ -350,11 +350,12 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
     async whatIf(result, sentence, signal): Promise<WhatIf | null> {
       const variants = variantsFor(result.plan, sentence, new Date());
       const token = await tokenByPool(result.token.pool.address);
-      const pricing = token === null ? null : pricingOf(token);
-      if (variants === null || token === null || pricing === null || "refused" in pricing) return null;
+      if (variants === null || token === null) return null;
       const [file, solFile] = await Promise.all([bundle.candles(token.id), bundle.candles("sol")]);
-      const all = unpackCandles(file);
       const sol = solPrice(unpackCandles(solFile));
+      const pricing = pricingOf(token, sol);
+      if ("refused" in pricing) return null;
+      const all = unpackCandles(file);
       const span = { from: result.period.from / 1000, to: result.period.to / 1000 };
       const supply = supplyOf(token.info.supply);
       const runWindow = async (plan: Plan, winFrom: number, winTo: number) => {
@@ -398,7 +399,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
           rows.push({ ...member, kind: "left_out", why: "Launched after the period began." });
           continue;
         }
-        const pricing = pricingOf(token);
+        const pricing = pricingOf(token, sol);
         if ("refused" in pricing) {
           rows.push({ ...member, kind: "untested", why: pricing.refused });
           continue;
@@ -423,7 +424,7 @@ export function createDemoSource(options: DemoSourceOptions): DataSource {
         runId: result.id,
         period: result.period,
         selection: `The demo's ${rows.length} other bundled tokens, picked by hand, with ${kept} of them over the period.`,
-        limits: "A hand-picked set of tokens that all still trade, so it is no survivorship sample and cannot show a gap.",
+        limits: "A hand-picked set of tokens that all still trade, so it is no survivorship sample and cannot show a gap." + assumedFeeLine(rows),
         rows,
         summary: summarizeCohort(rows),
         approx: null,

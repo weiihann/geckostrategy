@@ -1,6 +1,7 @@
 // Bundles real CoinGecko data for the browser demo into web/src/data/demo/data/: the main tokens with 180 days of
 // hourly USD candles, the search noise each symbol attracts, the SOL price for SOL-sized buys, and one PumpSwap
-// launch with the depth its own trades showed near launch. A rerun with the same --as-of reads every page from the cache.
+// launch with the depth its own trades showed near launch. Each main pool's fee is read from its program on Solana, keyless.
+// A rerun with the same --as-of reads every page from the cache.
 // Usage: bun run scripts/demo-data.ts [--as-of <ISO instant>] [--max-credits 600]
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { openClient } from "../src/ingest/client";
@@ -11,6 +12,9 @@ import { fitPoolDepth } from "../src/engine";
 import { log } from "../src/ingest/log";
 import { poolDetail } from "../src/ingest/pool";
 import type { PoolInfo, TokenCandidate, TokenInfo } from "../src/core/result";
+import { feeReader } from "../src/server/fees";
+import { PUBLIC_MAINNET_RPC, solanaRpc } from "../src/server/solana";
+import { openSavedStore } from "../src/server/store";
 
 const OUT = "web/src/data/demo/data";
 const FILES_TS = "web/src/data/demo/files.ts";
@@ -49,6 +53,7 @@ const asOf = asOfMs / 1000;
 const historyFrom = asOf - HISTORY_DAYS * DAY;
 
 const client = openClient({ dbPath: DB_PATH, apiKey: readApiKey(process.env), maxCredits: args.maxCredits });
+const fees = feeReader({ rpc: solanaRpc(PUBLIC_MAINNET_RPC), store: openSavedStore(":memory:") });
 mkdirSync(OUT, { recursive: true });
 // A token that drops out of a later run must not leave its candles behind.
 for (const name of readdirSync(OUT)) if (name.endsWith(".json")) unlinkSync(`${OUT}/${name}`);
@@ -211,7 +216,7 @@ function candidateOf(row: SearchPool, token: TokenDetail): CandidateFile {
       dex: row.dex,
       liquidityUsd: row.reserveUsd,
       // Not fetched for a near-miss pool: the bundle has no candles for it, so nothing ever prices from it.
-      feeBps: null,
+      fee: null,
       createdAt: row.createdAt,
     },
   };
@@ -240,7 +245,9 @@ async function hourly(pool: PoolAddress, from: number, maxPages: number): Promis
 async function poolInfoOf(pool: PoolAddress, searchName: string | null): Promise<PoolInfo> {
   const r = await poolDetail(client, { pool, name: searchName });
   if (r.kind === "error") throw new Error(`Pool ${pool} failed with status ${r.status}`);
-  return r.data.info;
+  // CoinGecko lists no fee for a Solana pool, so the pool's own program on Solana says it. A read that fails leaves null, and the demo says the fee is an assumption.
+  const read = await fees.read(pool);
+  return { ...r.data.info, fee: read.kind === "read" ? read.fee : null };
 }
 
 const tokens: TokenFile[] = [];
@@ -276,7 +283,7 @@ async function addToken(args: {
   const noise = await noiseFor(args.noiseRows, args.token.token);
   tokens.push({ id, info, noise });
   await writeJson(id, packCandles(candles));
-  log("demo.token", { symbol: info.symbol, pool: pool.name, liquidityUsd: pool.liquidityUsd, feeBps: pool.feeBps, candles: candles.length, noise: noise.length, credits: client.credits });
+  log("demo.token", { symbol: info.symbol, pool: pool.name, liquidityUsd: pool.liquidityUsd, feeBps: pool.fee?.bps ?? null, feeSource: pool.fee?.source ?? null, candles: candles.length, noise: noise.length, credits: client.credits });
 }
 
 for (const { symbol, mint } of MAIN_TOKENS) {

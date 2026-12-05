@@ -82,8 +82,8 @@ describe("ticketFor", () => {
   });
 
   test("above buys send a tight pool-derived slippageBps while below buys leave it unset", () => {
-    const liquidPool = { feeBps: null, liquidityUsd: 4_010_000 };
-    const thinPool = { feeBps: 100, liquidityUsd: 50_000 };
+    const liquidPool = { fee: null, liquidityUsd: 4_010_000 };
+    const thinPool = { fee: { bps: 100, source: "Meteora DLMM, base fee", asOf: 1 }, liquidityUsd: 50_000 };
     const wifAbove = ticketFor(
       { kind: "otoco", entry: { usd: 0.2, op: "touch" }, takeProfit: { kind: "price", usd: 0.26 }, stop: { kind: "price", usd: 0.17 } },
       { amount: 1000, currency: "USD" },
@@ -99,8 +99,10 @@ describe("ticketFor", () => {
       NOW,
     );
     expect(thinAbove.order).toMatchObject({ triggerCondition: "above", slippageBps: 350 });
-    expect(aboveSlippageBps(1000, { feeBps: 25, liquidityUsd: 10_000 })).toBe(500);
+    expect(aboveSlippageBps(1000, { fee: { bps: 25, source: "CoinGecko", asOf: null }, liquidityUsd: 10_000 })).toBe(500);
     expect(aboveSlippageBps(100)).toBe(100);
+    // A fee that moved in the run: the cap follows the fee as it last stood, 30 bps here, not the 125 bps it began at.
+    expect(aboveSlippageBps(1000, { fee: { bps: 125, source: "PumpSwap tier, market cap at the fill", asOf: 1, moves: [{ fromMs: 0, bps: 125 }, { fromMs: 3_600_000, bps: 30 }] }, liquidityUsd: null })).toBe(100);
 
     const wifBelow = ticketFor(
       { kind: "limit_buy", entry: { usd: 0.1, op: "touch" } },

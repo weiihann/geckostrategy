@@ -36,6 +36,8 @@ import {
   type Vault,
 } from "../../../src/core/jupiter";
 import { shortId } from "../../../src/core/format";
+import type { FeeFacts } from "../../../src/core/fee";
+import { DEFAULT_FEE_BPS } from "../../../src/engine";
 import type { Size } from "../../../src/core/strategy";
 import { dollars } from "../text";
 import { JUPITER_MIN_USD, levelUsd, sizeText, type EntryLevel, type JupiterOrder } from "./plan";
@@ -122,12 +124,15 @@ export interface Signer {
   signTransaction(transaction: VersionedTransaction): Promise<{ serialize(): Uint8Array }>;
 }
 
-/** Jupiter's prices for the token and SOL right now, plus pool depth when known for buy-above slippage. */
+/**
+ * Jupiter's prices for the token and SOL right now, plus the run's pool when the drawer opens from a result. A pool
+ * carries the fee its run charged, and how it moved; null when nothing ever read one.
+ */
 export interface Market {
   readonly mint: string;
   readonly tokenUsd: number;
   readonly solUsd: number;
-  readonly pool?: { readonly feeBps: number | null; readonly liquidityUsd: number | null };
+  readonly pool?: { readonly fee: FeeFacts | null; readonly liquidityUsd: number | null };
 }
 
 /** Jupiter's prices for the token, or why there are none: without a price Jupiter can't trigger on the token. */
@@ -152,7 +157,6 @@ export type Ticket =
 const DEFAULT_ABOVE_SLIPPAGE_BPS = 100;
 const MIN_ABOVE_SLIPPAGE_BPS = 50;
 const MAX_ABOVE_SLIPPAGE_BPS = 500;
-const DEFAULT_POOL_FEE_BPS = 25;
 const ROUTING_BUFFER_BPS = 50;
 
 /**
@@ -160,7 +164,8 @@ const ROUTING_BUFFER_BPS = 50;
  * plus constant-product impact on half the liquidity and a 50 bps routing buffer, clamped to [50, 500] bps.
  */
 export function aboveSlippageBps(sizeUsd: number, pool?: Market["pool"]): number {
-  const feeBps = pool?.feeBps ?? DEFAULT_POOL_FEE_BPS;
+  // The fee as it last stood in the run, which is the one the next fill is most likely to meet.
+  const feeBps = pool?.fee ? (pool.fee.moves?.at(-1)?.bps ?? pool.fee.bps) : DEFAULT_FEE_BPS;
   if (!pool || pool.liquidityUsd === null || !(pool.liquidityUsd > 0)) {
     return Math.min(MAX_ABOVE_SLIPPAGE_BPS, Math.max(DEFAULT_ABOVE_SLIPPAGE_BPS, Math.ceil(feeBps + ROUTING_BUFFER_BPS)));
   }

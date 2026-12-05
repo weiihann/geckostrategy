@@ -36,13 +36,10 @@ export interface PoolTrade {
 }
 
 /**
- * What `makeQuote` prices from. With `fitted`, every order fills against one depth fitted ahead of time by
- * `fitPoolDepth`, for callers that bundle it. Otherwise each intent uses the pool's trades near it when there are any,
- * and the pool's liquidity when there are none.
+ * The pool orders fill against, without its fee: the trades or the liquidity, and how the pool stands after trading
+ * stopped. `QuoteInput` adds the fee.
  */
-export type QuoteInput = {
-  /** The pool's fee in basis points. Null charges 25 bps; the caller adds the note. */
-  readonly feeBps: number | null;
+export type PoolQuoteInput = {
   /**
    * The pool after trading stopped: its liquidity in USD, and the unix ms of that moment. Every intent at or after
    * `fromMs` (a buy placed after the last trade, a time exit or scheduled buy on the clock, the period-end mark) prices
@@ -60,12 +57,24 @@ export type QuoteInput = {
   | { readonly fitted: { readonly depthUsd: number; readonly trades: number } }
 );
 
+/**
+ * What `makeQuote` prices from. With `fitted`, every order fills against one depth fitted ahead of time by
+ * `fitPoolDepth`, for callers that bundle it. Otherwise each intent uses the pool's trades near it when there are any,
+ * and the pool's liquidity when there are none.
+ */
+export type QuoteInput = PoolQuoteInput & {
+  /** The pool's fee in basis points. Null charges `DEFAULT_FEE_BPS`; the caller says so in a note. */
+  readonly feeBps: number | null;
+};
+
+/** What a swap pays when nothing says the pool's fee: 25 bps. The one default, and every caller that needs it imports it. */
+export const DEFAULT_FEE_BPS = 25;
+
 /** The depth orders fill against, fitted from a pool's trades, or why those trades cannot price an order. */
 export type PoolDepth =
   | { readonly ok: true; readonly depthUsd: number; readonly trades: number }
   | { readonly ok: false; readonly reason: string };
 
-const DEFAULT_FEE_BPS = 25;
 const DEPTH_FACTOR = 0.85;
 const MAX_ORDER_SHARE = 0.05;
 const MIN_SELLERS = 3;

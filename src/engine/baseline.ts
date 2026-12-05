@@ -6,10 +6,10 @@
  */
 import { pct } from "../core/format";
 import type { Baseline, Candle, Trade } from "../core/result";
+import { DEFAULT_FEE_BPS } from "./costs";
 
 const HOUR = 3_600;
 const HOUR_MS = HOUR * 1000;
-const DEFAULT_FEE_BPS = 25;
 const TIE_EPS = 1e-9;
 export const DEFAULT_BASELINE_TRIALS = 200;
 export const MIN_BASELINE_CLOSED = 2;
@@ -47,7 +47,7 @@ export interface BaselineInput {
   readonly trades: readonly Trade[];
   /** The plan's headline return (`metrics.pnlPct`) to rank against the random trials. */
   readonly pnlPct: number;
-  /** Pool fee in basis points, or null (defaults to 25 bps, matching `makeQuote`). */
+  /** Pool fee in basis points, or null for `DEFAULT_FEE_BPS`, matching `makeQuote`. A pool whose fee moved takes its mean over the period. */
   readonly feeBps: number | null;
   /** Effective one-side pool depth in USD, or null when impact is zero. */
   readonly depthUsd: number | null;

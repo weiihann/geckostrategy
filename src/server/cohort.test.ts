@@ -12,7 +12,9 @@ import { CohortResponseSchema } from "../../web/src/data/wire";
 import { createApp } from "./app";
 import { APPROX, checkCohort, LIMITS, MAJOR_BASES } from "./cohort";
 import type { ServerDeps } from "./deps";
-import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, tokenData, tradesFrom } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, solanaOf, tokenData, tradesFrom, type FakeSolana } from "./fixture";
+import { TSLAX, WIF, captured } from "./feeFixtures";
+import type { RpcAccount } from "./solana";
 import { DEFAULT_LIMITS } from "./limits";
 import { CONCURRENCY } from "./market";
 import { runPlan } from "./run";
@@ -62,6 +64,8 @@ interface World {
   readonly members: Readonly<Record<string, readonly string[]>>;
   /** The list of pools with under $1,000 today, in its order. */
   readonly empty: readonly PoolAddress[];
+  /** Whether CoinGecko lists no fee for any pool, as on Solana, so each fee comes from its pool's program. */
+  readonly unlistedFee?: boolean;
 }
 
 const spec = (n: number, symbol: string, extra: Partial<Spec> = {}): Spec => ({ pool: poolAddress.parse(address(n)), token: address(n + 1_000), symbol, days: 45, reserve: "400000", trades: false, volume: 1_000, createdDay: -200, categories: ["Dog"], flat: false, coin: null, coinCategories: [], chain: "solana", pools: true, ...extra });
@@ -83,7 +87,7 @@ const candlesOf = (s: Spec): Candle[] =>
     return [T0 + i * HOUR, open, Math.max(open, close) * 1.002, Math.min(open, close) * 0.998, close, s.volume];
   });
 const createdAt = (s: Spec) => (T0 + s.createdDay * DAY) * 1000;
-const listedRow = (s: Spec, fee?: string) => ({
+const listedRow = (s: Spec, fee?: string | null) => ({
   id: `solana_${s.pool}`,
   attributes: {
     address: s.pool,
@@ -98,7 +102,7 @@ const tokenRow = (s: Spec) => tokenData({ token: s.token, symbol: s.symbol, name
 const infoRow = (s: Spec) => ({ data: { attributes: { address: s.token, categories: s.categories } } });
 
 /** CoinGecko for a world of pools: a source run's calls, the category's pages, and every member's candles and trades. Every call costs one credit. */
-function scene(world: World) {
+function scene(world: World, solana?: FakeSolana) {
   const nowMs = (T0 + world.days * DAY) * 1000 + 30 * 60_000;
   const specOfPool = (pool: string) => {
     const s = world.specs.find((x) => x.pool === pool);
@@ -139,7 +143,7 @@ function scene(world: World) {
       return { data: [searchPoolData({ pool: s.pool, token: s.token, name: `${s.symbol} / SOL`, reserveUsd: s.reserve, createdAt: createdAt(s) }), quote] };
     }
     const multi = /^\/pools\/multi\/(.+)$/.exec(path);
-    if (multi?.[1] !== undefined) return { data: multi[1].split(",").map((pool) => listedRow(specOfPool(pool), "0.25")) };
+    if (multi?.[1] !== undefined) return { data: multi[1].split(",").map((pool) => listedRow(specOfPool(pool), world.unlistedFee ? null : "0.25")) };
     const tokens = /^\/tokens\/multi\/(.+)$/.exec(path);
     if (tokens?.[1] !== undefined) return { data: world.specs.filter((s) => tokens[1]?.split(",").includes(s.token)).map(tokenRow) };
     const info = /^\/tokens\/([1-9A-HJ-NP-Za-km-z]{32,44})\/info$/.exec(path);
@@ -155,11 +159,11 @@ function scene(world: World) {
     const pool = /^\/pools\/([1-9A-HJ-NP-Za-km-z]{32,44})(\/.*)?$/.exec(path);
     if (pool?.[1] === undefined) return null;
     const s = specOfPool(pool[1]);
-    if (pool[2] === undefined || pool[2] === "") return poolBody({ pool: s.pool, token: s.token, createdAt: createdAt(s), name: `${s.symbol} / SOL`, feePercent: "0.25", reserveUsd: s.reserve });
+    if (pool[2] === undefined || pool[2] === "") return poolBody({ pool: s.pool, token: s.token, createdAt: createdAt(s), name: `${s.symbol} / SOL`, feePercent: world.unlistedFee ? null : "0.25", reserveUsd: s.reserve });
     if (pool[2] === "/ohlcv/hour") return ohlcvBody(candlesOf(s).filter((c) => c[0] <= Number(url.searchParams.get("before_timestamp"))));
     if (pool[2] === "/trades/range") return { data: s.trades ? tradesFrom(Date.parse(`${url.searchParams.get("from")}:00Z`), s.token, WSOL) : [], meta: { next_cursor: null } };
     return ohlcvBody([]);
-  }, nowMs);
+  }, nowMs, solana?.send);
   return { deps, pages };
 }
 
@@ -393,6 +397,50 @@ describe("the survivorship check on live data", () => {
     expect(await checkCohort(deps, outcome.result.id)).toEqual({ cohort: null });
     expect(await checkCohort(deps, "nope")).toBeNull();
   });
+  test("charges each member the fee its own pool's program sets, read from Solana where CoinGecko lists none", async () => {
+    // A Solana that holds a Raydium AMM v4 pool at every address it is asked for, so every member reads 25 bps from there.
+    const wif = WIF[Object.keys(WIF)[0]!]!;
+    const live = peers(3);
+    const dead = spec(7, "DDD", { days: 25, reserve: "0.0073", trades: true, categories: ["Animal"] });
+    const specs = [SOURCE, ...live, dead];
+    const solana = solanaOf(new Map(specs.map((s) => [s.pool, captured(wif)] as const)), 477_800_345);
+    const { deps } = scene({ days: 45, specs: [...specs, ...elsewhere(200, 11)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", ...coinsOf(live), ...coinsOf(elsewhere(200, 11))] }, empty: [dead.pool], unlistedFee: true }, solana);
+    const { result } = await sourceRun(deps, 45);
+    const read = { bps: 25, source: "Raydium AMM v4, pool state", asOf: 477_800_345 };
+    expect(result.token.pool.fee).toEqual(read);
+    const cohort = await cohortOf(deps, result.id);
+    expect(cohort.rows.length).toBeGreaterThan(1);
+    expect(new Set(cohort.rows.map((r) => JSON.stringify(r.pool.fee)))).toEqual(new Set([JSON.stringify(read)]));
+    // The run read its own pool, and the check read every other member in one call.
+    expect(solana.asked).toHaveLength(2);
+  });
+
+  test("says which tokens it charged the assumed fee, because the fee of their pools could not be read", async () => {
+    // Solana holds a Raydium AMM v4 pool for the source and the three live peers, a pool of a program the reader does not know for a fourth, and nothing for the dead pool and a quiet one.
+    const wif = WIF[Object.keys(WIF)[0]!]!;
+    const unread = spec(23, "UNR", { coin: "unr" });
+    const live = peers(3);
+    const dead = spec(7, "DDD", { days: 25, reserve: "0.0073", trades: true, categories: ["Animal"] });
+    const quiet = spec(24, "QQQ", { reserve: "3.5", volume: 1 });
+    const held = new Map<string, RpcAccount>([SOURCE, ...live].map((s) => [s.pool, captured(wif)] as const));
+    held.set(unread.pool, captured(TSLAX[Object.keys(TSLAX)[0]!]!));
+    const solana = solanaOf(held, 477_800_345);
+    const { deps } = scene(
+      { days: 45, specs: [SOURCE, ...live, unread, dead, quiet, ...elsewhere(200, 10)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", ...coinsOf(live), "unr", ...coinsOf(elsewhere(200, 10))] }, empty: [dead.pool, quiet.pool], unlistedFee: true },
+      solana,
+    );
+    const { result } = await sourceRun(deps, 45);
+    const cohort = await cohortOf(deps, result.id);
+    expect(rowView(cohort)).toEqual([
+      ["SRC", "tested", "own"],
+      ...live.map((s): [string, string, string] => [s.symbol, "tested", "traded"]),
+      ["UNR", "tested", "traded"],
+      ["DDD", "tested", "empty"],
+      ["QQQ", "left_out", "empty"],
+    ]);
+    // Only the tokens the check ran on count: the quiet pool was left out, so no fee of its was charged.
+    expect(cohort.limits).toBe(`${LIMITS} The fee of 2 tokens, UNR and DDD, could not be read, so they are charged the assumed 25 bps.`);
+  });
 });
 
 describe("GET /api/cohort", () => {
@@ -462,5 +510,18 @@ describe("the major pairs the similar-tokens check leaves out", () => {
   test("USDC is one of them, by the mint the rest of the app uses", () => {
     // A typed copy of this address once went wrong after its first eight characters, so USDC was never left out.
     expect(MAJOR_BASES).toContain(tokenAddress.parse(USDC_MINT));
+  });
+
+  test("a peer whose base token is USDC is left out of the cohort, from the category and from the near-empty list", async () => {
+    // USDC sits in the category's members and in the list of pools with almost nothing in them, as a major pair does, and would pass every other check.
+    const usdc = spec(30, "USDC", { token: tokenAddress.parse(USDC_MINT), coin: "usdc", reserve: "500" });
+    const a = spec(4, "AAA", { coin: "a" });
+    const { deps } = scene({ days: 45, specs: [SOURCE, usdc, a, ...elsewhere(200, 12)], categories: CATEGORIES, members: { "solana-meme-coins": ["src", "usdc", "a", ...coinsOf(elsewhere(200, 12))] }, empty: [usdc.pool] });
+    const { result } = await sourceRun(deps, 45);
+    const cohort = await cohortOf(deps, result.id);
+    expect(rowView(cohort)).toEqual([
+      ["SRC", "tested", "own"],
+      ["AAA", "tested", "traded"],
+    ]);
   });
 });

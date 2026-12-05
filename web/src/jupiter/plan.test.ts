@@ -187,7 +187,7 @@ describe("a rule plan", () => {
         priceUsd: 1,
         marketCapUsd: null,
         supply,
-        pool: { address: "pool-1", name: "WIF / SOL", dex: "raydium", liquidityUsd: 1_000_000, feeBps: 25, createdAt: null },
+        pool: { address: "pool-1", name: "WIF / SOL", dex: "raydium", liquidityUsd: 1_000_000, fee: { bps: 25, source: "CoinGecko", asOf: null }, createdAt: null },
       },
       period: { from: 0, to: 180 * 86_400_000 },
       candles: [],

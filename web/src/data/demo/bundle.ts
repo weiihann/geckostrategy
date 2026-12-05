@@ -3,6 +3,7 @@
  * Candle files are one chunk per token so a run loads only the token it needs.
  */
 import { z } from "zod";
+import { FeeFactsSchema } from "../../../../src/core/fee";
 import type { PoolInfo, TokenCandidate, TokenInfo } from "../../../../src/core/result";
 import type { Candle } from "../../../../src/core/result";
 import type { PoolDepth } from "../../../../src/engine";
@@ -19,7 +20,7 @@ const PoolSchema: z.ZodType<PoolInfo> = z.object({
   name: z.string(),
   dex: z.string(),
   liquidityUsd: nullableNum,
-  feeBps: nullableNum,
+  fee: FeeFactsSchema.nullable(),
   createdAt: nullableNum,
 });
 

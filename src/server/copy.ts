@@ -5,6 +5,7 @@
  */
 import { NO_TOP_TRADERS, TOP_TRADER_SOURCE, looksAutomated, type RecentSwaps, type TopTrader, type TopTraders, type WalletLookup, type WalletToken } from "../core/api";
 import { shortId } from "../core/format";
+import { USDC_MINT } from "../core/jupiter";
 import { NOTHING_TO_COPY, type CopyAction, type CopyAsk, type CopyPlan, type CopyWindow } from "../core/strategy";
 import type { CoinGeckoGet } from "../ingest/client";
 import { allTokenDetails, tokenAddress, tokenTopTraders, walletTrades, type ApiResult, type TokenAddress, type TopTraderRow, type WalletAddress, type WalletSwap } from "../ingest/coingecko";
@@ -26,7 +27,7 @@ const MAX_TOKENS = 30;
 
 const mint = (address: string): TokenAddress => tokenAddress.parse(address);
 const SOL = mint("So11111111111111111111111111111111111111112");
-const USDC = mint("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+const USDC = mint(USDC_MINT);
 const USDT = mint("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB");
 /** What a copied swap may trade the token against. */
 const CASH: ReadonlySet<TokenAddress> = new Set([SOL, USDC, USDT]);

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { TokenCandidate } from "../../../src/core/result";
+import { feeText } from "../../../src/core/fee";
 import { compactUsd, shortId } from "../../../src/core/format";
 import { parseStrategy } from "../../../src/parse";
 import { dollars } from "../text";
@@ -10,10 +11,6 @@ export function Disc({ image, symbol, size }: { image: string | null; symbol: st
   const [failed, setFailed] = useState(false);
   if (image && !failed) return <img className={`disc img ${size}`} src={image} alt="" onError={() => setFailed(true)} />;
   return <span className={`disc ${size}`} aria-hidden="true">{symbol.slice(0, 1)}</span>;
-}
-
-function feeText(bps: number | null): string {
-  return bps === null ? "fee not listed" : `fee ${bps % 100 === 0 ? bps / 100 : (bps / 100).toFixed(2)}%`;
 }
 
 function liquidityText(usd: number | null): string {
@@ -90,7 +87,7 @@ export function TokenBlock({ token, candidates, pool, pickerOpen, locked, exampl
         <Disc image={selected.image} symbol={selected.symbol} size="lg" />
         <div className="ttext">
           <div className="tname">{selected.symbol} <span className="tk">{selected.name}</span></div>
-          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {feeText(p.feeBps)}</div>
+          <div className="tmeta">priced from {p.name} · {liquidityText(p.liquidityUsd)} · {p.fee === null ? "fee read when the idea runs" : feeText(p.fee)}</div>
           <div className="tprice">
             {selected.priceUsd !== null && <b>{dollars(selected.priceUsd)}</b>}
             {shortId(selected.address) !== selected.address && <span className="tmint">{shortId(selected.address)}</span>}

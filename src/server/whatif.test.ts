@@ -7,7 +7,8 @@ import { parseStrategy } from "../parse";
 import { completePlan } from "../script/templates";
 import { WhatIfResponseSchema } from "../../web/src/data/wire";
 import { createApp } from "./app";
-import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, solanaOf, tokenData, type FakeSolana } from "./fixture";
+import { STEADY, captured } from "./feeFixtures";
 import { runPlan } from "./run";
 import type { ServerDeps } from "./deps";
 import { APPROX, whatIf } from "./whatif";
@@ -27,18 +28,18 @@ const HOURLY: Candle[] = Array.from({ length: 45 * 24 }, (_, i): Candle => {
 });
 
 /** CoinGecko for one pool with no pool trades and no finer candles, so a full run prices on liquidity, on the hour. */
-function scene(store?: ServerDeps["store"]) {
+function scene(options: { readonly store?: ServerDeps["store"]; readonly solana?: FakeSolana; readonly feePercent?: string | null } = {}) {
   const deps = fixtureDeps((url) => {
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
     const before = Number(url.searchParams.get("before_timestamp"));
-    if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: T0 * 1000, name: "TEST / SOL", feePercent: "0.25", reserveUsd: "400000" });
+    if (path === `/pools/${POOL}`) return poolBody({ pool: POOL, token: TOKEN, createdAt: T0 * 1000, name: "TEST / SOL", feePercent: options.feePercent === undefined ? "0.25" : options.feePercent, reserveUsd: "400000" });
     if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "TEST", name: "Test", supply: "1000000" }) };
     if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(HOURLY.filter((c) => c[0] <= before));
     if (path === `/pools/${POOL}/ohlcv/minute` || path === `/pools/${POOL}/ohlcv/second`) return ohlcvBody([]);
     if (path === `/pools/${POOL}/trades/range`) return { data: [], meta: { next_cursor: null } };
     return null;
-  }, NOW);
-  return store === undefined ? deps : { ...deps, store };
+  }, NOW, options.solana?.send);
+  return options.store === undefined ? deps : { ...deps, store: options.store };
 }
 
 const pool = poolAddress.parse(POOL);
@@ -89,6 +90,23 @@ describe("the what-if grid on live data", () => {
     });
   }
 
+  test("charges the fee the run charged, which for a Solana pool is the one read from its program", async () => {
+    // STEADY's Raydium CPMM pool at the run's pool address, with the config it names: 205 bps.
+    const steady = STEADY["FA2wage4WKTwYgtPmkaxsegNYze7Anje4bYzZLHyMTkA"]!;
+    const config = STEADY["2fGXL8uhqxJ4tpgtosHZXT4zcQap6j62z3bMDxdkMvy5"]!;
+    const solana = solanaOf(new Map([
+      [POOL, captured(steady)],
+      ["2fGXL8uhqxJ4tpgtosHZXT4zcQap6j62z3bMDxdkMvy5", captured(config)],
+    ]), 477_800_345);
+    const deps = scene({ solana, feePercent: null });
+    const run = await fullRun(deps, RSI);
+    expect(run.token.pool.fee).toEqual({ bps: 205, source: "Raydium CPMM, config 2", asOf: 477_800_345 });
+    const g = await grid(deps, run.id, RSI);
+    // At 205 bps rather than the old 25, so the run's own cell still lands on the run's own return.
+    expect(g.cells[g.rows.own * g.cols.values.length + g.cols.own]?.pnlPct).toBeCloseTo(run.metrics.pnlPct, 9);
+    expect(g.holdPct).toBeCloseTo(run.metrics.holdPct, 9);
+  });
+
   test("one grid spends nothing after its run, and on a cold cache only the run's candle pages", async () => {
     const warm = scene();
     const run = await fullRun(warm, RSI);
@@ -97,7 +115,7 @@ describe("the what-if grid on live data", () => {
     expect(warm.api.credits).toBe(before);
 
     // The same stored run, read by a server whose CoinGecko cache is empty: its 40 days of hours fit one page.
-    const cold = scene(warm.store);
+    const cold = scene({ store: warm.store });
     const g = await grid(cold, run.id, RSI);
     expect(g.credits).toBe(1);
     expect(g.credits).toBeLessThanOrEqual(WHATIF_BUDGET);

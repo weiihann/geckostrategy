@@ -6,9 +6,10 @@ import { log } from "../ingest/log";
 import { createApp } from "./app";
 import { jupiterModeOf } from "../core/jupiter";
 import { jupiterRoutes } from "./jupiter";
-import { PUBLIC_MAINNET_RPC, solanaRoutes } from "./solana";
-import { openSavedStore } from "./store";
+import { feeReader } from "./fees";
+import { PUBLIC_MAINNET_RPC, solanaRpc, solanaRoutes } from "./solana";
 import { renderIndexHtml } from "./share";
+import { openSavedStore } from "./store";
 import { z } from "zod";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -32,7 +33,7 @@ const api = openClient({
 });
 const store = openSavedStore(dbPath);
 const app = createApp(
-  { api, store, now: Date.now, publicUrl },
+  { api, store, fees: feeReader({ rpc: solanaRpc(solanaRpcUrl), store }), now: Date.now, publicUrl },
   {
     // In mock mode every proxy route but /mode answers `mock`, and the web app places its orders on a mock instead.
     jupiter: jupiterRoutes({ mode: jupiterMode, apiKey: process.env.JUPITER_API_KEY || null }),

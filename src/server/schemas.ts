@@ -1,10 +1,13 @@
 /**
- * Zod for what the server reads back from SQLite. A stored run was written by an older build, possibly with another
- * engine, so it is parsed like any other input before anything trusts its shape.
+ * Zod for what is read back from storage: the server's store of runs, and the browser's own store of demo runs
+ * (web/src/data/wire.ts). A stored run was written by an older build, possibly with another engine, so it is parsed
+ * like any other input before anything trusts its shape.
  */
 import { z } from "zod";
 import type { Baseline, Candle, EndpointUsage, Fill, ImpactMethod, Metrics, Note, PoolInfo, RunResult, Skip, SplitWindow, TokenInfo, Trade } from "../core/result";
 import { PlanSchema, type Defaulted } from "../core/strategy";
+import { DEFAULT_FEE_SOURCE, FeeFactsSchema, listedFee } from "../core/fee";
+import { DEFAULT_FEE_BPS } from "../engine";
 
 const num = z.number();
 const nullableNum = num.nullable();
@@ -13,14 +16,24 @@ export const DefaultedSchema: z.ZodType<Defaulted> = z.enum(["size", "repeat", "
 
 export const CandleSchema: z.ZodType<Candle> = z.tuple([num, num, num, num, num, num]);
 
-const PoolInfoSchema: z.ZodType<PoolInfo> = z.object({
-  address: z.string(),
-  name: z.string(),
-  dex: z.string(),
-  liquidityUsd: nullableNum,
-  feeBps: nullableNum,
-  createdAt: nullableNum,
-});
+/**
+ * A pool. A run stored before fees were read from Solana kept CoinGecko's `feeBps`, null when it listed none, and
+ * charged the default fee then. Both read back as the fee that run charged.
+ */
+export const PoolInfoSchema: z.ZodType<PoolInfo> = z
+  .object({
+    address: z.string(),
+    name: z.string(),
+    dex: z.string(),
+    liquidityUsd: nullableNum,
+    fee: FeeFactsSchema.nullable().optional(),
+    feeBps: nullableNum.optional(),
+    createdAt: nullableNum,
+  })
+  .transform((stored): PoolInfo => {
+    const { feeBps, fee, ...pool } = stored;
+    return { ...pool, fee: fee ?? (feeBps === undefined || feeBps === null ? { bps: DEFAULT_FEE_BPS, source: DEFAULT_FEE_SOURCE, asOf: null } : listedFee(feeBps / 100)) };
+  });
 
 const TokenInfoSchema: z.ZodType<TokenInfo> = z.object({
   address: z.string(),

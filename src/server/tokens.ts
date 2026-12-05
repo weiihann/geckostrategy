@@ -45,8 +45,8 @@ function hit(token: TokenDetail, pool: SearchPool): TokenHit {
       name: pool.name,
       dex: pool.dex,
       liquidityUsd: pool.reserveUsd,
-      // The pool list carries no fee; the run reads the pool's own page and notes a missing fee there.
-      feeBps: null,
+      // The pool list carries no fee, and CoinGecko lists none for a Solana pool. A run reads it from the pool's own program and keeps it on its result.
+      fee: null,
       createdAt: pool.createdAt,
     },
   };

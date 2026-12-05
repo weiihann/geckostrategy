@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Link2, Orbit, Pin } from "lucide-react";
 import type { Note, RunResult } from "../../../src/core/result";
+import { feeText } from "../../../src/core/fee";
 import { pct, usdAmount, usdWholeAmount } from "../../../src/core/format";
 import { presentBaseline } from "../../../src/engine";
 import { shareUrlOf } from "../labUrl";
@@ -361,7 +362,7 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
   return (
     <div className="result">
       <div className="rhead">
-        <span className="eyebrow">Tested · {result.token.symbol} · {result.token.pool.name}</span>
+        <span className="eyebrow">Tested · {result.token.symbol} · {result.token.pool.name}{result.token.pool.fee === null ? "" : ` · ${feeText(result.token.pool.fee)}`}</span>
         <span className="rhead-actions">
           <button
             type="button"

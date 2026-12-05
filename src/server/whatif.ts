@@ -1,6 +1,6 @@
 import { WHATIF_BUDGET, type WhatIfResponse } from "../core/api";
 import { planBasics, type Size } from "../core/strategy";
-import { copyTimeline, makeQuote, sizeUsd, timeline } from "../engine";
+import { copyTimeline, feeQuote, sizeUsd, timeline } from "../engine";
 import type { QuoteFn } from "../engine/api";
 import { meter } from "../ingest/client";
 import { poolAddress } from "../ingest/coingecko";
@@ -35,12 +35,13 @@ export async function whatIf(deps: ServerDeps, id: string, sentence: string, sig
   const lookback = entry?.type === "drop_from_high" ? entry.lookback_hours : entry?.type === "rise_within" ? entry.within_hours : 0;
   const hourly = await poolCandles(api, pool, "hour", Math.max(created, plan.kind === "script" ? historyStart(from) : from - Math.ceil(lookback) * HOUR), to);
   const { size } = planBasics(plan);
-  const sol = size.currency === "SOL" ? await solCandles(api, from, to) : null;
+  // The grid charges the fee the run charged. On a PumpSwap pool that fee follows the market cap, which needs the SOL price as a SOL size does.
+  const sol = size.currency === "SOL" || token.pool.fee?.schedule !== undefined ? await solCandles(api, from, to) : null;
   const solUsd = sol === null ? () => Number.NaN : solPriceAt(sol);
   const spend = sizeUsd(size, solUsd);
-  const spendSpec: SpendSpec = sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
+  const spendSpec: SpendSpec = size.currency === "USD" || sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
   const supply = token.supply.total === null ? null : { tokens: token.supply.total, kind: "total" as const };
-  const quote = makeQuote({ feeBps: token.pool.feeBps, liquidityUsd: liquidity });
+  const quote = feeQuote(token.pool.fee, { liquidityUsd: liquidity }, solUsd);
   // Every program the grid runs draws from one budget, so the grid costs at most one run's worth of runner time.
   const budget = scriptBudget(runMs);
 

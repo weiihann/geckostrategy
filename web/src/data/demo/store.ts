@@ -1,6 +1,6 @@
 /**
  * Where finished runs wait for a reload. `getRun` reads from here, so `/?run=<id>&say=<sentence>` reopens the lab in
- * the same browser. The source takes the store as an argument, so tests run on memory and never touch localStorage.
+ * the same browser. The source takes the store as an argument, so tests run on memory and never touch the browser's localStorage.
  */
 import { z } from "zod";
 import type { RunResult } from "../../../../src/core/result";

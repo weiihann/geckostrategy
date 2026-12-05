@@ -2,10 +2,44 @@
  * Test support: the real client, cache and credit counting, with the network replaced by a function that answers
  * CoinGecko's JSON for a URL. Only *.test.ts files import this.
  */
+import { z } from "zod";
 import { openClient, type CoinGeckoClient } from "../ingest/client";
 import type { Candle } from "../core/result";
 import type { ServerDeps } from "./deps";
+import { feeReader } from "./fees";
+import { solanaRpc, type RpcAccount } from "./solana";
 import { openSavedStore } from "./store";
+
+/** One JSON-RPC request as the fee reader sends it. */
+const RpcRequest = z.object({ method: z.string(), params: z.tuple([z.array(z.string()), z.unknown()]) });
+
+/** A Solana answering from captured accounts: the `fetch` a reader takes, and the addresses each call asked for. */
+export interface FakeSolana {
+  readonly send: typeof fetch;
+  readonly asked: string[][];
+}
+
+/** A Solana that answers getMultipleAccounts from `accounts`, null for an address it does not hold, all at `slot`. Every call's addresses are recorded in `asked`. */
+export function solanaOf(accounts: ReadonlyMap<string, RpcAccount>, slot = 477800345): FakeSolana {
+  const asked: string[][] = [];
+  const send: typeof fetch = Object.assign(
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      const request = RpcRequest.parse(JSON.parse(String(init?.body)));
+      asked.push(request.params[0]);
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot }, value: request.params[0].map((address) => accounts.get(address) ?? null) } });
+    },
+    { preconnect: () => {} },
+  );
+  return { send, asked };
+}
+
+/** A Solana nothing can reach, so every fee read comes back unread. */
+const unreachable: typeof fetch = Object.assign(
+  async () => {
+    throw new Error("socket closed");
+  },
+  { preconnect: () => {} },
+);
 
 /** Answers a CoinGecko URL with its JSON body, or null for a 404. A promise holds the answer back, for tests that need a call in flight. */
 export type Answer = (url: URL) => unknown;
@@ -23,8 +57,10 @@ function fixtureClient(answer: Answer): CoinGeckoClient {
   });
 }
 
-export function fixtureDeps(answer: Answer, nowMs: number): ServerDeps & { api: CoinGeckoClient } {
-  return { api: fixtureClient(answer), store: openSavedStore(":memory:"), now: () => nowMs, publicUrl: "https://gecko.test" };
+/** The server's deps on an in-memory store. `solana` answers the pool fee reader; without it Solana is unreachable. */
+export function fixtureDeps(answer: Answer, nowMs: number, solana?: typeof fetch): ServerDeps & { api: CoinGeckoClient } {
+  const store = openSavedStore(":memory:");
+  return { api: fixtureClient(answer), store, fees: feeReader({ rpc: solanaRpc("https://rpc.test", solana ?? unreachable), store }), now: () => nowMs, publicUrl: "https://gecko.test" };
 }
 
 /**

@@ -1,26 +1,20 @@
 /**
- * Schemas for what the server sends, so the live source parses every response at the boundary. Each one is typed
- * against the contract in src/core, so the compiler fails here the moment a contract type and its schema drift.
+ * Schemas for what the server sends, so the live source parses every response at the boundary. The demo's store reads
+ * its own runs from localStorage through them too, so a pool is read back with the server's schema: a run stored by an
+ * older build carries its fee under another name. Each schema is typed against the contract in src/core, so the compiler
+ * fails here the moment a contract type and its schema drift.
  */
 import { z } from "zod";
 import type { CohortResponse, PreviewResponse, Progress, RunEvent, ScriptSaved, TokensResponse, TopTraders, WalletLookup, WhatIfAxis, WhatIfHoldout, WhatIfResponse } from "../../../src/core/api";
 import type { Cohort, CohortRow, CohortSummary } from "../../../src/core/cohort";
-import type { Baseline, Candle, EndpointUsage, Fill, Note, PoolInfo, RunResult, SplitWindow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
+import type { Baseline, Candle, EndpointUsage, Fill, Note, RunResult, SplitWindow, TokenCandidate, TokenInfo, Trade } from "../../../src/core/result";
 import { CopyWindowSchema, PlanSchema } from "../../../src/core/strategy";
+import { PoolInfoSchema as PoolSchema } from "../../../src/server/schemas";
 
 const num = z.number();
 const nullableNum = z.number().nullable();
 
 const CandleSchema: z.ZodType<Candle> = z.tuple([num, num, num, num, num, num]);
-
-const PoolSchema: z.ZodType<PoolInfo> = z.object({
-  address: z.string(),
-  name: z.string(),
-  dex: z.string(),
-  liquidityUsd: nullableNum,
-  feeBps: nullableNum,
-  createdAt: nullableNum,
-});
 
 const SupplySchema = z.object({ circulating: nullableNum, total: nullableNum });
 

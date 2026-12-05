@@ -1,3 +1,4 @@
+import type { FeeFacts } from "./fee";
 import type { Defaulted, Plan } from "./strategy";
 
 /** `[unix seconds, open, high, low, close, volume]`, prices in USD, oldest first. */
@@ -21,8 +22,11 @@ export interface PoolInfo {
   readonly name: string;
   readonly dex: string;
   readonly liquidityUsd: number | null;
-  /** Null when the API has no fee for the pool. The run then charges 25 bps and adds a note. */
-  readonly feeBps: number | null;
+  /**
+   * What the pool charges on each swap and where the number came from. Null until a run reads it: CoinGecko lists no
+   * fee for a Solana pool, so the run reads the pool's own program on Solana, and charges 25 bps when that read fails.
+   */
+  readonly fee: FeeFacts | null;
   /** Unix milliseconds. */
   readonly createdAt: number | null;
 }
@@ -124,7 +128,7 @@ export interface Metrics {
 
 export interface Note {
   readonly level: "info" | "warn";
-  /** Stable id the UI can key on, for example "chart_levels", "default_fee", "ambiguous_candle", "supply_total". */
+  /** Stable id the UI can key on, for example "chart_levels", "pool_fee", "ambiguous_candle", "supply_total". */
   readonly code: string;
   readonly text: string;
 }

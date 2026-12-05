@@ -8,11 +8,12 @@ import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
 import type { Candle, Fill, Note, RunErrorCode, RunOutcome, RunResult, TokenInfo } from "../core/result";
 import { MINUTE_MAX_DAYS, planBasics, type CopyAsk, type Defaulted, type Period, type Plan, type Script } from "../core/strategy";
-import { copyTimeline, effectiveDepthUsd, fitPoolDepth, ledger, makeQuote, mergeNotes, periodSplits, randomBaseline, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
+import { baselineFeeBps, copyTimeline, effectiveDepthUsd, feeQuote, fitPoolDepth, ledger, mergeNotes, periodSplits, randomBaseline, SILENT_FEE_NOTE, sizeUsd, timeline, zeroCostQuote, type PoolTrade } from "../engine";
 import type { Intent, Market, Timeline } from "../engine/api";
 import { BudgetError, CancelledError, meter, type CoinGeckoGet, type Meter } from "../ingest/client";
 import { tokenDetail, tradesRange, type PoolAddress, type WalletAddress } from "../ingest/coingecko";
 import { poolDetail } from "../ingest/pool";
+import { resolveFee } from "./fees";
 import { historyStart, MINUTE_HISTORY } from "../script/adapter";
 import { ScriptError } from "../script/error";
 import { engineHash } from "../../scripts/engine-hash";
@@ -141,7 +142,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const { plan, defaulted } = planned;
   if (plan.kind === "copy") emit({ step: "wallet", text: readText(plan.copy.wallet, plan.copy.read, day.format) });
   const { token: named, size, period } = planBasics(plan);
-  // Creation, fee and name never change, so any stored answer resolves the period and finds a stored run for free.
+  // Creation, the fee CoinGecko lists and the name never change, so any stored answer resolves the period and finds a stored run for free.
   const known = await poolDetail(api, { pool });
   if (known.kind === "error") {
     return known.status === 404 ? fail("token_not_found", `CoinGecko has no Solana pool ${pool}.`) : fail("upstream", `CoinGecko answered ${known.status} for the pool.`);
@@ -157,10 +158,15 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   }
   const id = runId(plan, pool, { from: span.from, to: span.to });
   const stored = storedRun(deps, id);
-  if (stored !== null) {
+  // A run made while Solana did not answer charged an assumed fee. It stays open by its id, but is never served as this plan's run again: the plan runs once more, asks Solana again, and that run replaces it.
+  const silentSolana = stored?.notes.some((n) => n.code === SILENT_FEE_NOTE) ?? false;
+  if (stored !== null && !silentSolana) {
     emit({ step: "simulate", text: "This exact run is stored, so it loaded without a call to CoinGecko" });
     return { ok: true, result: stored };
   }
+
+  // The fee is CoinGecko's where it lists one, which is never on Solana, and otherwise the pool's own program's, read from Solana while the candles load.
+  const feeRead = known.data.info.fee === null ? deps.fees.read(pool) : null;
 
   const [detail, token] = await Promise.all([
     poolDetail(api, { pool }, { maxAgeMs: LIVE_MS }),
@@ -203,10 +209,13 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   });
 
   const supply = coin.totalSupply === null ? null : { tokens: coin.totalSupply, kind: "total" as const };
-  const sol = size.currency === "SOL" ? await solCandles(api, span.from, span.to) : null;
+  // A fee that follows the pool's market cap needs the SOL price across the period, as a SOL size does.
+  const feeFromChain = await feeRead;
+  const byMarketCap = feeFromChain !== null && feeFromChain.kind === "read" && feeFromChain.fee.schedule !== undefined;
+  const sol = size.currency === "SOL" || byMarketCap ? await solCandles(api, span.from, span.to) : null;
   const solUsd = sol === null ? () => Number.NaN : solPriceAt(sol);
   const spend = sizeUsd(size, solUsd);
-  const spendSpec: SpendSpec = sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
+  const spendSpec: SpendSpec = size.currency === "USD" || sol === null ? { kind: "usd", amount: size.amount } : { kind: "sol", amount: size.amount, candles: sol };
   const decide: (market: Market) => Timeline | Promise<Timeline> =
     plan.kind === "rule"
       ? (m) => timeline(plan.strategy, m, spend)
@@ -263,7 +272,9 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   // Orders from the moment trading stopped meet the reserve left; the trades just loaded can date that moment.
   const stoppedMs = tradingStopped(candles, fetched.map((f) => f.window)) ?? lastEndMs;
   const end = endsOnReserve && liquidity !== null ? { end: { liquidityUsd: liquidity, fromMs: stoppedMs } } : {};
-  const quote = makeQuote({ feeBps: poolInfo.feeBps, trades, liquidityUsd: liquidity, ...end });
+  // The fee the swaps pay, and what the result says about where it came from. A stored run keeps both.
+  const fee = resolveFee({ listed: poolInfo.fee, read: feeFromChain, dex: poolInfo.dex, candles, solUsd });
+  const quote = feeQuote(fee.facts, { trades, liquidityUsd: liquidity, ...end }, solUsd);
   const books = ledger(size, intents, sim.market, quote, solUsd);
   emit({ step: "simulate", text: `Simulated ${plural(books.metrics.trades, "trade")} over ${plural(candles.length, "hour")}` });
 
@@ -278,7 +289,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const note = (code: string, text: string, when: boolean): Note[] => (when ? [{ level: "info", code, text }] : []);
   const notes: Note[] = [
     ...mergeNotes(sim.answer.notes, books.notes),
-    ...note("default_fee", "CoinGecko lists no fee for this pool, so each swap pays 25 bps.", poolInfo.feeBps === null),
+    ...fee.notes,
     ...note("period_clamped", `The pool was created on ${day.format(createdAt)}, so the period starts there.`, span.clamped),
     ...note(
       "impact_liquidity",
@@ -329,7 +340,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
         candles,
         trades: books.trades,
         pnlPct: books.metrics.pnlPct,
-        feeBps: poolInfo.feeBps,
+        feeBps: baselineFeeBps(fee.facts, candles, solUsd),
         depthUsd: effectiveDepthUsd(books.trades, liquidity),
         drainedAtMs,
       });
@@ -345,7 +356,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     createdAt: nowMs,
     plan,
     defaulted,
-    token: info,
+    token: { ...info, pool: { ...info.pool, fee: fee.facts } },
     period: { from: span.from * 1000, to: span.to * 1000 },
     candles,
     equity: books.equity,

@@ -56,7 +56,7 @@ describe("the plan-transferability rule", () => {
 const HOUR = 3_600;
 const T0 = Date.UTC(2026, 9, 1) / 1000;
 const token: CohortToken = { symbol: "T", name: "Test", address: "T".repeat(43), image: null };
-const pool: PoolInfo = { address: "P".repeat(43), name: "T / SOL", dex: "raydium", liquidityUsd: 400_000, feeBps: 25, createdAt: (T0 - 10 * 24 * HOUR) * 1000 };
+const pool: PoolInfo = { address: "P".repeat(43), name: "T / SOL", dex: "raydium", liquidityUsd: 400_000, fee: { bps: 25, source: "CoinGecko", asOf: null }, createdAt: (T0 - 10 * 24 * HOUR) * 1000 };
 const member = { token, pool, origin: "traded" as const, ageDays: 10 };
 const tested = (symbol: string, pnlPct: number, holdPct: number, diedAt: number | null): CohortRow => ({ ...member, token: { ...token, symbol }, kind: "tested", pnlPct, holdPct, trades: 3, diedAt });
 const candles = (lastTradedHour: number | null): Candle[] =>

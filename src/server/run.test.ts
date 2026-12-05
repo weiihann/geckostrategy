@@ -2,15 +2,23 @@ import { describe, expect, test } from "bun:test";
 import type { Progress } from "../core/api";
 import type { Candle } from "../core/result";
 import type { Plan, Strategy } from "../core/strategy";
+import { SILENT_FEE_NOTE } from "../engine";
 import { poolAddress } from "../ingest/coingecko";
-import { fixtureDeps, ohlcvBody, poolBody, tokenData, tradesFrom } from "./fixture";
+import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, solanaOf, tokenData, tradesFrom, type FakeSolana } from "./fixture";
 import { runPlan, storedRun } from "./run";
+import { SPCX7F, STEADY, TSLAX, captured } from "./feeFixtures";
+import type { RpcAccount } from "./solana";
+import { openSavedStore } from "./store";
 
 const POOL = "P".repeat(43);
 const TOKEN = "T".repeat(43);
 const QUOTE = "S".repeat(43);
 const T0 = Date.UTC(2026, 10, 1);
 const NOW = T0 + 10.5 * 3_600_000;
+/** The SOL pool a run reads the SOL price from when its pool's fee follows the market cap, flat at $100. */
+const SOL_POOL = "3".repeat(43);
+const WSOL = "So11111111111111111111111111111111111111112";
+const SOL: Candle[] = Array.from({ length: 48 + 31 * 24 }, (_, i): Candle => [T0 / 1000 + (i - 48) * 3_600, 100, 100, 100, 100, 10]);
 const hour = (i: number) => T0 / 1000 + i * 3_600;
 
 /** Flat at $1, then hour 3 runs to $1.20: a 10% take profit lands inside it. */
@@ -35,6 +43,24 @@ const strategy: Strategy = {
 };
 const rule = (s: Strategy): Plan => ({ kind: "rule", strategy: s });
 
+/** A default buy at the first bar, a $250 buy at the close of the second, and a stop 5% under the script's average entry. */
+const MIXED_BUYS = `let sized = false;
+export default function onBar(t) {
+  if (t.bars.length === 1 && t.positions === 0) { t.buy(); return; }
+  if (t.bars.length === 2 && t.positions === 1 && !sized) { sized = true; t.buy({ usd: 250 }); return; }
+  if (t.position && sized) t.sellStop({ fromEntry: -5 }, { tag: "stop" });
+}`;
+/** $1, a run to $1.10, a fall to $0.96 inside the third hour, then about $0.94. */
+const TO_THE_STOP: Candle[] = (
+  [
+    [1, 1.01, 0.99, 1],
+    [1, 1.11, 1, 1.1],
+    [1.1, 1.12, 1.09, 1.1],
+    [1.1, 1.1, 0.96, 0.97],
+    [0.97, 0.98, 0.93, 0.94],
+    ...Array.from({ length: 5 }, (): [number, number, number, number] => [0.94, 0.95, 0.93, 0.94]),
+  ] satisfies [number, number, number, number][]
+).map(([o, h, l, c], i): Candle => [hour(i), o, h, l, c, 100]);
 /** One pool's CoinGecko answers. Minute candles come per hour asked; trades per window asked, empty when absent. */
 interface Scene {
   readonly hourly: readonly Candle[];
@@ -43,6 +69,10 @@ interface Scene {
   readonly reserveUsd?: string;
   readonly createdAt?: number;
   readonly now?: number;
+  /** What CoinGecko lists as the pool's fee in percent. "0.25" unless a test says null. */
+  readonly feePercent?: string | null;
+  /** Solana's answers to the fee reader. Without it Solana is unreachable. */
+  readonly solana?: FakeSolana;
 }
 
 function scene(s: Scene) {
@@ -52,9 +82,11 @@ function scene(s: Scene) {
     const path = url.pathname.replace("/api/v3/onchain/networks/solana", "");
     const before = Number(url.searchParams.get("before_timestamp"));
     if (path === `/pools/${POOL}`) {
-      return poolBody({ pool: POOL, token: TOKEN, createdAt: s.createdAt ?? T0, name: "TEST / SOL", feePercent: "0.25", reserveUsd: s.reserveUsd ?? "200000" });
+      return poolBody({ pool: POOL, token: TOKEN, createdAt: s.createdAt ?? T0, name: "TEST / SOL", feePercent: s.feePercent === undefined ? "0.25" : s.feePercent, reserveUsd: s.reserveUsd ?? "200000" });
     }
     if (path === `/tokens/${TOKEN}`) return { data: tokenData({ token: TOKEN, symbol: "$TEST", name: "Test", supply: "1000000" }) };
+    if (path === `/tokens/${WSOL}/pools`) return { data: [searchPoolData({ pool: SOL_POOL, token: WSOL, name: "SOL / USDC", reserveUsd: "9000000", createdAt: T0 - 48 * 3_600_000 })] };
+    if (path === `/pools/${SOL_POOL}/ohlcv/hour`) return ohlcvBody(SOL.filter((c) => c[0] <= before));
     if (path === `/pools/${POOL}/ohlcv/hour`) return ohlcvBody(s.hourly.filter((c) => c[0] <= before));
     if (path === `/pools/${POOL}/ohlcv/minute`) {
       minuteQueries.push(url.searchParams);
@@ -67,7 +99,7 @@ function scene(s: Scene) {
       return { data: s.trades?.(from, to) ?? [], meta: { next_cursor: null } };
     }
     return null;
-  }, s.now ?? NOW);
+  }, s.now ?? NOW, s.solana?.send);
   return { deps, minuteQueries, tradeQueries };
 }
 
@@ -84,8 +116,9 @@ describe("a live run", () => {
 
     expect(result.period).toEqual({ from: T0, to: T0 + 10 * 3_600_000 });
     expect(result.notes.map((n) => n.code)).toContain("period_clamped");
-    expect(result.notes.map((n) => n.code)).not.toContain("default_fee");
-    expect(result.token.pool.feeBps).toBe(25);
+    // CoinGecko lists this pool's fee, so it comes first and Solana is never asked.
+    expect(result.token.pool.fee).toEqual({ bps: 25, source: "CoinGecko", asOf: null });
+    expect(result.notes.find((n) => n.code === "pool_fee")?.text).toBe("Each swap pays 25 bps, the fee CoinGecko lists for this pool.");
 
     const asked = minuteQueries.map((q) => [q.get("limit"), q.get("before_timestamp")]);
     expect(asked).toContainEqual(["60", String(hour(3) + 3_599)]);
@@ -344,5 +377,140 @@ describe("gross equity and provenance", () => {
     expect(reopened).not.toBeNull();
     expect(reopened!.provenance).toEqual(prov);
     expect(reopened!.grossEquity).toEqual(first.result.grossEquity);
+  });
+});
+
+describe("the fee a run charges", () => {
+  type Captured = Readonly<Record<string, { readonly owner: string; readonly data: string }>>;
+  const address = poolAddress.parse(POOL);
+  /** Solana holding a captured pool at the run's pool address, with the accounts its fee is read from. */
+  const chain = (set: Captured) => solanaOf(new Map(Object.entries(set).map(([key, account], i): [string, RpcAccount] => [i === 0 ? POOL : key, captured(account)])), 477_800_345);
+
+  test("a pool CoinGecko lists no fee for is read from its own program on Solana, the result keeps the fee, and a reload reads nothing", async () => {
+    const solana = chain(STEADY);
+    const { deps } = scene({ hourly: HOURLY, minutes: (h) => (h === hour(3) ? MINUTES : []), trades: (from) => tradesFrom(from, TOKEN, QUOTE), feePercent: null, solana });
+    const request = { plan: rule(strategy), defaulted: [], pool: address };
+    const outcome = await runPlan(deps, request, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { result } = outcome;
+    expect(result.token.pool.fee).toEqual({ bps: 205, source: "Raydium CPMM, config 2", asOf: 477_800_345 });
+    expect(result.notes.find((n) => n.code === "pool_fee")?.text).toBe("Each swap pays 205 bps from Raydium CPMM, config 2, read on Solana at slot 477,800,345.");
+    // A buy pays the fee out of what it spends and a sell out of what it takes in.
+    const [trade] = result.trades;
+    const buy = trade?.buys[0];
+    const sell = trade?.sells[0];
+    if (buy === undefined || sell === undefined) throw new Error("the run should have traded");
+    expect(buy.feeUsd / (buy.usd + buy.feeUsd)).toBeCloseTo(0.0205, 10);
+    expect(sell.feeUsd / sell.usd).toBeCloseTo(0.0205, 10);
+    // The pool's own account, then the config it names.
+    expect(solana.asked).toHaveLength(2);
+
+    const again = await runPlan(deps, request, () => {});
+    expect(again.ok && again.result).toEqual(result);
+    expect(solana.asked).toHaveLength(2);
+  });
+
+  test("a PumpSwap pool that crosses a tier inside the period pays each fill the tier of its own moment", async () => {
+    // With SOL at $100, SPCX7F's 999.9M tokens are worth about 10M SOL at $1, which is PumpSwap's lowest-fee tier at 30 bps, and about 100 SOL at $0.00001, its highest at 125 bps.
+    const crash: Candle[] = HOURLY.map((c, i): Candle => (i < 4 ? c : [c[0], 0.00001, 0.00001, 0.00001, 0.00001, 100]));
+    const { deps } = scene({ hourly: crash, trades: () => [], feePercent: null, solana: chain(SPCX7F) });
+    const timed: Strategy = { ...strategy, exits: [{ type: "after_hours", hours: 5 }] };
+    const outcome = await runPlan(deps, { plan: rule(timed), defaulted: [], pool: address }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { result } = outcome;
+    expect(result.token.pool.fee).toMatchObject({
+      bps: 30,
+      source: "PumpSwap tier, market cap at the fill",
+      asOf: 477_800_345,
+      moves: [{ fromMs: T0, bps: 30 }, { fromMs: hour(4) * 1000, bps: 125 }],
+    });
+    const [trade] = result.trades;
+    const buy = trade?.buys[0];
+    const sell = trade?.sells[0];
+    if (buy === undefined || sell === undefined) throw new Error("the run should have traded");
+    expect(buy.marketPrice).toBe(1);
+    expect(buy.feeUsd / (buy.usd + buy.feeUsd)).toBeCloseTo(0.003, 10);
+    expect(sell.marketPrice).toBe(0.00001);
+    expect(sell.feeUsd / sell.usd).toBeCloseTo(0.0125, 10);
+    expect(result.notes.find((n) => n.code === "pool_fee")?.text).toBe(
+      "Each swap pays the tier of its own moment, by market cap. It was 30 bps at the start of the period, then 125 bps from Nov 1, 04:00 UTC. The tiers were read on Solana at slot 477,800,345.",
+    );
+  });
+
+  test("when Solana cannot be reached the fee is the default, and a warning says it is an assumption", async () => {
+    const { deps } = scene({ hourly: HOURLY, trades: (from) => tradesFrom(from, TOKEN, QUOTE), feePercent: null });
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: address }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const [trade] = outcome.result.trades;
+    const buy = trade?.buys[0];
+    if (buy === undefined) throw new Error("the run should have traded");
+    expect(buy.feeUsd / (buy.usd + buy.feeUsd)).toBeCloseTo(0.0025, 10);
+    expect(outcome.result.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
+    // Its own code marks the run as one to make again, since Solana's silence passes.
+    expect(outcome.result.notes.find((n) => n.code === SILENT_FEE_NOTE)).toEqual({
+      level: "warn",
+      code: SILENT_FEE_NOTE,
+      text: "The fee is an assumption of 25 bps. Solana did not answer, so the pool's fee could not be read.",
+    });
+  });
+
+  test("a run made while Solana did not answer is made again on the next run of its plan, which reads the fee, and that run is kept", async () => {
+    const store = openSavedStore(":memory:");
+    const on = (solana?: FakeSolana) => ({ ...scene({ hourly: HOURLY, trades: (from) => tradesFrom(from, TOKEN, QUOTE), feePercent: null, ...(solana === undefined ? {} : { solana }) }).deps, store });
+    const down = on();
+    const solana = chain(STEADY);
+    const up = on(solana);
+    const request = { plan: rule(strategy), defaulted: [], pool: address };
+    const during = await runPlan(down, request, () => {});
+    if (!during.ok) throw new Error(during.error.message);
+    expect(during.result.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
+    expect(storedRun(up, during.result.id)?.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
+
+    const after = await runPlan(up, request, () => {});
+    expect(after.ok && after.result.token.pool.fee).toEqual({ bps: 205, source: "Raydium CPMM, config 2", asOf: 477_800_345 });
+    expect(solana.asked).toHaveLength(2);
+    // The same id now holds the run that read the fee, and it is final: the next run of the plan loads it.
+    expect(storedRun(up, during.result.id)?.token.pool.fee).toEqual({ bps: 205, source: "Raydium CPMM, config 2", asOf: 477_800_345 });
+    expect(await runPlan(up, request, () => {})).toEqual(after);
+    expect(solana.asked).toHaveLength(2);
+  });
+
+  test("a script sized in USD still weighs a default buy in dollars on a pool whose fee follows the market cap, which loads the SOL price", async () => {
+    // The ledger spends $1,000 at $1.00 and $250 at $1.10, so the script's average entry is $1.02 and its stop hangs at $0.969, inside hour 3. Weighed as 1,000 SOL at $100, the default buy swamps the sized one, the entry reads $1.0002 and the stop waits for hour 4.
+    const stopOf = async (set: Captured) => {
+      const { deps } = scene({ hourly: TO_THE_STOP, feePercent: null, solana: chain(set) });
+      const outcome = await runPlan(deps, { plan: script(MIXED_BUYS), defaulted: [], pool: address }, () => {});
+      if (!outcome.ok) throw new Error(outcome.error.message);
+      const stop = outcome.result.trades[0]?.sells.find((s) => s.tag === "stop");
+      if (stop === undefined) throw new Error("the script should have bought twice and stopped out");
+      return { ts: stop.ts, price: stop.marketPrice };
+    };
+    const tiered = await stopOf(SPCX7F);
+    expect(tiered.ts).toBe(hour(3) * 1000);
+    expect(tiered.price).toBeCloseTo(0.9676, 3);
+    // The SOL price a tier fee needs changes the fee and nothing else: on a pool with a fixed fee the same script stops on the same candle at the same price.
+    expect(tiered).toEqual(await stopOf(STEADY));
+  });
+
+  test("a pool whose program the reader does not know is charged the default, and the warning names its DEX", async () => {
+    const { deps } = scene({ hourly: HOURLY, trades: (from) => tradesFrom(from, TOKEN, QUOTE), feePercent: null, solana: chain(TSLAX) });
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: address }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(outcome.result.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
+    expect(outcome.result.notes.find((n) => n.code === "pool_fee")?.text).toBe("The fee is an assumption of 25 bps. GeckoStrategy does not read the fee of a raydium pool yet.");
+  });
+
+  test("a run stored before fees were read from Solana loads with the fee it charged then", async () => {
+    const { deps } = fixture();
+    const outcome = await runPlan(deps, { plan: rule(strategy), defaulted: [], pool: address }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { id, token } = outcome.result;
+    const { fee, ...pool } = token.pool;
+    // The shape the store held before: CoinGecko's `feeBps`, which said 25 here and null on a Solana pool.
+    const old = (feeBps: number | null) => ({ ...outcome.result, token: { ...token, pool: { ...pool, feeBps } } });
+    deps.store.put(id, old(25));
+    expect(storedRun(deps, id)?.token.pool.fee).toEqual({ bps: 25, source: "CoinGecko", asOf: null });
+    deps.store.put(id, old(null));
+    expect(storedRun(deps, id)?.token.pool.fee).toEqual({ bps: 25, source: "default", asOf: null });
   });
 });

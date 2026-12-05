@@ -8,6 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { RunResult } from "../core/result";
+import type { FeeFacts } from "../core/fee";
 import { pct, usdAmount } from "../core/format";
 import { COHORT_REFUSAL_TEXT, cohortRefusal, type Cohort } from "../core/cohort";
 import { copyLink, DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, planBasics, ScriptSchema, SizeSchema, type Defaulted, type Period } from "../core/strategy";
@@ -40,6 +41,17 @@ function link(result: RunResult, publicUrl: string): string | null {
   return `${publicUrl}/?${new URLSearchParams({ run: result.id, say }).toString()}`;
 }
 
+/** What a model needs to judge a run's fee: the basis points on each swap, where the number came from, and each change inside the period. The fee sits on the pool; null when nothing ever read it. */
+function feeSummary(fee: FeeFacts | null) {
+  if (fee === null) return null;
+  return {
+    bps: fee.bps,
+    source: fee.source,
+    slot: fee.asOf,
+    ...(fee.moves === undefined ? {} : { moves: fee.moves.map((move) => ({ from: iso(move.fromMs), bps: move.bps })) }),
+  };
+}
+
 /** What a model needs to judge a run and pass it on, without the candles and equity curve. */
 export function summarize(result: RunResult, publicUrl: string, creditsSpent: number) {
   const m = result.metrics;
@@ -51,7 +63,7 @@ export function summarize(result: RunResult, publicUrl: string, creditsSpent: nu
     run_id: result.id,
     link: link(result, publicUrl),
     token: { symbol: result.token.symbol, name: result.token.name, mint: result.token.address },
-    pool: { address: pool.address, name: pool.name, dex: pool.dex, liquidity_usd: pool.liquidityUsd, fee_bps: pool.feeBps },
+    pool: { address: pool.address, name: pool.name, dex: pool.dex, liquidity_usd: pool.liquidityUsd, fee: feeSummary(pool.fee) },
     period: { from: iso(result.period.from), to: iso(result.period.to) },
     size,
     defaulted: result.defaulted,

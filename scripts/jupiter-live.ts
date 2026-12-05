@@ -23,7 +23,8 @@ import { shortId } from "../src/core/format";
 import type { SimulationOutcome } from "../src/core/solana";
 import { createApp } from "../src/server/app";
 import { jupiterRoutes } from "../src/server/jupiter";
-import { solanaRoutes } from "../src/server/solana";
+import { feeReader } from "../src/server/fees";
+import { solanaRpc, solanaRoutes } from "../src/server/solana";
 import { openSavedStore } from "../src/server/store";
 import { cancel, jupiterApi, prepare, refusalOf, signIn, signAndPlace, ticketFor, type Signer, type Ticket } from "../web/src/jupiter/live";
 import { rehearse, simulateVia } from "../web/src/jupiter/rehearsal";
@@ -117,7 +118,7 @@ const signer: Signer = {
 
 // The server as main.ts builds it, but keyless, so JUPITER_API_KEY in .env cannot change the run: live for --send, rehearsal for --simulate.
 const app = createApp(
-  { api: { get: () => Promise.reject(new Error("The Jupiter harness never calls CoinGecko.")), credits: 0 }, store: openSavedStore(":memory:"), now: Date.now, publicUrl: "http://localhost" },
+  { api: { get: () => Promise.reject(new Error("The Jupiter harness never calls CoinGecko.")), credits: 0 }, store: openSavedStore(":memory:"), fees: feeReader({ rpc: solanaRpc(RPC), store: openSavedStore(":memory:") }), now: Date.now, publicUrl: "http://localhost" },
   {
     trustFlyClientIp: false,
     publicOrigin: null,

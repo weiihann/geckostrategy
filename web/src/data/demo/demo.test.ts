@@ -228,7 +228,8 @@ describe("the cohort on the demo's tokens", () => {
       ["XTEN", "left_out"],
     ]);
     expect(cohort.selection).toBe("The demo's 7 other bundled tokens, picked by hand, with 6 of them over the period.");
-    expect(cohort.limits).toContain("no survivorship sample");
+    // TSLAX trades on a program the fee reader does not know, so the bundle carries no fee for its pool and its row pays the assumed one.
+    expect(cohort.limits).toBe("A hand-picked set of tokens that all still trade, so it is no survivorship sample and cannot show a gap. The fee of 1 token, TSLAX, could not be read, so it is charged the assumed 25 bps.");
     expect(cohort.approx).toBeNull();
     expect(cohort.credits).toBe(0);
     expect(cohort.summary.died).toBe(0);
