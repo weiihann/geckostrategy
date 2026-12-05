@@ -98,7 +98,10 @@ export interface Metrics {
   readonly unrealizedUsd: number;
   /** Peak cash in USD the plan ever needed at risk to fund its buys, accounting for prior realized losses. */
   readonly maxInvestedUsd: number;
-  /** Buying at the first candle and holding to the last, after the same fee and impact. */
+  /**
+   * Buying at the first candle and holding to the last, after the same fee and impact. When the pool refuses the
+   * opening buy, the price move alone, which the run's `hold_price_move` note says.
+   */
   readonly holdPct: number;
   readonly feesUsd: number;
   readonly impactUsd: number;

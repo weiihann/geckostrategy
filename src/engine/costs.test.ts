@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { CopyAction } from "../core/strategy";
 import type { Intent, Quote, QuoteFn } from "./api";
+import { copyTimeline } from "./copy";
 import { fitPoolDepth, makeQuote, zeroCostQuote, type PoolTrade } from "./costs";
 import { candle, HOUR, hours, market, run, solAt20, strategy, T0 } from "./fixtures";
 import { ledger } from "./ledger";
@@ -225,7 +227,7 @@ describe("zeroCostQuote", () => {
     const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
     const rCrash = run(s, mCrash);
     const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
-    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filled), solAt20);
     expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.equity.at(-1)![1]).toBeCloseTo(-500, 6);
@@ -233,7 +235,7 @@ describe("zeroCostQuote", () => {
     const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
     const rMoon = run(s, mMoon);
     const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
-    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filled), solAt20);
     expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
   });
@@ -247,7 +249,7 @@ describe("zeroCostQuote", () => {
     const m = market(hours([candle(1, 1, 1, 1), candle(5.05, 5.05, 5.05, 5.05), candle(1, 1, 1, 1)]));
     const r = run(s, m);
     const net = ledger(s.size, r.intents, m, quote, solAt20);
-    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filled), solAt20);
     expect(net.skips).toEqual([]);
     expect(gross.skips).toEqual([]);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(4050, 6);
@@ -267,7 +269,7 @@ describe("zeroCostQuote", () => {
     const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
     const rMoon = run(s, mMoon);
     const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
-    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filled), solAt20);
     expect(netMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.equity.at(-1)![1]).toBeGreaterThan(netMoon.equity.at(-1)![1]);
@@ -275,7 +277,7 @@ describe("zeroCostQuote", () => {
     const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
     const rCrash = run(s, mCrash);
     const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
-    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filled), solAt20);
     expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.equity.at(-1)![1]).toBeGreaterThan(netCrash.equity.at(-1)![1]);
@@ -293,7 +295,7 @@ describe("zeroCostQuote", () => {
     const m = market(hours([candle(1, 1, 1, 1), candle(10.1, 10.1, 10.1, 10.1), candle(1, 1, 1, 1)]));
     const r = run(s, m);
     const net = ledger(s.size, r.intents, m, quote, solAt20);
-    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    const gross = ledger(s.size, r.intents, m, zeroCostQuote(quote, net.filled), solAt20);
     expect(net.skips).toEqual([]);
     expect(gross.skips).toEqual([]);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(9100, 6);
@@ -310,7 +312,7 @@ describe("zeroCostQuote", () => {
     const mMoon = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(50, 50, 50, 50)]));
     const rMoon = run(s, mMoon);
     const netMoon = ledger(s.size, rMoon.intents, mMoon, quote, solAt20);
-    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filledSells), solAt20);
+    const grossMoon = ledger(s.size, rMoon.intents, mMoon, zeroCostQuote(quote, netMoon.filled), solAt20);
     expect(netMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossMoon.trades[0]!.sells).toHaveLength(1);
@@ -321,7 +323,7 @@ describe("zeroCostQuote", () => {
     const mCrash = market(hours([candle(1, 1, 1, 1), candle(10, 10, 10, 10), candle(0.5, 0.5, 0.5, 0.5)]));
     const rCrash = run(s, mCrash);
     const netCrash = ledger(s.size, rCrash.intents, mCrash, quote, solAt20);
-    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filledSells), solAt20);
+    const grossCrash = ledger(s.size, rCrash.intents, mCrash, zeroCostQuote(quote, netCrash.filled), solAt20);
     expect(netCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(grossCrash.trades[0]!.sells).toHaveLength(1);
@@ -342,27 +344,62 @@ describe("zeroCostQuote", () => {
       { position: 1, side: "sell", ts: (T0 + HOUR) * 1000, reason: "take_profit", text, marketPrice: 10, portion: 0.25, timing: "hour", gap: true, ambiguous: false, atOpen: true },
     ];
     const net = ledger(size, intents, m, quote, solAt20);
-    const gross = ledger(size, intents, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    const gross = ledger(size, intents, m, zeroCostQuote(quote, net.filled), solAt20);
     expect(net.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(gross.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
     expect(gross.trades[0]!.sells).toHaveLength(1);
     expect(gross.trades[0]!.sells[0]!.tokens).toBeCloseTo(250, 6);
     expect(gross.equity.at(-1)![1]).toBeCloseTo(39_000, 6);
     expect(gross.equity.at(-1)![1]).toBeGreaterThan(net.equity.at(-1)![1]);
-    expect(net.filledSells.has(intents[0]!)).toBe(false);
-    expect(net.filledSells.has(intents[1]!)).toBe(false);
-    expect(net.filledSells.has(intents[2]!)).toBe(true);
+    expect(net.filled.has(intents[0]!)).toBe(true);
+    expect(net.filled.has(intents[1]!)).toBe(false);
+    expect(net.filled.has(intents[2]!)).toBe(true);
   });
 
-  test("matches filled sells strictly by Intent object identity", () => {
+  test("matches filled intents strictly by Intent object identity", () => {
     const quote = makeQuote({ feeBps: 100, liquidityUsd: 200_000 });
     const s = strategy({ type: "at_start" }, [{ type: "gain_pct", pct: 405, portion: "rest" }]);
     const m = market(hours([candle(1, 1, 1, 1), candle(5.05, 5.05, 5.05, 5.05), candle(1, 1, 1, 1)]));
     const r = run(s, m);
     const net = ledger(s.size, r.intents, m, quote, solAt20);
     const cloned = r.intents.map((i) => ({ ...i }));
-    const grossCloned = ledger(s.size, cloned, m, zeroCostQuote(quote, net.filledSells), solAt20);
+    const grossCloned = ledger(s.size, cloned, m, zeroCostQuote(quote, net.filled), solAt20);
     expect(net.skips).toEqual([]);
     expect(grossCloned.skips.map((sk) => sk.cause)).toEqual(["too_big"]);
+  });
+
+  /** A wallet swap 30 minutes into hour `k` of the fixture day, so its copy fills at the next hour's open. */
+  const swap = (k: number, side: "buy" | "sell"): CopyAction => ({ ts: (T0 + k * HOUR + 30 * 60) * 1000, side, shareOfCashOrPosition: 1 });
+  /** A copy of `usd` replaying `swaps` over hourly candles flat at each of `prices`, net and at zero cost. */
+  const copy = (usd: number, prices: readonly number[], swaps: readonly CopyAction[], quote: QuoteFn) => {
+    const m = market(hours(prices.map((p) => candle(p, p, p, p))));
+    const { intents } = copyTimeline(swaps, m);
+    const size = { amount: usd, currency: "USD" as const };
+    const net = ledger(size, intents, m, quote, solAt20);
+    return { net, gross: ledger(size, intents, m, zeroCostQuote(quote, net.filled), solAt20) };
+  };
+
+  test("before-costs equity never sits below net equity for a reinvesting copy", () => {
+    // $40,000 of liquidity is $20,000 of depth, so an order past $1,000 is refused for size. The copy buys $900 at $1.00,
+    // sells at $1.16 and buys again with everything the sell returned. Net, that is $947 and it fills. The twin's $1,044
+    // is over the cap, but the net run filled that buy, so the twin fills it too.
+    const { net, gross } = copy(900, [1, 1, 1.16, 1.16, 2], [swap(0, "buy"), swap(1, "sell"), swap(2, "buy")], makeQuote({ feeBps: 25, liquidityUsd: 40_000 }));
+    expect(net.skips).toEqual([]);
+    for (const [i, [, netUsd]] of net.equity.entries()) {
+      expect(gross.equity[i]![1]).toBeGreaterThanOrEqual(netUsd);
+    }
+    // The price rises from $1.16 to $2.00 after the second buy, and the twin holds 900 tokens through it, worth $1,800
+    // on the $900 of its own cash.
+    expect(gross.equity.at(-1)![1]).toBeGreaterThan(gross.equity.at(-2)![1]);
+    expect(gross.equity.at(-1)![1]).toBeCloseTo(900, 6);
+  });
+
+  test.each<{ name: string; usd: number; prices: number[] }>([
+    { name: "its first buy, which is over the cap", usd: 1100, prices: [1, 1, 1.16, 1.16, 2] },
+    { name: "its sell, once the price has tripled past the cap", usd: 900, prices: [1, 1, 3, 3, 3] },
+  ])("an order the net run refused stays refused in gross for a copy: $name", ({ usd, prices }) => {
+    const { net, gross } = copy(usd, prices, [swap(0, "buy"), swap(1, "sell"), swap(2, "buy")], makeQuote({ feeBps: 25, liquidityUsd: 40_000 }));
+    expect(net.skips.length).toBeGreaterThan(0);
+    expect(gross.skips).toEqual(net.skips);
   });
 });

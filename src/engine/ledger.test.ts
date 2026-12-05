@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Candle, Metrics, Skip, SkipCause } from "../core/result";
-import type { Exit, Strategy } from "../core/strategy";
-import type { Market, QuoteFn } from "./api";
+import type { CopyAction, Exit, Size, Strategy } from "../core/strategy";
+import type { Ledger, Market, QuoteFn } from "./api";
 import { makeQuote, zeroCostQuote } from "./costs";
+import { copyTimeline } from "./copy";
 import { HOUR, T0, candle, free, hourOf, hours, market, noCandles, run, solAt20, sparse, strategy } from "./fixtures";
 import { ledger } from "./ledger";
 import { mergeNotes } from "./notes";
@@ -225,10 +226,28 @@ describe("ledger", () => {
     const s = strategy({ type: "at_start" }, [], { size: { amount: 1040, currency: "USD" } });
     const l = books(s, market(hours([candle(1, 1.1, 1, 1), candle(1, 1.1, 1, 1.04)])), makeQuote({ feeBps: 0, liquidityUsd: 52_000 }));
     expect(l.metrics.holdPct).toBeCloseTo((-40 / 1040) * 100, 9);
+    expect(l.notes.map((n) => n.code)).not.toContain("hold_price_move");
     expect(l.metrics.impactUsd).toBeCloseTo(40, 9);
     // The strategy holds the same 1,000 tokens, valued at the same $1,000 selling them would return.
     expect(l.trades[0]?.valueUsd).toBeCloseTo(1000, 9);
     expect(l.metrics.pnlUsd).toBeCloseTo(-40, 9);
+  });
+
+  // The hold buys the size at the first close. When the pool refuses that buy, the price move stands in for the hold,
+  // and a note says so in the words of the refusal.
+  test.each<{ name: string; quote: QuoteFn; why: string }>([
+    { name: "an order over 5% of the depth", quote: makeQuote({ feeBps: 100, liquidityUsd: 2_080 }), why: "A $1,000 buy on this pool would have moved the price too much to fill." },
+    { name: "a pool with under $1 of depth", quote: makeQuote({ feeBps: 0, liquidityUsd: 0.5 }), why: "The pool has less than $1 of depth, so no buy could fill." },
+    {
+      name: "a pool that had stopped trading",
+      quote: makeQuote({ feeBps: 0, fitted: { depthUsd: 1e9, trades: 40 }, end: { liquidityUsd: 0, fromMs: (T0 + HOUR) * 1000 } }),
+      why: "The pool had stopped trading by the period's first close, and CoinGecko reads under $1 left in it.",
+    },
+    { name: "a pool nothing could price the buy against", quote: makeQuote({ feeBps: 0, liquidityUsd: null }), why: "Neither the pool's recent trades nor its liquidity could price the buy." },
+  ])("a hold refused for $name is the price move alone, and a note says so", ({ quote, why }) => {
+    const l = books(strategy({ type: "at_start" }, []), market(hours([candle(1, 1, 1, 1), candle(1, 1, 1, 1.5)])), quote);
+    expect(l.metrics.holdPct).toBeCloseTo(50, 9);
+    expect(l.notes).toContainEqual({ level: "info", code: "hold_price_move", text: `Holding is the price move alone. ${why}` });
   });
 
   // 1 SOL every hour with SOL at $300 for the first buy and $100 after: $300 at $2 and $100 at $1 buy 250 tokens for
@@ -588,19 +607,31 @@ describe("ledger", () => {
       expect(lEntryZ.metrics.maxDrawdownPct).toBeLessThanOrEqual(lEntryU.metrics.maxDrawdownPct + 1e-6);
     }
 
-    // Part B: 200-run seeded fuzzer checking every accounting, drawdown, and gross-vs-net invariant.
-    for (let trial = 0; trial < 200; trial++) {
-      const n = 5 + Math.floor(rnd() * 25);
+    /** `n` hourly candles on a random walk. Each close is the last times e to a random power in half of `swing` either way. */
+    const walk = (n: number, swing: number): Candle[] => {
       let p = 1.0;
       const cs: Candle[] = [];
       for (let i = 0; i < n; i++) {
         const o = p;
-        const c = Math.max(0.05, o * Math.exp((rnd() - 0.5) * 0.4));
+        const c = Math.max(0.05, o * Math.exp((rnd() - 0.5) * swing));
         const h = Math.max(o, c) * (1 + rnd() * 0.2);
         const l = Math.max(0.01, Math.min(o, c) * (1 - rnd() * 0.2));
         cs.push([T0 + i * HOUR, o, h, l, c, 1000]);
         p = c;
       }
+      return cs;
+    };
+    /** Every point of the zero-cost curve sits at or above the net curve's point at the same time. */
+    const neverBelow = (gross: Ledger, net: Ledger): void => {
+      for (const [i, [, netUsd]] of net.equity.entries()) {
+        expect(gross.equity[i]![1]).toBeGreaterThanOrEqual(netUsd - 1e-4);
+      }
+    };
+
+    // Part B: 200-run seeded fuzzer checking every accounting, drawdown, and gross-vs-net invariant.
+    for (let trial = 0; trial < 200; trial++) {
+      const n = 5 + Math.floor(rnd() * 25);
+      const cs = walk(n, 0.4);
       const m = market(cs);
       const q = makeQuote({ feeBps: Math.floor(rnd() * 100), liquidityUsd: 10_000 + rnd() * 500_000 });
       const entries = [
@@ -621,7 +652,7 @@ describe("ledger", () => {
       });
       const r = run(s, m);
       const net = ledger(s.size, r.intents, m, q, solAt20);
-      const gross = ledger(s.size, r.intents, m, zeroCostQuote(q, net.filledSells), solAt20);
+      const gross = ledger(s.size, r.intents, m, zeroCostQuote(q, net.filled), solAt20);
 
       expect(net.equity.at(-1)![1]).toBeCloseTo(net.metrics.pnlUsd, 6);
       expect(net.metrics.realizedUsd + net.metrics.unrealizedUsd).toBeCloseTo(net.metrics.pnlUsd, 6);
@@ -646,9 +677,7 @@ describe("ledger", () => {
         }
         expect(net.metrics.maxDrawdownPct).toBeLessThanOrEqual(worstClose + 1e-6);
       }
-      for (let i = 0; i < net.equity.length; i++) {
-        expect(gross.equity[i]![1]).toBeGreaterThanOrEqual(net.equity[i]![1] - 1e-4);
-      }
+      neverBelow(gross, net);
       if (net.metrics.maxDrawdownTs !== null && inv > 0) {
         const idx = net.equity.findIndex(([ts]) => ts === net.metrics.maxDrawdownTs);
         if (idx >= 0 && idx + 1 < net.equity.length) {
@@ -662,6 +691,28 @@ describe("ledger", () => {
           }
         }
       }
+    }
+
+    // Part C: 200 seeded copies on thin pools. A copy buys with all its cash, so its zero-cost twin holds at least
+    // what the net run held at every fill. It refuses exactly what the net run refused, and never sits below it.
+    for (let trial = 0; trial < 200; trial++) {
+      const m = market(walk(6 + Math.floor(rnd() * 20), 0.8));
+      // The wallet swaps in most hours, buying first, and each copy fills at the next hour's open.
+      const swaps: CopyAction[] = [];
+      let side: "buy" | "sell" = "buy";
+      for (let k = 1; k < m.hourly.length - 1; k++) {
+        if (rnd() < 0.3) continue;
+        swaps.push({ ts: (T0 + k * HOUR + Math.floor(rnd() * 60) * 60) * 1000, side, shareOfCashOrPosition: 1 });
+        side = side === "buy" ? "sell" : "buy";
+      }
+      const size: Size = { amount: 100 + Math.floor(rnd() * 1500), currency: "USD" };
+      // The pool's cap lands between 0.3 and 3 times the cash, so some buys are refused and some sells are stuck.
+      const q = makeQuote({ feeBps: Math.floor(rnd() * 100), liquidityUsd: size.amount * (12 + rnd() * 108) });
+      const { intents } = copyTimeline(swaps, m);
+      const net = ledger(size, intents, m, q, solAt20);
+      const gross = ledger(size, intents, m, zeroCostQuote(q, net.filled), solAt20);
+      expect(gross.skips).toEqual(net.skips);
+      neverBelow(gross, net);
     }
   });
 });

@@ -1,5 +1,5 @@
 /** The pure engine. Runs in the browser and on the server: no I/O, no Node or Bun APIs anywhere under src/engine. */
-export type { FilledSellIntents } from "./api";
+export type { FilledIntents } from "./api";
 export { timeline } from "./timeline";
 export { copyTimeline } from "./copy";
 export { ledger, sizeUsd } from "./ledger";

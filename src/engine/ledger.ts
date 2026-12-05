@@ -9,10 +9,10 @@
  * Whatever is still held at the period end is never sold. It is marked at what selling all of it at the last close
  * would return, through the same quote with reason `period_end`: a gain nobody could collect is not counted.
  */
-import { utc } from "../core/format";
-import type { Candle, Fill, Metrics, Note, Skip, Trade } from "../core/result";
+import { usdWholeAmount, utc } from "../core/format";
+import type { Candle, Fill, Metrics, Note, Skip, SkipCause, Trade } from "../core/result";
 import type { Size } from "../core/strategy";
-import type { FilledSellIntents, Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
+import type { FilledIntents, Intent, Ledger, LedgerFn, Market, QuoteFn } from "./api";
 import { MARKED_AT_EXIT, STILL_HOLDING } from "./notes";
 import { fineCandles, minuteSeconds, periodCandles } from "./timeline";
 
@@ -86,20 +86,29 @@ export const sizeUsd =
 /**
  * Buying the size when the first candle closes and selling at the last close through the same quote function, in
  * percent. It buys at the first close for the reason `at_start` does: a new pool's first print is a seed trade.
+ * A pool that refuses the size still has a price history, so the raw move stands in, and `refused` then says why the
+ * pool turned the buy down. Null when the buy filled.
  */
-function hold(size: Size, candles: readonly Candle[], quote: QuoteFn, solUsd: (ts: number) => number): number {
+function hold(size: Size, candles: readonly Candle[], quote: QuoteFn, solUsd: (ts: number) => number): { readonly pct: number; readonly refused: string | null } {
   const first = candles[0];
   const last = candles.at(-1);
-  if (first === undefined || last === undefined) return 0;
+  if (first === undefined || last === undefined) return { pct: 0, refused: null };
   const startMs = (first[0] + HOUR) * 1000;
   const usd = sizeUsd(size, solUsd)(startMs);
   const buy: Intent = { position: 0, side: "buy", ts: startMs, reason: "entry", text: "", marketPrice: first[4], portion: null, timing: "hour", gap: false, ambiguous: false };
   const q = quote(buy, { usd });
-  // A pool that refuses the size still has a price history, so the raw move stands in.
-  if (q.kind === "refused") return (last[4] / first[4] - 1) * 100;
+  if (q.kind === "refused") return { pct: (last[4] / first[4] - 1) * 100, refused: HOLD_REFUSED[q.cause](usd) };
   const tokens = (usd - q.feeUsd) / q.avgPrice;
-  return ((exitValue(quote, 0, tokens, (last[0] + HOUR) * 1000, last[4]) - usd) / usd) * 100;
+  return { pct: ((exitValue(quote, 0, tokens, (last[0] + HOUR) * 1000, last[4]) - usd) / usd) * 100, refused: null };
 }
+
+/** Why the pool refused the hold's opening buy of `usd`, by the cause its quote returned. */
+const HOLD_REFUSED: Readonly<Record<SkipCause, (usd: number) => string>> = {
+  too_big: (usd) => `A ${usdWholeAmount(usd)} buy on this pool would have moved the price too much to fill.`,
+  no_depth: () => "The pool has less than $1 of depth, so no buy could fill.",
+  stopped: () => "The pool had stopped trading by the period's first close, and CoinGecko reads under $1 left in it.",
+  unpriced: () => "Neither the pool's recent trades nor its liquidity could price the buy.",
+};
 
 /** What selling `tokens` at the period end returns after fee and impact. A pool with no depth left pays nothing. */
 function exitValue(quote: QuoteFn, position: number, tokens: number, ts: number, close: number): number {
@@ -119,7 +128,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   const books = new Map<number, Book>();
   const skips: Skip[] = [];
   const fills: LedgerFill[] = [];
-  const filledSells = new Set<Intent>();
+  const filled = new Set<Intent>();
   /** Cumulative net cash flow from fills, and the peak cash ever required to fund buys without margin. */
   let netCash = 0;
   let peakCapitalUsd = 0;
@@ -151,6 +160,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       }
       const tokens = (usd - q.feeUsd) / q.avgPrice;
       const fill: Fill = { ...shared, side: "buy", avgPrice: q.avgPrice, tokens, usd: tokens * q.avgPrice, feeUsd: q.feeUsd, impactUsd: q.impactUsd, impact: q.impact };
+      filled.add(intent);
       book.buys.push(fill);
       fills.push({ fill, atOpen: intent.atOpen });
       book.tokens += tokens;
@@ -170,7 +180,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       book.stuck = true;
       continue;
     }
-    filledSells.add(intent);
+    filled.add(intent);
     const usd = tokens * q.avgPrice;
     const fill: Fill = { ...shared, side: "sell", avgPrice: q.avgPrice, tokens, usd, feeUsd: q.feeUsd, impactUsd: q.impactUsd, impact: q.impact };
     book.sells.push(fill);
@@ -402,13 +412,14 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   const topTradeSharePct = positiveGainsUsd > 0 ? (bestGainUsd / positiveGainsUsd) * 100 : null;
   const maxUnderwaterHours = maxUnderwaterMs / (HOUR * 1000);
 
+  const holding = hold(size, candles, quote, solUsd);
   const metrics: Metrics = {
     pnlUsd,
     pnlPct: peakCapitalUsd > 0 ? (pnlUsd / peakCapitalUsd) * 100 : 0,
     realizedUsd,
     unrealizedUsd,
     maxInvestedUsd: peakCapitalUsd,
-    holdPct: hold(size, candles, quote, solUsd),
+    holdPct: holding.pct,
     feesUsd: fills.reduce((s, e) => s + e.fill.feeUsd, 0),
     impactUsd: fills.reduce((s, e) => s + e.fill.impactUsd, 0),
     maxDrawdownPct,
@@ -424,6 +435,7 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
   };
   // The timeline names a position held at the end; one held only because its sell was refused is the ledger's to name.
   const notes: Note[] = stuckAtEnd ? [STILL_HOLDING, MARKED_AT_EXIT] : [];
+  if (holding.refused !== null) notes.push({ level: "info", code: "hold_price_move", text: `Holding is the price move alone. ${holding.refused}` });
   if (trades.length > 0 && closedTrades < 5) {
     notes.push({
       level: "warn",
@@ -441,5 +453,5 @@ export const ledger: LedgerFn = (size, intents, market, quote, solUsd) => {
       text: `One trade made ${Math.round(topTradeSharePct)}% of the gains, so the result leans heavily on a single fill.`,
     });
   }
-  return { trades, skips, equity, metrics, notes, filledSells: filledSells as unknown as FilledSellIntents };
+  return { trades, skips, equity, metrics, notes, filled: filled as unknown as FilledIntents };
 };

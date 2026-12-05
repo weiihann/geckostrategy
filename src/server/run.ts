@@ -349,7 +349,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     period: { from: span.from * 1000, to: span.to * 1000 },
     candles,
     equity: books.equity,
-    grossEquity: ledger(size, intents, sim.market, zeroCostQuote(quote, books.filledSells), solUsd).equity,
+    grossEquity: ledger(size, intents, sim.market, zeroCostQuote(quote, books.filled), solUsd).equity,
     trades: books.trades,
     skips: books.skips,
     metrics: books.metrics,
