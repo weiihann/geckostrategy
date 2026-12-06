@@ -49,7 +49,7 @@ On the calm 2,043 SOL pool the buy and sell implied fees are +112 and -62 bps, e
 Scale is harder to pin. Two estimators disagree by about 12%:
 
 - Pairs of consecutive same-side trades measure depth without a fee or ratio assumption, since the fee cancels in the price ratio. With pairs filtered to trades between 0.05% and 20% of the pool, the depth is 0.86× and 0.91× the composition balance at the median on the SOL side, and 0.76× and 0.83× on the base side, on the two pools with large trades (`research/day1/depth-pairs.json`). The spread is wide: p10 0.17 to 0.52, p90 1.02 to 1.30. Without the size filter the same estimate falls to 0.52 to 0.59×.
-- The regression in `src/engine/depth.ts` puts the fitted Q at 0.89 to 1.09× the composition balance on the three pools with 300 or more trades in the hour.
+- The regression, `fitDepth` in `src/engine/costs.ts`, puts the fitted Q at 0.89 to 1.09× the composition balance on the three pools with 300 or more trades in the hour.
 
 The handoff's regression is mis-specified. It regresses the price change between two trades on the mean of both flows, but only the later trade moves that price. On the same cached trades the corrected regressor gives 1.73 to 2.50× the Q of the original, median 1.78 on three pools (`research/day1/depth-regressor.json`). The fitted fee on those pools is 14, 24 and 51 bps, and 20, 24 and 56 bps on the three pools of the re-tune run. The median of the six is 24 bps, and the calm pool's split gives 25.
 
@@ -59,13 +59,13 @@ Decisions:
 - The exact tier stays off. Vault balances differ from the curve in ratio, by 0.9% to 15%, and the scale is uncertain by about 12%.
 - Fills use the approximate tier with the corrected regressor.
 - Fill depth is 0.85 × the fitted Q. This is a margin for the disagreement between the two estimators, not a measured correction. The recorder's data can re-tune it.
-- The fee is 25 bps per side.
+- The fee is 25 bps per side. Since then, a run reads each pool's fee from its own program on Solana (`src/server/fees.ts`).
 
 Limits: the re-tune run asked megafilter for pools created 1 to 14 days ago and got one page of 18 pools, all created inside one two-hour slice about 24 hours earlier. It meant to filter on 24-hour volume too, but the wrapper never sent that parameter, which the endpoint audit on 2 Dec found. Fifteen were quiet. Only three pools had dense trading, so the 20 pool re-tune could not run. An on-chain check of the vault balances, which would separate a stale composition from a vault that is not the curve, did not succeed: the public RPC returned null for `getAccountInfo` on every account including the Memo program. It needs a real RPC provider.
 
 ## 4. Recorder runs hourly
 
-`scripts/record-pools.ts` lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing. For five hours the timer did record nothing: the listing URL carries a relative hour window, so it repeats while the hour it means moves on, and the page cache served the first listing. The recorder now bypasses the read cache for those calls, and a backfill over six hours found 694 pools the stale pages had hidden.
+`scripts/record-pools.ts`, which lives in tag `full-v1`, lists every PumpSwap pool created in the last N complete hours and inserts them into `recorded_pools`. The insert ignores duplicates. The first manual run over two hours listed 298 pools, 278 of them new, for 15 credits. A systemd user timer runs it every hour with a two hour window, so one missed run loses nothing. For five hours the timer did record nothing: the listing URL carries a relative hour window, so it repeats while the hour it means moves on, and the page cache served the first listing. The recorder now bypasses the read cache for those calls, and a backfill over six hours found 694 pools the stale pages had hidden.
 
 ## 5. Launches, 2 Dec
 
