@@ -330,8 +330,8 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
 
   const landingChips = useMemo<readonly LandingChip[]>(
     () => [
-      { kind: "Price level", sentence: source.examples[0] ?? "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10." },
       { kind: "RSI rule", sentence: RSI_EXAMPLE },
+      { kind: "Price level", sentence: source.examples[0] ?? "Buy WIF when it hits $0.12, sell at $0.18, stop at $0.10." },
       { kind: "DCA rule", sentence: DCA_EXAMPLE },
     ],
     [source.examples],
@@ -485,7 +485,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   const editCode = useCallback(
     (run: RunResult) => {
       if (run.plan.kind !== "script") return;
-      openEditor(draftFor(readDrafts(source.kind), { id: run.id, pool: run.token.pool.address }, run.plan.script));
+      openEditor(draftFor(readDrafts(source.kind), { id: run.id, pool: run.token.pool.address, ...(run.arrivedVia === undefined ? {} : { arrivedVia: run.arrivedVia }) }, run.plan.script));
     },
     [openEditor, source.kind],
   );
@@ -524,6 +524,11 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
   /** The script run on screen, outside Sage mode, when its program can go back to the editor. */
   const shownResult = !sageMode && phase === "result" && lab.current !== null ? lab.current.result : null;
   const editable = shownResult !== null && shownResult.plan.kind === "script" ? { run: shownResult, script: shownResult.plan.script } : null;
+  /** What the run on screen recorded about where its program came from. While a re-run is in flight, the run before it still stands. */
+  const arrivedVia =
+    lab.current !== null && shown !== null && lab.current.result.plan.kind === "script" && lab.current.result.plan.script.source === shown.script.source
+      ? lab.current.result.arrivedVia
+      : undefined;
   const cardHint: ReactNode = skipped.length > 0 ? (
     <p className="skipped">Skipped {skipped.map((w) => `"${w}"`).join(", ")}.</p>
   ) : null;
@@ -640,6 +645,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                 <span className="wordmark"><b>Gecko</b>Strategy</span>
               </div>
             )}
+            {home && <p className="hero-tagline">Test a Solana trading idea on real prices, after fees and slippage.</p>}
             <Composer
               value={lab.text}
               parsed={parsed}
@@ -703,6 +709,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                 ) : shown ? (
                   <ScriptCard
                     shown={shown}
+                    arrivedVia={arrivedVia}
                     candidates={candidates}
                     pool={pool}
                     priced={shownResult?.token.pool ?? null}
@@ -808,6 +815,7 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
         <footer className="foot">
           <Credit />
           <a className="credit" href="https://developers.jup.ag" target="_blank" rel="noreferrer">Powered by Jupiter</a>
+          <p className="foot-note">Returns, fees and fills are GeckoStrategy computations, not CoinGecko fields.</p>
         </footer>
         {drawer && jupiter !== null && lab.current && (
           <JupiterDrawer result={lab.current.result} jupiter={jupiter} sourceKind={source.kind} onClose={closeDrawer} />

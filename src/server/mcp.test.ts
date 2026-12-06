@@ -8,6 +8,10 @@ import { z } from "zod";
 import type { Candle } from "../core/result";
 import { buildGuide } from "../script/guide";
 import { readLabUrl } from "../../web/src/labUrl";
+import { RunResultSchema, ScriptSavedSchema } from "../../web/src/data/wire";
+import { AUTHORS } from "../../web/src/components/Authorship";
+import type { RunResult } from "../core/result";
+import { authorOf } from "../script/author";
 import { createApp } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
 
@@ -49,10 +53,15 @@ async function connect() {
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL("https://gecko.test/mcp"), { fetch: async (url, init) => app.request(url, init, { ip: "10.0.0.7" }) }));
   const call = async (name: string, args: Record<string, unknown>) => CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
-  return { client, call, calls };
+  return { app, client, call, calls };
 }
 
 const textOf = (result: z.infer<typeof CallToolResultSchema>) => result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+/** The label the lab puts on a run's program. */
+const labelOf = (result: RunResult): string => {
+  if (result.plan.kind !== "script") throw new Error("Not a script run.");
+  return AUTHORS[authorOf(result.plan.script, result.arrivedVia)].label;
+};
 
 const Summary = z.object({
   run_id: z.string(),
@@ -102,6 +111,9 @@ const program = (source: string) => ({
   assumptions: [],
   period: { type: "last_days", days: 1 },
 });
+
+/** What run_program builds from `program(TRADER)`: the same program, as the page posts it. */
+const SCRIPT = { token: "TEST", source: TRADER, summary: ["Buys at the third bar and sells nine hours later."], assumptions: [], size: { amount: 1000, currency: "USD" }, period: { type: "last_days", days: 1 } };
 
 describe("the MCP connector", () => {
   test("lists its six tools", async () => {
@@ -188,6 +200,27 @@ describe("the MCP connector", () => {
     expect(again.credits_spent).toBe(0);
     expect(again.run_id).toBe(first.run_id);
     expect(calls.length).toBe(before);
+  });
+
+  test("a program is shown as from the trader's AI agent when it came in through the connector, and as a custom one when the page ran it", async () => {
+    const { call, app } = await connect();
+    const summary = Summary.parse((await call("run_program", program(TRADER))).structuredContent);
+    // What the lab reads when it opens the link the agent handed back.
+    const linked = RunResultSchema.parse(await (await app.request(`/api/runs/${summary.run_id}`)).json());
+    expect(labelOf(linked)).toBe("From your AI agent");
+
+    // The page posts the same program, with nothing that says who wrote it, and runs it by id.
+    const page = await connect();
+    const posted = await page.app.request("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(SCRIPT) }, { ip: "10.0.0.7" });
+    const { id } = ScriptSavedSchema.parse(await posted.json());
+    const stream = await (await page.app.request(`/api/run?script=${id}&pool=${POOL}`, undefined, { ip: "10.0.0.7" })).text();
+    const last = stream.split("\n").filter((line) => line.startsWith("data: ")).at(-1);
+    if (last === undefined) throw new Error("The run stream ended without an outcome.");
+    const outcome = z.object({ outcome: z.object({ ok: z.literal(true), result: z.object({ id: z.string() }) }) }).parse(JSON.parse(last.slice("data: ".length)));
+    const ran = RunResultSchema.parse(await (await page.app.request(`/api/runs/${outcome.outcome.result.id}`)).json());
+    // The same program on the same pool and period is the same run, with nothing recorded about where it came from.
+    expect(ran.id).toBe(linked.id);
+    expect(labelOf(ran)).toBe("Custom program");
   });
 
   test("test_cohort reports the plan on the cohort of a stored run, and refuses a run it does not hold", async () => {

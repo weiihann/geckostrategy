@@ -8,6 +8,7 @@ import { PERIOD_CHOICES, periodChoices } from "../describe";
 import { createLiveSource, type OpenStream } from "../data/live";
 import { type StorageLike } from "../history";
 import { EMPTY_PROGRAM, MAX_DRAFTS, STARTERS, draftFor, draftsKey, forkDraft, onTimeframe, ownDraft, parseDrafts, readDrafts, saveDraft, scriptOf, staleDescription, starterDraft, starterShown, withDraft, type EditorDraft } from "./draft";
+import { AUTHORS } from "../components/Authorship";
 import { noteOf, problemOf, statusOf } from "./problem";
 
 const [rsi, cross, breakout] = STARTERS;
@@ -57,7 +58,10 @@ describe("an editor draft", () => {
       produced: null,
       at: 5_000,
     });
-    expect(forkDraft({ id: "r", pool: "p" }, { ...script, source: "export default function onBar(t) {\n  t.buy();\n}\n" }, 0).origin).toMatchObject({ kind: "fork", runId: "r", author: "claude" });
+    // A program nothing says where it came from is a custom one, and one whose run came in through the connector is the agent's.
+    const unowned = { ...script, source: "export default function onBar(t) {\n  t.buy();\n}\n" };
+    expect(forkDraft({ id: "r", pool: "p" }, unowned, 0).origin).toMatchObject({ kind: "fork", runId: "r", author: "custom" });
+    expect(forkDraft({ id: "r", pool: "p", arrivedVia: "mcp" }, unowned, 0).origin).toMatchObject({ kind: "fork", runId: "r", author: "agent" });
     // A program the lab built from a sentence is the trader's own, so its fork says so too.
     expect(forkDraft({ id: "t", pool: "p" }, cross.example!.script, 0).origin).toMatchObject({ kind: "fork", runId: "t", author: "trader" });
     const forked = scriptOf(forkDraft({ id: "r", pool: "p" }, script, 0));
@@ -162,6 +166,18 @@ describe("saved drafts", () => {
     expect(parseDrafts(JSON.stringify([{ ...typed, timeframe: "weekly" }, null, typed]))).toEqual([typed]);
     // A fork saved without the program it started from cannot say whether its description still fits.
     expect(parseDrafts(JSON.stringify([fork, { ...fork, origin: { kind: "fork", runId: "run-9", author: "example" } }]))).toEqual([fork]);
+  });
+
+  test("a fork saved before runs recorded where a program came from still loads, and reads as a custom program", () => {
+    const fork = forkDraft({ id: "run-9", pool: "pool-9" }, rsi.example!.script, 1_500);
+    // The name that build saved for a program whose origin nothing recorded.
+    const saved = JSON.stringify([{ ...fork, origin: { kind: "fork", runId: "run-9", author: "claude", code: fork.code, description: fork.description } }]);
+    const storage = memoryStorage();
+    storage.setItem(draftsKey("live"), saved);
+    const [loaded] = readDrafts("live", storage);
+    if (loaded?.origin.kind !== "fork") throw new Error("the saved fork did not load");
+    expect(loaded.origin).toMatchObject({ runId: "run-9", code: fork.code, description: fork.description });
+    expect(AUTHORS[loaded.origin.author].label).toBe("Custom program");
   });
 
   test("keep the newest edited past the cap, and a full or absent store loses nothing from the session", () => {

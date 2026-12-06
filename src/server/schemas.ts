@@ -143,6 +143,7 @@ export const RunResultSchema: z.ZodType<RunResult> = z.object({
   engine: z.string(),
   createdAt: num,
   plan: PlanSchema,
+  arrivedVia: z.literal("mcp").exactOptional(),
   defaulted: z.array(DefaultedSchema),
   token: TokenInfoSchema,
   period: z.object({ from: num, to: num }),

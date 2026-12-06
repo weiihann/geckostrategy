@@ -169,9 +169,9 @@ export const ScriptSchema = z.strictObject({
   period: PeriodSchema,
   /** The bars `onBar` runs on. Hourly by default. Minute bars cost a call per 1,000 minutes, so see MINUTE_MAX_DAYS. */
   timeframe: z.enum(["hour", "minute"]).optional(),
-  /** The parameters a program built from the sentence came from. A model's program has none. */
+  /** The parameters a program built from the sentence came from. A program written against the toolkit has none. */
   template: TemplateSchema.optional(),
-  /** Set on a program the trader wrote in the code editor. Absent when an AI agent posted it or the lab prepared it. */
+  /** Set on a program the trader wrote in the code editor. Absent on every other program. */
   author: z.literal("trader").optional(),
 });
 export type Script = z.infer<typeof ScriptSchema>;

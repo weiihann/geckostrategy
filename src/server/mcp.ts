@@ -1,6 +1,6 @@
 /**
  * The connector: a stateless streamable-HTTP MCP endpoint, a new server and transport per request. The trader's own
- * Claude writes the strategy program against the toolkit; these tools find the pool, run the program on CoinGecko
+ * AI agent writes the strategy program against the toolkit; these tools find the pool, run the program on CoinGecko
  * history and hand back a link that opens the full replay in the lab.
  */
 import { readFileSync } from "node:fs";
@@ -448,7 +448,8 @@ export async function handleMcp(request: Request, client: McpClient): Promise<Re
       // Counts this call's credits on top of the client's hour, so a stored run reports that it cost nothing.
       const counted = meter(deps.api, Number.POSITIVE_INFINITY);
       try {
-        const outcome = await runPlan({ ...deps, api: { get: counted.get, credits: deps.api.credits } }, { plan: { kind: "script", script }, defaulted, pool }, () => {}, extra.signal);
+        // The one path that records where a run came from, so the lab can say a program is from the trader's AI agent.
+        const outcome = await runPlan({ ...deps, api: { get: counted.get, credits: deps.api.credits } }, { plan: { kind: "script", script }, defaulted, pool, arrivedVia: "mcp" }, () => {}, extra.signal);
         if (outcome.ok) return json(summarize(outcome.result, deps.publicUrl, counted.spent));
         if (outcome.error.code === "script_error") return toolError(`The program failed. ${outcome.error.message} Fix the program and call run_program again.`);
         return toolError(`${outcome.error.code}: ${outcome.error.message}`);

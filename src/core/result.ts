@@ -200,6 +200,8 @@ export interface RunResult {
   readonly engine: string;
   readonly createdAt: number;
   readonly plan: Plan;
+  /** Set when a program arrived through the MCP endpoint, which serves the trader's AI agent. No other run carries it. */
+  readonly arrivedVia?: "mcp";
   readonly defaulted: readonly Defaulted[];
   readonly token: TokenInfo;
   /** Unix milliseconds, after clamping to the data that exists. */

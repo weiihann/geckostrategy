@@ -1,8 +1,8 @@
 /**
  * One run on live CoinGecko data: the pool's hourly candles over the period, a minute program's minute candles, finer
  * candles where a trigger lands inside a bar, the pool's own trades near every swap for its price impact, and the result
- * stored under an id that names the work, so asking again spends nothing. A run's plan is a rule the parser read or a script
- * a model wrote, and both go through the same zoom loop, quote and ledger.
+ * stored under an id that names the work, so asking again spends nothing. A run's plan is a rule the parser read or a script,
+ * and both go through the same zoom loop, quote and ledger.
  */
 import type { Progress } from "../core/api";
 import { compactUsd } from "../core/format";
@@ -49,9 +49,12 @@ const WIDE_WINDOW_MS = 60 * 60_000;
 /** Figures that move, such as a reserve or a price, are read again once older than this. */
 const LIVE_MS = 10 * 60_000;
 
-/** A plan to run, or a wallet to copy, which the run reads into a copy plan before anything else. */
+/**
+ * A plan to run, or a wallet to copy, which the run reads into a copy plan before anything else. Only the connector's runs
+ * say where they arrived from, and the stored run keeps that.
+ */
 export type RunRequest =
-  | { readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly pool: PoolAddress }
+  | { readonly plan: Plan; readonly defaulted: readonly Defaulted[]; readonly pool: PoolAddress; readonly arrivedVia?: RunResult["arrivedVia"] }
   | { readonly copy: CopyAsk & { readonly wallet: WalletAddress }; readonly pool: PoolAddress };
 
 const ENGINE = engineHash();
@@ -136,6 +139,7 @@ async function planOf(api: CoinGeckoGet, request: RunRequest, nowMs: number): Pr
 
 async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: Omit<Progress, "type">) => void, signal?: AbortSignal): Promise<RunOutcome> {
   const { pool } = request;
+  const arrivedVia = "arrivedVia" in request ? request.arrivedVia : undefined;
   const nowMs = deps.now();
   const planned = await planOf(api, request, nowMs);
   if (typeof planned === "string") return fail("no_data", planned);
@@ -355,6 +359,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     engine: ENGINE,
     createdAt: nowMs,
     plan,
+    ...(arrivedVia === undefined ? {} : { arrivedVia }),
     defaulted,
     token: { ...info, pool: { ...info.pool, fee: fee.facts } },
     period: { from: span.from * 1000, to: span.to * 1000 },

@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { Progress } from "../core/api";
-import type { Candle } from "../core/result";
+import type { Candle, RunResult } from "../core/result";
 import type { Plan, Strategy } from "../core/strategy";
 import { SILENT_FEE_NOTE } from "../engine";
 import { poolAddress } from "../ingest/coingecko";
 import { fixtureDeps, ohlcvBody, poolBody, searchPoolData, solanaOf, tokenData, tradesFrom, type FakeSolana } from "./fixture";
 import { runPlan, storedRun } from "./run";
+import type { ServerDeps } from "./deps";
+import { authorOf } from "../script/author";
+import { AUTHORS } from "../../web/src/components/Authorship";
 import { SPCX7F, STEADY, TSLAX, captured } from "./feeFixtures";
 import { PoolInfoSchema } from "./schemas";
 import type { RpcAccount } from "./solana";
@@ -212,6 +215,53 @@ describe("a script run", () => {
     const ran = await runPlan(deps, { plan: minute(14), defaulted: [], pool }, () => {});
     expect(ran.ok).toBe(true);
     expect(minuteQueries.map((q) => q.get("limit"))).toContain("1000");
+  });
+});
+
+describe("where a run came from", () => {
+  /** The label the lab puts on a run's program. */
+  const labelOf = (result: RunResult): string => {
+    if (result.plan.kind !== "script") throw new Error("Not a script run.");
+    return AUTHORS[authorOf(result.plan.script, result.arrivedVia)].label;
+  };
+  /** The stored run, which exists once it has run. */
+  const saved = (deps: ServerDeps, id: string): RunResult => {
+    const result = storedRun(deps, id);
+    if (result === null) throw new Error(`No stored run ${id}.`);
+    return result;
+  };
+  const buy = script(`export default function onBar(t) {\n  if (t.positions === 0) t.buy({ tag: "first" });\n}`);
+
+  test("a run that came in through the connector records it, shows as from the trader's AI agent, and keeps that when it is served again", async () => {
+    const { deps } = fixture();
+    const pool = poolAddress.parse(POOL);
+    const outcome = await runPlan(deps, { plan: buy, defaulted: [], pool, arrivedVia: "mcp" }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { id } = outcome.result;
+    expect(labelOf(saved(deps, id))).toBe("From your AI agent");
+
+    const again = await runPlan(deps, { plan: buy, defaulted: [], pool }, () => {});
+    expect(again.ok && again.result).toEqual(outcome.result);
+  });
+
+  test("the same program run by the page records nothing and shows as a custom program, as does a stored run from before anything was recorded", async () => {
+    const { deps } = fixture();
+    const pool = poolAddress.parse(POOL);
+    const outcome = await runPlan(deps, { plan: buy, defaulted: [], pool }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    const { id } = outcome.result;
+    expect("arrivedVia" in outcome.result).toBe(false);
+    expect(labelOf(saved(deps, id))).toBe("Custom program");
+
+    // The shape the store held before any run recorded where it came from.
+    const { arrivedVia: recorded, ...old } = outcome.result;
+    expect(recorded).toBeUndefined();
+    deps.store.put(id, old);
+    expect(labelOf(saved(deps, id))).toBe("Custom program");
+
+    // A record this server does not know is a shape it does not read.
+    deps.store.put(id, { ...old, arrivedVia: "carrier pigeon" });
+    expect(storedRun(deps, id)).toBeNull();
   });
 });
 

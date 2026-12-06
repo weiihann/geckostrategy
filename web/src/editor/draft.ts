@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RunResult } from "../../../src/core/result";
 import { DEFAULT_PERIOD, DEFAULT_SIZE, MINUTE_MAX_DAYS, PeriodSchema, ScriptSchema, SizeSchema, type Period, type Script, type Size } from "../../../src/core/strategy";
 import { AuthorSchema, authorOf, type Author } from "../../../src/script/author";
 import { EXAMPLE_SCRIPTS, type ExampleScript } from "../../../src/script/examples";
@@ -32,6 +33,19 @@ export interface EditorDraft {
   readonly at: number;
 }
 
+/** The run a draft forks: its id, its pool, and what it recorded about where its program came from. */
+interface ForkedRun {
+  readonly id: string;
+  readonly pool: string;
+  readonly arrivedVia?: RunResult["arrivedVia"];
+}
+
+/**
+ * A fork's author as saved. A draft saved before runs recorded where they came from says "claude" for a program of unknown
+ * origin, which reads as a custom one now.
+ */
+const ForkAuthorSchema: z.ZodType<Author> = AuthorSchema.or(z.literal("claude").transform((): Author => "custom"));
+
 const DraftSchema: z.ZodType<EditorDraft> = z.object({
   code: z.string(),
   token: z.string(),
@@ -43,7 +57,7 @@ const DraftSchema: z.ZodType<EditorDraft> = z.object({
   origin: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("blank") }),
     z.object({ kind: z.literal("template"), name: z.string().min(1) }),
-    z.object({ kind: z.literal("fork"), runId: z.string().min(1), author: AuthorSchema, code: z.string(), description: z.string() }),
+    z.object({ kind: z.literal("fork"), runId: z.string().min(1), author: ForkAuthorSchema, code: z.string(), description: z.string() }),
   ]),
   produced: z.string().min(1).nullable(),
   at: z.number().finite(),
@@ -107,7 +121,7 @@ const slotOf = (origin: DraftOrigin): string =>
   origin.kind === "fork" ? `run:${origin.runId}` : origin.kind === "template" ? `example:${origin.name}` : "blank";
 
 /** The run's program as a draft to edit, on the same pool, over the same period, with the same size and bars. */
-export function forkDraft(run: { readonly id: string; readonly pool: string }, script: Script, at = Date.now()): EditorDraft {
+export function forkDraft(run: ForkedRun, script: Script, at = Date.now()): EditorDraft {
   return {
     code: script.source,
     token: script.token,
@@ -116,7 +130,7 @@ export function forkDraft(run: { readonly id: string; readonly pool: string }, s
     size: script.size,
     timeframe: script.timeframe ?? "hour",
     description: script.summary.join("\n"),
-    origin: { kind: "fork", runId: run.id, author: authorOf(script), code: script.source, description: script.summary.join("\n") },
+    origin: { kind: "fork", runId: run.id, author: authorOf(script, run.arrivedVia), code: script.source, description: script.summary.join("\n") },
     produced: null,
     at,
   };
@@ -131,7 +145,7 @@ export function staleDescription(draft: EditorDraft): boolean {
  * The draft that edits a run's program: the fork of that run, with whatever was typed since; else the draft that made
  * the run; else a fresh fork.
  */
-export function draftFor(drafts: readonly EditorDraft[], run: { readonly id: string; readonly pool: string }, script: Script, at = Date.now()): EditorDraft {
+export function draftFor(drafts: readonly EditorDraft[], run: ForkedRun, script: Script, at = Date.now()): EditorDraft {
   return (
     drafts.find((d) => slotOf(d.origin) === `run:${run.id}`) ??
     drafts.find((d) => d.produced === run.id) ??

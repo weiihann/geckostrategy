@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import type { PoolInfo, TokenCandidate } from "../../../src/core/result";
+import type { PoolInfo, RunResult, TokenCandidate } from "../../../src/core/result";
 import type { Defaulted, Script } from "../../../src/core/strategy";
 import { authorOf } from "../../../src/script/author";
 import { periodChoices } from "../describe";
@@ -14,6 +14,8 @@ import { TokenBlock } from "./TokenBlock";
 
 interface Props {
   readonly shown: ShownScript;
+  /** What the run showing this program recorded about where it came from. */
+  readonly arrivedVia: RunResult["arrivedVia"];
   readonly candidates: Resource<readonly TokenCandidate[]>;
   readonly pool: string | null;
   readonly pickerOpen: boolean;
@@ -32,9 +34,9 @@ interface Props {
   readonly onEdit: (() => void) | null;
 }
 
-export function ScriptCard({ shown, candidates, pool, pickerOpen, examples, kind, compact, tested, now, priced, onPool, onPicker, onChange, onEdit }: Props) {
+export function ScriptCard({ shown, arrivedVia, candidates, pool, pickerOpen, examples, kind, compact, tested, now, priced, onPool, onPicker, onChange, onEdit }: Props) {
   const { script, defaulted } = shown;
-  const author = authorOf(script);
+  const author = authorOf(script, arrivedVia);
   // A program the trader wrote has no lines read off a sentence. Its description is their own note beside the code,
   // and no note at all when it only names the run.
   const own = author === "trader";
