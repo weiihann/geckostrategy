@@ -183,15 +183,15 @@ The result page is the image at the top of this README. Three more follow.
 
 ![The Nearby values grid](docs/screenshots/whatif.png)
 
-**A copy of a wallet.** A wallet's swaps of HUSS, read from 20 Nov to 4 Dec 2026 and replayed from $1,000.
+**A copy of a wallet.** A wallet's swaps of JIMMY, read from 24 to 28 Nov 2026 and replayed from $1,000. It made +61%, and the page's own warning says two closed trades are too small a sample to trust.
 
-![A wallet copied on HUSS](docs/screenshots/copy-result.png)
+![A wallet copied on JIMMY](docs/screenshots/copy-result.png)
 
-**Trade on Jupiter in rehearsal.** The drawer shows a drafted limit buy, the inspector's reading of its deposit, and Solana's mainnet simulation. The wallet is a stand-in test wallet with a test key and no funds, so the simulation says the deposit would fail.
+**Trade on Jupiter in rehearsal.** The drawer shows a drafted limit buy, the inspector's reading of its deposit, and Solana's mainnet simulation. The wallet is a stand-in test wallet with a test key and no funds, so the simulation says the deposit would fail. Solana names the error `InvalidAccountForFee`: the test wallet has never held SOL on mainnet, so it has no account to pay the fee from.
 
 ![The Trade on Jupiter drawer in rehearsal](docs/screenshots/jupiter.png)
 
-The price charts in the four screenshots on this page show CoinGecko API data. Returns, fees and fills are GeckoStrategy computations.
+All four are remade from the live site by `scripts/readme-shots.ts`. The price charts in them show CoinGecko API data. Returns, fees and fills are GeckoStrategy computations.
 
 ## How CoinGecko API is used
 
@@ -426,7 +426,7 @@ grep -E '^(COINGECKO|JUPITER)_API_KEY=' .env | fly secrets import
 | `src/ingest/` | The SQLite-cached CoinGecko client, credit metering and typed endpoints |
 | `src/server/` | The Hono API, MCP server, Similar tokens runner, wallet copy, fee reader, Jupiter proxy, Solana RPC routes, share-link meta and client limits |
 | `web/` | The React app, wallet integration, Jupiter inspector, code editor, the demo bundle and the client for the server |
-| `scripts/` | The demo data builder, Jupiter harnesses and day-1 data tests |
+| `scripts/` | The demo data builder, the Jupiter harnesses, the browser scripts for the wallet check and these screenshots, and the day-1 data tests |
 | `docs/` | The endpoint reference, data tests, demo script and screenshots |
 
 </details>
