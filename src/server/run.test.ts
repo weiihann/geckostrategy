@@ -232,7 +232,7 @@ describe("where a run came from", () => {
   };
   const buy = script(`export default function onBar(t) {\n  if (t.positions === 0) t.buy({ tag: "first" });\n}`);
 
-  test("a run that came in through the connector records it, shows as from the trader's AI agent, and keeps that when it is served again", async () => {
+  test("a run that came in through the connector records it, shows as from the trader's AI agent, and keeps that when it is served again, while the page's run of the same program is another run", async () => {
     const { deps } = fixture();
     const pool = poolAddress.parse(POOL);
     const outcome = await runPlan(deps, { plan: buy, defaulted: [], pool, arrivedVia: "mcp" }, () => {});
@@ -240,8 +240,18 @@ describe("where a run came from", () => {
     const { id } = outcome.result;
     expect(labelOf(saved(deps, id))).toBe("From your AI agent");
 
-    const again = await runPlan(deps, { plan: buy, defaulted: [], pool }, () => {});
+    // Asked for again through the connector, it is that stored run, at no cost.
+    const spent = deps.api.credits;
+    const again = await runPlan(deps, { plan: buy, defaulted: [], pool, arrivedVia: "mcp" }, () => {});
     expect(again.ok && again.result).toEqual(outcome.result);
+    expect(deps.api.credits).toBe(spent);
+
+    // The page's run of the same program is another run, and it leaves the connector's as it was.
+    const page = await runPlan(deps, { plan: buy, defaulted: [], pool }, () => {});
+    if (!page.ok) throw new Error(page.error.message);
+    expect(page.result.id).not.toBe(id);
+    expect(labelOf(saved(deps, page.result.id))).toBe("Custom program");
+    expect(labelOf(saved(deps, id))).toBe("From your AI agent");
   });
 
   test("the same program run by the page records nothing and shows as a custom program, as does a stored run from before anything was recorded", async () => {
@@ -262,6 +272,18 @@ describe("where a run came from", () => {
     // A record this server does not know is a shape it does not read.
     deps.store.put(id, { ...old, arrivedVia: "carrier pigeon" });
     expect(storedRun(deps, id)).toBeNull();
+  });
+
+  test("a program that comes in through the connector after the page ran it gets a run of its own, shown as from the trader's AI agent, and the page's stays a custom program", async () => {
+    const { deps } = fixture();
+    const pool = poolAddress.parse(POOL);
+    const page = await runPlan(deps, { plan: buy, defaulted: [], pool }, () => {});
+    if (!page.ok) throw new Error(page.error.message);
+    const outcome = await runPlan(deps, { plan: buy, defaulted: [], pool, arrivedVia: "mcp" }, () => {});
+    if (!outcome.ok) throw new Error(outcome.error.message);
+    expect(outcome.result.id).not.toBe(page.result.id);
+    expect(labelOf(saved(deps, outcome.result.id))).toBe("From your AI agent");
+    expect(labelOf(saved(deps, page.result.id))).toBe("Custom program");
   });
 });
 

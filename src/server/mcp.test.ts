@@ -12,7 +12,7 @@ import { RunResultSchema, ScriptSavedSchema } from "../../web/src/data/wire";
 import { AUTHORS } from "../../web/src/components/Authorship";
 import type { RunResult } from "../core/result";
 import { authorOf } from "../script/author";
-import { createApp } from "./app";
+import { createApp, type Bindings } from "./app";
 import { fixtureDeps, ohlcvBody, poolBody, tokenData } from "./fixture";
 
 const POOL = "P".repeat(43);
@@ -115,6 +115,34 @@ const program = (source: string) => ({
 /** What run_program builds from `program(TRADER)`: the same program, as the page posts it. */
 const SCRIPT = { token: "TEST", source: TRADER, summary: ["Buys at the third bar and sells nine hours later."], assumptions: [], size: { amount: 1000, currency: "USD" }, period: { type: "last_days", days: 1 } };
 
+/** The app `createApp` returns, which takes a client's address with each request. */
+type App = Hono<{ Bindings: Bindings }>;
+/** One call to a connector tool, as an MCP client makes it. */
+type Call = (name: string, args: Record<string, unknown>) => Promise<z.infer<typeof CallToolResultSchema>>;
+
+/** The stored run behind a link, as the lab reads it. */
+async function read(app: App, id: string): Promise<RunResult> {
+  return RunResultSchema.parse(await (await app.request(`/api/runs/${id}`)).json());
+}
+
+/** The connector's run of `program(TRADER)` on an app, read back as the lab reads the run behind the link it handed back. */
+async function fromAgent(app: App, call: Call): Promise<RunResult> {
+  const summary = Summary.parse((await call("run_program", program(TRADER))).structuredContent);
+  return read(app, summary.run_id);
+}
+
+/** The page's run of `SCRIPT` on an app: it posts the program, with nothing that says who wrote it, runs it by id, and reads the stored run back. */
+async function fromPage(app: App): Promise<RunResult> {
+  const ip = { ip: "10.0.0.7" };
+  const posted = await app.request("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(SCRIPT) }, ip);
+  const { id } = ScriptSavedSchema.parse(await posted.json());
+  const stream = await (await app.request(`/api/run?script=${id}&pool=${POOL}`, undefined, ip)).text();
+  const last = stream.split("\n").filter((line) => line.startsWith("data: ")).at(-1);
+  if (last === undefined) throw new Error("The run stream ended without an outcome.");
+  const outcome = z.object({ outcome: z.object({ ok: z.literal(true), result: z.object({ id: z.string() }) }) }).parse(JSON.parse(last.slice("data: ".length)));
+  return read(app, outcome.outcome.result.id);
+}
+
 describe("the MCP connector", () => {
   test("lists its six tools", async () => {
     const { client } = await connect();
@@ -202,25 +230,29 @@ describe("the MCP connector", () => {
     expect(calls.length).toBe(before);
   });
 
-  test("a program is shown as from the trader's AI agent when it came in through the connector, and as a custom one when the page ran it", async () => {
-    const { call, app } = await connect();
-    const summary = Summary.parse((await call("run_program", program(TRADER))).structuredContent);
-    // What the lab reads when it opens the link the agent handed back.
-    const linked = RunResultSchema.parse(await (await app.request(`/api/runs/${summary.run_id}`)).json());
+  test("a program is shown as from the trader's AI agent when it came in through the connector, and the page's run of it is another run, shown as a custom one", async () => {
+    const { app, call } = await connect();
+    const linked = await fromAgent(app, call);
     expect(labelOf(linked)).toBe("From your AI agent");
 
-    // The page posts the same program, with nothing that says who wrote it, and runs it by id.
-    const page = await connect();
-    const posted = await page.app.request("/api/scripts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(SCRIPT) }, { ip: "10.0.0.7" });
-    const { id } = ScriptSavedSchema.parse(await posted.json());
-    const stream = await (await page.app.request(`/api/run?script=${id}&pool=${POOL}`, undefined, { ip: "10.0.0.7" })).text();
-    const last = stream.split("\n").filter((line) => line.startsWith("data: ")).at(-1);
-    if (last === undefined) throw new Error("The run stream ended without an outcome.");
-    const outcome = z.object({ outcome: z.object({ ok: z.literal(true), result: z.object({ id: z.string() }) }) }).parse(JSON.parse(last.slice("data: ".length)));
-    const ran = RunResultSchema.parse(await (await page.app.request(`/api/runs/${outcome.outcome.result.id}`)).json());
-    // The same program on the same pool and period is the same run, with nothing recorded about where it came from.
-    expect(ran.id).toBe(linked.id);
+    const ran = await fromPage(app);
+    expect(ran.id).not.toBe(linked.id);
     expect(labelOf(ran)).toBe("Custom program");
+    // The same work from either path, so the same random entries.
+    expect(ran.baseline).toEqual(linked.baseline);
+    // The page's run left the connector's as it was.
+    expect(labelOf(await read(app, linked.id))).toBe("From your AI agent");
+  });
+
+  test("a program that comes in through the connector after the page ran it is another run, shown as from the trader's AI agent, and the page's stays a custom one", async () => {
+    const { app, call } = await connect();
+    const ran = await fromPage(app);
+    expect(labelOf(ran)).toBe("Custom program");
+
+    const linked = await fromAgent(app, call);
+    expect(linked.id).not.toBe(ran.id);
+    expect(labelOf(linked)).toBe("From your AI agent");
+    expect(labelOf(await read(app, ran.id))).toBe("Custom program");
   });
 
   test("test_cohort reports the plan on the cohort of a stored run, and refuses a run it does not hold", async () => {

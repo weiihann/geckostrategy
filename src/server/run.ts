@@ -65,9 +65,14 @@ const day = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", y
 const bare = (s: string) => s.trim().replace(/^\$/, "").toUpperCase();
 const sha = (value: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 20);
 
-/** A name for the work: the same plan on the same pool over the same hours by the same engine is the same run. */
-export function runId(plan: Plan, pool: string, period: { from: number; to: number }): string {
-  return sha({ plan, pool, period, engine: ENGINE });
+/**
+ * A name for the work: the same plan on the same pool over the same hours by the same engine is the same run, unless it
+ * came through the connector. A stored run records that, and nothing else about where a run came from, so a connector
+ * run has an id of its own. Every other run keeps the id it always had, so its stored links stay valid. With `arrivedVia`
+ * left out it names the work alone, whichever path a run took, so that is what seeds the random-entry baseline.
+ */
+export function runId(plan: Plan, pool: string, period: { from: number; to: number }, arrivedVia?: RunResult["arrivedVia"]): string {
+  return sha({ plan, pool, period, engine: ENGINE, ...(arrivedVia === undefined ? {} : { arrivedVia }) });
 }
 
 /** A name for a posted script. It hashes the parsed script, so posting the same script twice gives the same id. */
@@ -160,7 +165,7 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
     const days = Math.round(((span.to - span.from) / DAY) * 10) / 10;
     return fail("invalid_strategy", `A minute program runs over at most ${MINUTE_MAX_DAYS} days, and this period is ${days} days. Shorten the period, or run on hourly bars.`);
   }
-  const id = runId(plan, pool, { from: span.from, to: span.to });
+  const id = runId(plan, pool, { from: span.from, to: span.to }, arrivedVia);
   const stored = storedRun(deps, id);
   // A run made while Solana did not answer charged an assumed fee. It stays open by its id, but is never served as this plan's run again: the plan runs once more, asks Solana again, and that run replaces it.
   const silentSolana = stored?.notes.some((n) => n.code === SILENT_FEE_NOTE) ?? false;
@@ -340,7 +345,8 @@ async function run(deps: ServerDeps, api: Meter, request: RunRequest, emit: (p: 
   const baseline = byMinute
     ? null
     : randomBaseline({
-        seed: id,
+        // The id of the work alone, so a page run and a connector run of the same work show the same random entries.
+        seed: runId(plan, pool, { from: span.from, to: span.to }),
         candles,
         trades: books.trades,
         pnlPct: books.metrics.pnlPct,

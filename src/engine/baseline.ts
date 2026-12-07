@@ -2,7 +2,7 @@
  * Deterministic random-entry baseline on loaded hourly candles.
  *
  * Tests whether a plan's entry timing beat random entries that hold for the same trade count and hold lengths, priced
- * with the same fee and pool depth model. Pure TypeScript, seeded from the run id, zero extra API calls.
+ * with the same fee and pool depth model. Pure TypeScript, seeded from the plan, the pool and the period, zero extra API calls.
  */
 import { pct } from "../core/format";
 import type { Baseline, Candle, Trade } from "../core/result";

@@ -309,7 +309,7 @@ A read that fails charges 25 bps, marks the fee as assumed and adds a warning th
 <details>
 <summary>Random-entry baseline and risk stats</summary>
 
-- On hourly runs with room to shift entries, GeckoStrategy runs 200 trials. Each is seeded from the run id on the server, and from the plan, pool and period in the demo build.
+- On hourly runs with room to shift entries, GeckoStrategy runs 200 trials. Each is seeded from the plan, the pool and the period, so the same program shows the same baseline whether it came from the page or from an agent.
 - Each trial places random entries with the same trade count, hold lengths and per-buy spend, under the same fee and depth model as the run.
 - An exact tie counts as half. A trial that reaches a drained pool exits at $0.
 - No baseline runs for minute-bar programs, for holds shorter than an hour, or when there is nothing to randomize, such as one position held for the whole period.
