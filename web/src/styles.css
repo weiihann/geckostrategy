@@ -159,6 +159,15 @@ kbd { font: 600 11px var(--mono); background: var(--well); border: 1px solid var
 /* home */
 /* The tagline takes as much room above the composer as the block's padding adds below it, so the centred composer stays where it was. */
 .hero-block { width: 100%; max-width: 760px; padding-bottom: 14px; }
+.hero-head { display: flex; flex-direction: column; align-items: center; }
+/* With room to spare, the block fills the page in three rows around the composer, the outer two of equal height, so the composer sits at the centre however tall the panels under it are. Plain and Sage swap what the slot shows without changing how tall it is, so switching mode leaves the composer where it is. The least height here is what the 244px Sage panel and the composer need on both sides of the centre, with the header and footer. Below these sizes the block is centred as a whole, so the page does not scroll. */
+@media (min-width: 900px) and (min-height: 760px) {
+  .app[data-phase="home"][data-front="lab"] .page { display: grid; grid-template-rows: auto 1fr; justify-items: center; }
+  .app[data-phase="home"][data-front="lab"] .notice { grid-row: 1; }
+  .hero-block { grid-row: 2; padding-bottom: 0; display: grid; grid-template-rows: 1fr auto 1fr; }
+  .hero-head { align-self: end; justify-self: center; }
+  .hero-slot { align-self: start; width: 100%; }
+}
 .hero-mark { display: flex; align-items: center; justify-content: center; gap: 11px; margin-bottom: 4px; font-size: 30px; letter-spacing: -.02em; }
 .hero-tagline { margin: 0 0 18px; text-align: center; font-size: 14px; line-height: 20px; color: var(--ink-3); }
 .composer.hero { --fs: 20px; --py: 18px; }
@@ -534,7 +543,7 @@ button.wi-cell:hover { box-shadow: inset 0 0 0 2px var(--ink-3); }
   .foot { padding: 12px 16px 18px; }
   .hero-mark { font-size: 24px; margin-bottom: 2px; }
   .hero-mark svg { width: 34px; height: 34px; }
-  /* Narrow enough to wrap, the tagline keeps room for two rows, and the block for as much again below it. */
+  /* Narrow enough to wrap, the tagline keeps room for two rows, so wrapping leaves the composer where it is. */
   .hero-tagline { display: flex; align-items: center; justify-content: center; min-height: 40px; margin-bottom: 12px; }
   .hero-block { padding-bottom: 34px; }
   .composer { --fs: 16px; --py: 12px; }

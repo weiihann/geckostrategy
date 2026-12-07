@@ -640,12 +640,14 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
           {front.kind === "lab" && (
           <div className={home ? "hero-block" : undefined}>
             {home && (
-              <div className="hero-mark">
-                <Logo size={38} />
-                <span className="wordmark"><b>Gecko</b>Strategy</span>
+              <div className="hero-head">
+                <div className="hero-mark">
+                  <Logo size={38} />
+                  <span className="wordmark"><b>Gecko</b>Strategy</span>
+                </div>
+                <p className="hero-tagline">Test a Solana trading idea on real prices, after fees and slippage.</p>
               </div>
             )}
-            {home && <p className="hero-tagline">Test a Solana trading idea on real prices, after fees and slippage.</p>}
             <Composer
               value={lab.text}
               parsed={parsed}
