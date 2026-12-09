@@ -24,6 +24,7 @@ import { ProgressSteps } from "./components/ProgressSteps";
 import { ResultSkeleton, ResultView, StrategyCardSkeleton, type ReplayOrigin } from "./components/ResultView";
 import { WhatIfGrid } from "./components/WhatIfGrid";
 import { CohortPanel } from "./components/CohortPanel";
+import { MonteCarloPanel } from "./components/MonteCarloPanel";
 import { Credit } from "./components/Credit";
 import { ConnectAgent } from "./components/ConnectAgent";
 import { JupiterDrawer } from "./components/JupiterDrawer";
@@ -778,6 +779,13 @@ export function App({ source, restored, missingRunId = null, initialSearch = "" 
                         result={lab.current!.result}
                         open={open}
                         onOpenRow={openRow}
+                      />
+                    )}
+                    renderMonteCarlo={(open) => (
+                      <MonteCarloPanel
+                        key={lab.current!.result.id}
+                        result={lab.current!.result}
+                        open={open}
                       />
                     )}
                     cohortNote={refusal === null ? null : COHORT_REFUSAL_TEXT[refusal]}

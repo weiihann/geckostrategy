@@ -15,7 +15,17 @@ import { ReplayStage } from "./ReplayStage";
 import { int, usd } from "../text";
 
 export type ReplayOrigin = "fresh" | "reopened";
-export type AnalysisTab = "whatif" | "cohort";
+export type AnalysisTab = "whatif" | "cohort" | "montecarlo";
+
+export function resolveAnalysisTab(
+  tabState: { readonly runId: string; readonly tab: AnalysisTab },
+  runId: string,
+  cohortNote: string | null,
+): AnalysisTab {
+  if (tabState.runId !== runId) return "whatif";
+  if (tabState.tab === "cohort" && cohortNote !== null) return "whatif";
+  return tabState.tab;
+}
 
 const DEFAULT_TITLE = "GeckoStrategy · test a trading idea on real Solana prices";
 const FRESH_REVEAL_MS = 1100;
@@ -315,6 +325,7 @@ interface Props {
   readonly origin: ReplayOrigin;
   readonly whatIf: ReactNode;
   readonly renderCohort: (open: boolean) => ReactNode;
+  readonly renderMonteCarlo: (open: boolean) => ReactNode;
   /** Non-null when the plan cannot move to other tokens; disables the Similar tokens tab with this reason. */
   readonly cohortNote: string | null;
   /** Opens the Jupiter drawer. Null when the plan rests no order, so no action shows. */
@@ -325,7 +336,7 @@ interface Props {
   readonly onRerunBaseline: () => void;
 }
 
-export function ResultView({ result, sentence, playKey, origin, whatIf, renderCohort, cohortNote, onJupiter, baseline, onPinBaseline, onClearBaseline, onRerunBaseline }: Props) {
+export function ResultView({ result, sentence, playKey, origin, whatIf, renderCohort, renderMonteCarlo, cohortNote, onJupiter, baseline, onPinBaseline, onClearBaseline, onRerunBaseline }: Props) {
   const { t, playing, toggle, scrub } = usePlayhead(playKey, origin);
   const [showBaselineLine, setShowBaselineLine] = useState(true);
   const [tabState, setTabState] = useState<{ readonly runId: string; readonly tab: AnalysisTab }>({ runId: result.id, tab: "whatif" });
@@ -333,7 +344,7 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
   const copyTimer = useRef(0);
   const panelId = useId();
 
-  const activeTab: AnalysisTab = tabState.runId === result.id && cohortNote === null ? tabState.tab : "whatif";
+  const activeTab: AnalysisTab = resolveAnalysisTab(tabState, result.id, cohortNote);
   const copied = copiedId === result.id;
   const isPinned = baseline !== null && baseline.runId === result.id;
   const comparison = baseline !== null && !isPinned ? compareToBaseline(baseline, result) : null;
@@ -431,6 +442,17 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
             >
               Similar tokens
             </button>
+            <button
+              type="button"
+              role="tab"
+              id={`${panelId}-montecarlo-tab`}
+              aria-selected={activeTab === "montecarlo"}
+              aria-controls={`${panelId}-montecarlo-panel`}
+              className="analysis-tab"
+              onClick={() => setTabState({ runId: result.id, tab: "montecarlo" })}
+            >
+              Monte Carlo
+            </button>
           </div>
           {cohortNote !== null && (
             <p id={`${panelId}-cohort-reason`} className="analysis-reason">{cohortNote}</p>
@@ -454,6 +476,14 @@ export function ResultView({ result, sentence, playKey, origin, whatIf, renderCo
             {renderCohort(activeTab === "cohort")}
           </div>
         )}
+        <div
+          id={`${panelId}-montecarlo-panel`}
+          role="tabpanel"
+          aria-labelledby={`${panelId}-montecarlo-tab`}
+          hidden={activeTab !== "montecarlo"}
+        >
+          {renderMonteCarlo(activeTab === "montecarlo")}
+        </div>
       </section>
       <EventTimeline result={result} t={t} />
       <div className="rdisclosures">
